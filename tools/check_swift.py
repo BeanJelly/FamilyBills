@@ -174,7 +174,8 @@ FORBIDDEN = [
     # —— 以下是 2026-12-10 首次真实编译（Xcode 27）报出来的错误，固化成规则 ——
     (r"(\b[A-Za-z_]\w*)\?\.([A-Za-z_]\w*)\s*=\s*\(?\s*\1\?\.\2\b",
      "同一语句里对同一个可选链既读又写（a?.b = (a?.b ?? \"\") + x）是排他性访问冲突：先读到局部变量再拼"),
-    (r"\bkCGImageSourcePixelWidth\b", "ImageIO 常量名写错了：应为 kCGImageSourcePropertyPixelWidth"),
+    (r"\bkCGImageSource(?:Property)?PixelWidth\b",
+     "ImageIO 常量名写错了（这两个名字都不存在）：图片宽度是 kCGImagePropertyPixelWidth"),
     (r"\b(?:let|var)\s+\w+\s*=\s*Task\s*\{\s*\[weak\s+self\]\s*in\s*\n\s*await\s+self\?\.[^\n]*\n\s*\}",
      "这样声明的 Task 返回类型是 Void?，存不进 Task<Void, Never>：闭包里写成 `_ = await self?.…`"),
 ]

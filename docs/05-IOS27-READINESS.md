@@ -104,7 +104,7 @@ Apple 的 `MagnifyGesture` 文档示例（iOS 17 起）就是 `gestureState = va
 | `Text` 上的 `.lineLimit` 不能再当作「仍然返回 `Text`」来用 | `context.draw(Text(x).… .lineLimit(1), at: …)`——`GraphicsContext.draw` 只收 `Text`，报 `no exact matches in call to instance method 'draw'` | 需要保持 `Text` 类型的链里不写 `.lineLimit`（`FundFlowView` 的桑基图节点标签去掉了这一处截断） |
 | `UIImage.byPreparingForDisplay()` 是 async（`expression is 'async' but is not marked with 'await'`） | `return image.byPreparingForDisplay() ?? image` | `return await image.byPreparingForDisplay() ?? image` |
 
-另外两条首次编译报的错和 SDK 版本无关，是名字写错了：ImageIO 的属性键常量是 `kCGImageSourcePropertyPixelWidth`（原来少写了 `Property`），
+另外两条首次编译报的错和 SDK 版本无关，是名字写错了：图片宽度的属性键是 `kCGImagePropertyPixelWidth`（iOS 4.0 起；原来写成了不存在的 `kCGImageSourcePixelWidth`），
 `HTTPCookieStorage` 删 Cookie 的方法是 `deleteCookie(_:)`（原来写成了 `delete`）。
 
 ### iOS 27 SDK 带来的行为变化（用 27 SDK 编译后生效）

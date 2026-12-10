@@ -99,13 +99,14 @@
 | 2026-12-10 | **第 2 轮：3 处**（`4622253`）：`Text` 传了 `String?`；`trendPoints` 的 `private` 挡住了同文件的另一个类型；`ClosedRange` 不符合 `Plottable`（双柱改成数值 x + 固定柱宽）。 |
 | 2026-12-11 | **第 3 轮：2 处**（`6445461`）。都是类型检查全部通过之后才报的 SIL 级诊断：`components?.path` 在同一语句里读写（排他性访问冲突）；`init` 里在存储属性赋值完成前调用了实例方法。 |
 | 2026-12-11 | 之后 4 次运行都没真正编译：job 等了 15 分钟被放弃（steps 全空），check-run 注释是「The job was not acquired by Runner of type hosted even after multiple attempts」——`xcode-27` 托管 runner 池抢不到机器。用户决定继续等 `xcode-27`，于是加了定时触发错峰重试（`f748c94`）。第 9 次运行抢到 runner。 |
-| 2026-12-11 | **首次编译通过**（07:30–07:36，run #9，提交 `f748c94`）：编译、打包、上传 `.ipa`、单元测试编译四步全部成功。随后收尾：删定时触发器、恢复 `concurrency`、`actions/checkout` / `actions/upload-artifact` 升到 v7、ImageIO 属性键改用正确的常量名、检查脚本固化 3 条新规则。 |
+| 2026-12-11 | **首次编译通过**（07:30–07:36，run #9，提交 `f748c94`）：编译、打包、上传 `.ipa`、单元测试编译四步全部成功。随后收尾：删定时触发器、恢复 `concurrency`、`actions/checkout` / `actions/upload-artifact` 升到 v7、检查脚本固化 3 条新规则。 |
+| 2026-12-11 | **自己引入的一次回归（run #10 失败）**：收尾时把图片宽度属性键从「能编译的字符串键」改成了凭记忆写的 `kCGImageSourcePropertyPixelWidth`，这个名字也不存在。对照 Apple 文档确认正确的是 `kCGImagePropertyPixelWidth`（iOS 4.0 起），已改正；检查脚本现在同时拦两个错误名字。教训：开发机不能编译，凡是 SDK 名字都要先查文档再写，不要为了「更好看」去动已经编译通过的东西。 |
 
 **首次编译暴露的问题（三轮共 39 条错误，按根因分类；绝大多数是静态检查脚本查不出来的）**：
 
 - **iOS 27 SDK 和 iOS 26 SDK 不一样的地方（3 处）**：`Text` 没有 `weight`（改 `bold()`）；带 `.lineLimit` 的 `Text` 传不进 Canvas 的 `context.draw`（它只收 `Text`）；
   `UIImage.byPreparingForDisplay()` 变成了 async（要 `await`）。
-- **写错的常量 / 方法名（3 处）**：ImageIO 的属性键常量少写了 `Property` 一段；`HTTPCookieStorage` 的方法是 `deleteCookie` 不是 `delete`。
+- **写错的常量 / 方法名（3 处）**：图片宽度的属性键是 `kCGImagePropertyPixelWidth`（原来写成了不存在的 `kCGImageSourcePixelWidth`）；`HTTPCookieStorage` 的方法是 `deleteCookie` 不是 `delete`。
 - **SDK 类型口径（8 处）**：`strokeBorder` 要 `InsettableShape`；空字典字面量要 `[:]`；`Unicode.Scalar` 的构造要传 `UInt32`；
   Chart 的 `x` 值要符合 `Plottable`（`ClosedRange` 不行）；`let t = Task { [weak self] in await self?.x() }` 的返回类型是 `Void?`；
   `.frame(alignment:)` 要 `Alignment` 不是 `HorizontalAlignment`。

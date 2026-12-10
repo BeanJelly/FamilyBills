@@ -134,8 +134,10 @@ eq("可选链同语句读写 → 报错", len(scan(
     "func f(_ c: URLComponents?) {\n    c?.path = (c?.path ?? \"\") + \"/x\"\n}\n")), 1)
 eq("先读局部变量再写 → 不报", scan("func f(_ c: URLComponents?) {\n    let base = c?.path ?? \"\"\n    c?.path = base + \"/x\"\n}\n"), [])
 eq("不同属性 / 不同变量的可选链 → 不报", scan("func f(_ a: URLComponents?, _ b: URLComponents?) {\n    a?.path = (b?.path ?? \"\") + \"/x\"\n    a?.path = (a?.query ?? \"\")\n}\n"), [])
-eq("ImageIO 常量名写错 → 报错", len(scan("let w = props[kCGImageSourcePixelWidth]\n")), 1)
-eq("ImageIO 常量名正确 → 不报", scan("let w = props[kCGImageSourcePropertyPixelWidth]\n"), [])
+eq("ImageIO 常量名写错（原始写法）→ 报错", len(scan("let w = props[kCGImageSourcePixelWidth]\n")), 1)
+eq("ImageIO 常量名写错（多写 Property）→ 报错", len(scan("let w = props[kCGImageSourcePropertyPixelWidth]\n")), 1)
+eq("ImageIO 常量名正确（kCGImagePropertyPixelWidth）→ 不报", scan("let w = props[kCGImagePropertyPixelWidth]\n"), [])
+eq("缩略图选项的 kCGImageSource* 常量 → 不报", scan("let o = [kCGImageSourceThumbnailMaxPixelSize: 1080]\n"), [])
 eq("let t = Task { [weak self] in await self?.x() } → 报错", len(scan(
     "func f() {\n    let task = Task { [weak self] in\n        await self?.run()\n    }\n    handle = task\n}\n")), 1)
 eq("闭包里丢弃返回值 → 不报", scan(
