@@ -35,8 +35,10 @@ on:
 permissions:
   contents: write
 
-# 注：不放 concurrency 取消配置。2026-12-10 观察到连续两次 run 在创建后立即被
-# cancelled（job 未执行、无编译输出）；为排除组取消机制参与，改为允许排队串行跑完。
+# 注：不放 concurrency 取消配置。2026-12-10 观察到 job 偶发被取消，原因（见
+# check-run 注释）是「The job was not acquired by Runner of type hosted even after
+# multiple attempts」——xcode-27 runner 池高峰期容量不足，job 排队等不到机器。
+# 表现：job started/finished 有值但 steps 全空。对策：错峰重推触发即可，不是代码问题。
 
 env:
   PROJECT_NAME: FamilyBills
