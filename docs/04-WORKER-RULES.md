@@ -43,6 +43,7 @@
 | 23 | Chart：`BarMark` / `LineMark` 的 `x`、`y` 值类型必须符合 `Plottable`（数值、`Date`、`String`……），`ClosedRange` 不行。并排柱写「数值 x 偏移 + `width: .fixed(n)`」。 |
 | 24 | `let t = Task { [weak self] in await self?.foo() }` 的闭包返回类型是 `Void?`，这样的 `t` 存不进 `Task<Void, Never>?`。闭包里写成 `_ = await self?.foo()`。 |
 | 25 | 调用工程里的 async 接口（如 `app.api.data(…)`）必须 `await`；`.frame(alignment:)` 要的是 `Alignment`（`.leading` / `.trailing`），不是 `HorizontalAlignment`；`strokeBorder` 是 `InsettableShape` 的方法，返回形状的属性要声明成 `some InsettableShape`。 |
+| 26 | **SDK 里的名字先查再用**（本工程不能本地编译，写错要等一轮 CI 才知道）：图片属性的键是 `kCGImageProperty*` 一族（宽度 `kCGImagePropertyPixelWidth`），`kCGImageSource*` 一族只有缩略图选项；`HTTPCookieStorage` 删 Cookie 用 `deleteCookie(_:)`。已经编译通过的写法不要顺手改。 |
 
 ## 2. Swift 6 写法要点（照抄即可，不要发挥）
 

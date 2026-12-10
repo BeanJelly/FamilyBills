@@ -101,6 +101,7 @@
 | 2026-12-11 | 之后 4 次运行都没真正编译：job 等了 15 分钟被放弃（steps 全空），check-run 注释是「The job was not acquired by Runner of type hosted even after multiple attempts」——`xcode-27` 托管 runner 池抢不到机器。用户决定继续等 `xcode-27`，于是加了定时触发错峰重试（`f748c94`）。第 9 次运行抢到 runner。 |
 | 2026-12-11 | **首次编译通过**（07:30–07:36，run #9，提交 `f748c94`）：编译、打包、上传 `.ipa`、单元测试编译四步全部成功。随后收尾：删定时触发器、恢复 `concurrency`、`actions/checkout` / `actions/upload-artifact` 升到 v7、检查脚本固化 3 条新规则。 |
 | 2026-12-11 | **自己引入的一次回归（run #10 失败）**：收尾时把图片宽度属性键从「能编译的字符串键」改成了凭记忆写的 `kCGImageSourcePropertyPixelWidth`，这个名字也不存在。对照 Apple 文档确认正确的是 `kCGImagePropertyPixelWidth`（iOS 4.0 起），已改正；检查脚本现在同时拦两个错误名字。教训：开发机不能编译，凡是 SDK 名字都要先查文档再写，不要为了「更好看」去动已经编译通过的东西。 |
+| 2026-12-11 | **run #11 编译通过**（07:47–07:54，提交 `3e7419e`）：编译、打包、上传 `.ipa`、单元测试编译全部成功，GitHub 官方 action 的 Node 版本告警也已消除（升到 v7 之后）。`main` 的最新提交是可编译的。 |
 
 **首次编译暴露的问题（三轮共 39 条错误，按根因分类；绝大多数是静态检查脚本查不出来的）**：
 
@@ -121,7 +122,8 @@
 
 **当前状态（2026-12-11）**
 
-- 代码已在 GitHub Actions 上用 **Xcode 27 / iOS 27 SDK 真实编译通过**，产出无签名 `.ipa`（在 Actions 页面该次运行底部的 Artifacts 里下载，保留 14 天）。
+- `main` 的最新提交 `3e7419e` 已在 GitHub Actions 上用 **Xcode 27 / iOS 27 SDK 真实编译通过**（run #11，2026-12-11），产出无签名 `.ipa`
+  （在 Actions 页面该次运行底部的 Artifacts 里下载，保留 14 天）。首次编译通过是 run #9（提交 `f748c94`）。
 - 单元测试**能编译**，但**没有运行过**；App 也**没有在真机上跑过**。
 - 工具链：Xcode 27（Swift 6.4、iOS 27 SDK），部署目标 iOS 26.0（iOS 26、27 的设备都能装）。逐项对照见 `docs/05-IOS27-READINESS.md`。
 
