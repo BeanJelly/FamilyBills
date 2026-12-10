@@ -29,6 +29,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # xcode-27 runner 池高峰期抢不到机器（job 等不到 runner 即被放弃）：定时自动重试，
+  # 错开整点排队高峰。编译通过后应删除本触发器（git log 搜「schedule」找本段）。
+  schedule:
+    - cron: '13,43 * * * *'
 
 # contents: write 仅用于编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」一步），
 # 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读它来修编译错误。
@@ -38,7 +42,7 @@ permissions:
 # 注：不放 concurrency 取消配置。2026-12-10 观察到 job 偶发被取消，原因（见
 # check-run 注释）是「The job was not acquired by Runner of type hosted even after
 # multiple attempts」——xcode-27 runner 池高峰期容量不足，job 排队等不到机器。
-# 表现：job started/finished 有值但 steps 全空。对策：错峰重推触发即可，不是代码问题。
+# 表现：job started/finished 有值但 steps 全空。对策：定时触发错峰重试（见 on.schedule）。
 
 env:
   PROJECT_NAME: FamilyBills
