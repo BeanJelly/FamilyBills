@@ -64,7 +64,8 @@ final class NetWorthModel {
         }
     }
 
-    private var trendPoints: [NetWorthTrendPoint] {
+    /// fileprivate：同文件的 NetWorthView 也要读（NetWorthTrendPoint 是 private struct）
+    fileprivate var trendPoints: [NetWorthTrendPoint] {
         guard let data else { return [] }
         return data.history.enumerated().map { index, point in
             NetWorthTrendPoint(
