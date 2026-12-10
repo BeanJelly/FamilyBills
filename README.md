@@ -84,7 +84,11 @@ xcodebuild -project FamilyBills.xcodeproj -scheme FamilyBills -configuration Deb
 3. 把 `.app` 放进 `Payload/` 压成 `FamilyBills-unsigned-<提交号>.ipa`
 4. 上传为构建产物（保留 14 天）
 
-编译失败时工作流会输出一份错误摘要，便于直接定位。
+编译失败时，工作流除了输出错误摘要，还会把去重后的错误清单和完整日志提交到仓库的 `ci-log` 分支
+（`ci-errors.txt` / `ci-build.log`）——下载运行日志需要登录 GitHub，读这个分支不需要。
+
+如果某次运行显示 cancelled、步骤列表是空的、持续约 15 分钟：这不是编译错误，是 `xcode-27` 托管 Runner 当时抢不到机器
+（job 注释是 `The job was not acquired by Runner of type hosted…`）。在 Actions 页面点 **Re-run all jobs** 即可。
 
 ### 安装
 
@@ -115,7 +119,7 @@ xcodebuild test -project FamilyBills.xcodeproj -scheme FamilyBills \
   -destination 'platform=iOS Simulator,name=<你的模拟器名>'
 ```
 
-这些测试**还没有在 Xcode 上跑过**（开发机没有 Xcode）；首次运行如果报编译错误，按提示修即可。
+这些测试**能在 Xcode 27 下编译**（CI 已确认），但**还没有运行过**（开发机没有 Xcode）。
 
 ## 静态自检
 
@@ -140,5 +144,5 @@ python -I tools/ct_selftest.py
 
 ## 说明
 
-- 这份代码的首次真实编译发生在 GitHub Actions 上；本地若发现编译错误，按工作流输出的错误摘要逐项修复即可。
+- 代码已在 GitHub Actions 上用 Xcode 27 / iOS 27 SDK **真实编译通过**（2026-12-11）；**还没有在真机上运行过**。
 - `docs/` 与 `tools/` 不参与 App 构建。

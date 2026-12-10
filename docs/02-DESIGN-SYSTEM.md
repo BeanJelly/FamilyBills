@@ -145,6 +145,13 @@ Menu { Button("导出 CSV") { ... } } label: { Image(systemName: "ellipsis") }
 .searchSuggestions { ForEach(history, id: \.self) { Text($0).searchCompletion($0) } }
 .onSubmit(of: .search) { apply() }
 
+// —— Text 拼接（iOS 27 SDK 下首次编译核实）——
+// `Text + Text` 的链里只能用仍然返回 Text 的修饰符。已确认可用：foregroundColor、fontWeight、bold。
+Text(a).foregroundColor(c) + Text(b).bold()
+Text(x).fontWeight(.semibold)
+// ✗ Text(x).weight(.semibold)            // iOS 27 SDK：Text 没有 weight 方法
+// ✗ Text(x).lineLimit(1) 之后再传给 context.draw(_:at:)   // draw 只收 Text；带 .lineLimit 的链传不进去
+
 // —— 状态与反馈 ——
 .task { await model.load() }   .task(id: app.revision) { await model.reload() }   .refreshable { await model.refresh() }
 .onChange(of: value) { oldValue, newValue in ... }
@@ -174,15 +181,18 @@ SpatialTapGesture().onEnded { value in let point = value.location }   // 需要�
 // 规矩：Chart { … } 的内容里（含 ForEach 的内容闭包）不写 if / switch。部署目标低于 iOS 27 时，
 // Chart 内容里的条件语句有运行时崩溃风险（iOS 27 Release Notes「Swift Charts」）。
 // 「可选的一个图元」用 ForEach 一个数组表达；「同一图元按条件变样」把条件写进修饰符的三元表达式。
-// (a) 分组双柱（收入 / 支出）：x 用「月序号」的区间 → 两根柱并排；RuleMark 画选中月竖线
+// (a) 分组双柱（收入 / 支出）：x 用月序号 ±0.2 的数值 + 固定柱宽 → 两根柱并排；RuleMark 画选中月竖线
+//     注意：x 的值必须符合 Plottable（数值、Date、String……），ClosedRange 不行（首次编译报的错）
 Chart {
     ForEach(months, id: \.month) { item in
-        BarMark(x: .value("月", (Double(item.month) - 0.38) ... (Double(item.month) - 0.02)),
-                y: .value("收入", item.income.doubleValue))
+        BarMark(x: .value("月", Double(item.month) - 0.2),
+                y: .value("收入", item.income.doubleValue),
+                width: .fixed(14))
             .foregroundStyle(Theme.income)
             .cornerRadius(3, style: .continuous)
-        BarMark(x: .value("月", (Double(item.month) + 0.02) ... (Double(item.month) + 0.38)),
-                y: .value("支出", item.expense.doubleValue))
+        BarMark(x: .value("月", Double(item.month) + 0.2),
+                y: .value("支出", item.expense.doubleValue),
+                width: .fixed(14))
             .foregroundStyle(Theme.primary)
             .cornerRadius(3, style: .continuous)
     }
@@ -524,3 +534,10 @@ struct ToastOverlay: View
 - **双指缩放改用 `MagnifyGesture`**（`ChatPreviewSheet`、`AttachmentPreviewSheet`）。`MagnificationGesture` 在 iOS 27 起弃用；
   手势的取值是结构体，倍率要写 `value.magnification`，原来直接把取值当 `CGFloat` 用是编译不过的。§5 补了「手势」一节。
 - 按 iOS 27 Release Notes 的弃用 / 移除清单核对，§5 列出的其余 API 都不在其中；逐项对照见 `05-IOS27-READINESS.md`。
+
+## 修订 · 2026-12-11 首次真实编译（Xcode 27）之后
+
+- **`Text` 没有 `weight` 方法**；`Text` 上的 `.lineLimit` 不能再当作「仍然返回 `Text`」。§5 补了「Text 拼接」一节。
+- **配方 (a) 改了**：`BarMark` 的 `x` 值必须符合 `Plottable`，原来的区间写法编译不过；现在是「数值 x（月序号 ±0.2）+ `width: .fixed(14)`」。
+- `UIImage.byPreparingForDisplay()` 在 iOS 27 SDK 里是 async，要 `await`。
+- 这些是对照文档检查时没发现、编译器才报出来的。详见 `05-IOS27-READINESS.md` §3。

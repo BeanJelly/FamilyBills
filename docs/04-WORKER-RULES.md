@@ -32,6 +32,18 @@
 | 17 | 双指缩放用 `MagnifyGesture()`，倍率写 `value.magnification`；旋转用 `RotateGesture()`，角度写 `value.rotation`。手势的取值是结构体，不能直接当 `CGFloat` 用；`MagnificationGesture` / `RotationGesture` 在 iOS 27 起弃用，不要用。 |
 | 18 | **自定义 `init` 里给 `@State` 赋初值**：声明处不写初值，`init` 里写 `_x = State(initialValue: …)`（仓库里现有 15 处都是这个写法，在 Xcode 27 的 `@State` 宏下可以编译）。声明处已经带初值的 `@State`，不要在 `init` 里再赋值（Xcode 27 下部分写法不再编译）；`@State` 不和别的属性包装器 / 宏写在同一个声明上；初值表达式要能一眼看出类型（不要写 `.constant(…)`、不带类型标注的 `[]` 这类靠推断的写法）。 |
 
+规则 19–25 来自 2026-12-10 的首次真实编译（Xcode 27 / iOS 27 SDK，共报 39 条错误）。检查脚本查不出这些，只能靠记住。
+
+| # | 规则 |
+| --- | --- |
+| 19 | **`Text + Text` 拼接的链里只能用仍然返回 `Text` 的修饰符**（已确认可用：`foregroundColor`、`fontWeight`、`bold`）。iOS 27 SDK 里 `Text` 没有 `weight`；`Text` 上的 `.lineLimit` 不能再当作返回 `Text`，要传给 `context.draw(_ text: Text, at:)` 的 `Text` 链里不要写 `.lineLimit`。 |
+| 20 | 自定义 `init` 里，**所有存储属性赋值完成之前不能调用实例方法、不能读实例属性**，没写 `self.` 也算。只用参数的辅助函数声明成 `static`。 |
+| 21 | **不要在同一语句里对同一个可选链既读又写**：`a?.b = (a?.b ?? "") + x` 是排他性访问冲突。先把旧值读到局部变量。 |
+| 22 | **可选值的 `map` 要加括号**：`(family?.id).map { … }`。写成 `family?.id.map { … }` 会作用在 `id` 上（报 `'Int' has no member 'map'`）。可选的 `String?` 进 `Text(…)` 前先解包（`?? ""`）。 |
+| 23 | Chart：`BarMark` / `LineMark` 的 `x`、`y` 值类型必须符合 `Plottable`（数值、`Date`、`String`……），`ClosedRange` 不行。并排柱写「数值 x 偏移 + `width: .fixed(n)`」。 |
+| 24 | `let t = Task { [weak self] in await self?.foo() }` 的闭包返回类型是 `Void?`，这样的 `t` 存不进 `Task<Void, Never>?`。闭包里写成 `_ = await self?.foo()`。 |
+| 25 | 调用工程里的 async 接口（如 `app.api.data(…)`）必须 `await`；`.frame(alignment:)` 要的是 `Alignment`（`.leading` / `.trailing`），不是 `HorizontalAlignment`；`strokeBorder` 是 `InsettableShape` 的方法，返回形状的属性要声明成 `some InsettableShape`。 |
+
 ## 2. Swift 6 写法要点（照抄即可，不要发挥）
 
 ```swift

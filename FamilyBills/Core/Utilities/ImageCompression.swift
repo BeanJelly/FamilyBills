@@ -40,8 +40,8 @@ enum ImageCompression {
     static func compress(_ data: Data, maxWidth: Int = 1080, quality: CGFloat = 0.7) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary? else { return nil }
-        // iOS 27 SDK 里 kCGImageSourcePixelWidth 等属性键不再直接暴露，用 CFString 的实际字符串值
-        guard let width = properties["{PixelWidth}"] as? Int, width > 0 else { return nil }
+        // 属性键的常量名带 Property 一段；第一次编译时少写了它，报 cannot find
+        guard let width = properties[kCGImageSourcePropertyPixelWidth] as? Int, width > 0 else { return nil }
         if width <= maxWidth { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: maxWidth,

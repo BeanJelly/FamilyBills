@@ -29,20 +29,19 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-  # xcode-27 runner 池高峰期抢不到机器（job 等不到 runner 即被放弃）：定时自动重试，
-  # 错开整点排队高峰。编译通过后应删除本触发器（git log 搜「schedule」找本段）。
-  schedule:
-    - cron: '13,43 * * * *'
+  # 排错提示：如果某次运行的 job「cancelled、steps 全空、持续约 15 分钟」，不是编译问题——
+  # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
+  # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
 # contents: write 仅用于编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」一步），
 # 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读它来修编译错误。
 permissions:
   contents: write
 
-# 注：不放 concurrency 取消配置。2026-12-10 观察到 job 偶发被取消，原因（见
-# check-run 注释）是「The job was not acquired by Runner of type hosted even after
-# multiple attempts」——xcode-27 runner 池高峰期容量不足，job 排队等不到机器。
-# 表现：job started/finished 有值但 steps 全空。对策：定时触发错峰重试（见 on.schedule）。
+# 同一分支上的新提交会取消尚未完成的旧构建（旧构建的产物已经过时）
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   PROJECT_NAME: FamilyBills
@@ -58,7 +57,7 @@ jobs:
     steps:
       # ---------- 1. 检出代码 ----------
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # ---------- 2. 工具链版本（写进日志，方便对照 SDK 行为）----------
       - name: Show toolchain
@@ -134,7 +133,7 @@ jobs:
 
       - name: Upload build log (on failure)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ github.run_id }}
           path: ${{ runner.temp }}/build.log
@@ -165,7 +164,7 @@ jobs:
 
       # ---------- 6. 上传产物 ----------
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: FamilyBills-unsigned-${{ github.run_number }}-${{ github.sha }}
           path: dist/*.ipa

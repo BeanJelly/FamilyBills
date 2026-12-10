@@ -122,6 +122,28 @@ eq("Chart 外面的 AxisValueLabel 里的 if 不算", chart_check(
 eq("注释和字符串里的 if 不算", chart_check(
     "Chart {\n    BarMark(x: 1) // if selected\n    BarMark(x: 2)\n}\n"), [])
 
+# ---- check_swift.scan_file：首次真实编译报过的错（排他性访问、常量名、Task 的 Void? 返回）----
+
+
+def scan(src):
+    problems, _code = sw.scan_file("t.swift", src, {})
+    return [p for p in problems if "[ERROR]" in p]
+
+
+eq("可选链同语句读写 → 报错", len(scan(
+    "func f(_ c: URLComponents?) {\n    c?.path = (c?.path ?? \"\") + \"/x\"\n}\n")), 1)
+eq("先读局部变量再写 → 不报", scan("func f(_ c: URLComponents?) {\n    let base = c?.path ?? \"\"\n    c?.path = base + \"/x\"\n}\n"), [])
+eq("不同属性 / 不同变量的可选链 → 不报", scan("func f(_ a: URLComponents?, _ b: URLComponents?) {\n    a?.path = (b?.path ?? \"\") + \"/x\"\n    a?.path = (a?.query ?? \"\")\n}\n"), [])
+eq("ImageIO 常量名写错 → 报错", len(scan("let w = props[kCGImageSourcePixelWidth]\n")), 1)
+eq("ImageIO 常量名正确 → 不报", scan("let w = props[kCGImageSourcePropertyPixelWidth]\n"), [])
+eq("let t = Task { [weak self] in await self?.x() } → 报错", len(scan(
+    "func f() {\n    let task = Task { [weak self] in\n        await self?.run()\n    }\n    handle = task\n}\n")), 1)
+eq("闭包里丢弃返回值 → 不报", scan(
+    "func f() {\n    let task = Task { [weak self] in\n        _ = await self?.run()\n    }\n}\n"), [])
+eq("闭包有多条语句 / 直接赋给属性 → 不报", scan(
+    "func f() {\n    streamTask = Task { [weak self] in\n        await self?.run()\n    }\n"
+    "    let task = Task { [weak self] in\n        await self?.run()\n        self?.clear()\n    }\n}\n"), [])
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

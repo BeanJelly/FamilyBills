@@ -75,8 +75,9 @@
      跨文件使用 `private` / 赋值 `private(set)` 成员、`switch` 是否穷举；
    - `python -I tools/selftest_checkers.py`、`python -I tools/ct_selftest.py`：检查脚本自身的回归用例。
 2. **协调者验收**：逐任务通读产出文件、跑三个检查脚本、对照真实声明核对成员与参数标签、抽查业务规则、修掉发现的问题、打勾。
-3. **云端编译**：推送到 `BeanJelly/FamilyBills` 的 `main` 后自动触发 `Build IPA`（`xcode-27` 镜像，Xcode 27 / iOS 27 SDK）；
-   首次编译若暴露错误，按日志逐项修复后重跑（本地无法预编译）。
+3. **云端编译**：推送到 `BeanJelly/FamilyBills` 的 `main` 后自动触发 `Build IPA`（`xcode-27` 镜像，Xcode 27 / iOS 27 SDK）。
+   编译失败时，错误清单和完整日志会自动提交到 `ci-log` 分支（`ci-errors.txt` / `ci-build.log`），按它修完再推。
+   注意：job 显示 cancelled、steps 全空、持续约 15 分钟，不是编译错误——是 `xcode-27` 托管 runner 抢不到机器，重新触发即可。
 
 ## 5. 执行记录
 
@@ -92,14 +93,44 @@
 | 2026-12-10 | C1 全量审查完成：逐文件通读 B3–B11 的全部文件，修 1 处编译错误（ChatStore `through = last` 应为 `last.seq`），其余未发现问题。协调者随后给 `check_types.py` 补上「赋值类型」检查（同一类错误以后能机器查出），全仓 0 问题。`README.md` 完成。**所有任务打勾。** |
 | 2026-12-10 | 全仓审计（应用锁、离线队列、隐私模式、性能等 17 条 + 1 条）并全部修复，详见各契约文档末尾的「修订 · 2026-12-10 审计修复」；新增单元测试目标 `FamilyBillsTests`（4 个套件，尚未在 Xcode 上运行）。全仓 149 个 Swift 文件：三个检查脚本均 0 问题。 |
 | 2026-12-10 | **切到 iOS 27**（用户决定跳过 Xcode 26 首编）：CI 换 `xcode-27` 镜像并删掉选 Xcode 的步骤，`project.yml` 的 `xcodeVersion` 改 `27.0`，部署目标保持 26.0。对照 Apple 文档逐项核对后改了 4 处源码：Chart 内容里的 2 处 `if`（部署目标低于 iOS 27 时有崩溃风险）、2 处 `MagnificationGesture`（iOS 27 起弃用，且原来把取值当 `CGFloat` 用是编译错误）。检查脚本新增两条规则。全仓 149 个 Swift 文件：三个检查脚本均 0 问题。详见 `05-IOS27-READINESS.md`。 |
+| 2026-12-10 | **首次提交并推送**：`git init -b main`，提交 `3774a3b`（208 个文件），远端 `git@github.com:BeanJelly/FamilyBills.git`（SSH；本机没有 HTTPS 凭据、`gh` 未装）。`Build IPA` 首次运行：工具链、XcodeGen、工程生成在 `xcode-27` 上都通过，编译步骤失败。 |
+| 2026-12-10 | 工作流加「Collect build errors」：编译失败时把错误清单和完整日志提交到 `ci-log` 分支。GitHub 的运行日志和工件下载都要认证，开发机没有 token，只能匿名读 raw 文件。 |
+| 2026-12-10 | **第 1 轮：34 处编译错误**（19 个文件），全部修复（`c4ca74b`）。分类见下方「首次编译暴露的问题」。 |
+| 2026-12-10 | **第 2 轮：3 处**（`4622253`）：`Text` 传了 `String?`；`trendPoints` 的 `private` 挡住了同文件的另一个类型；`ClosedRange` 不符合 `Plottable`（双柱改成数值 x + 固定柱宽）。 |
+| 2026-12-11 | **第 3 轮：2 处**（`6445461`）。都是类型检查全部通过之后才报的 SIL 级诊断：`components?.path` 在同一语句里读写（排他性访问冲突）；`init` 里在存储属性赋值完成前调用了实例方法。 |
+| 2026-12-11 | 之后 4 次运行都没真正编译：job 等了 15 分钟被放弃（steps 全空），check-run 注释是「The job was not acquired by Runner of type hosted even after multiple attempts」——`xcode-27` 托管 runner 池抢不到机器。用户决定继续等 `xcode-27`，于是加了定时触发错峰重试（`f748c94`）。第 9 次运行抢到 runner。 |
+| 2026-12-11 | **首次编译通过**（07:30–07:36，run #9，提交 `f748c94`）：编译、打包、上传 `.ipa`、单元测试编译四步全部成功。随后收尾：删定时触发器、恢复 `concurrency`、`actions/checkout` / `actions/upload-artifact` 升到 v7、ImageIO 属性键改用正确的常量名、检查脚本固化 3 条新规则。 |
 
-**工具链现状**：Xcode 27（Swift 6.4、iOS 27 SDK），部署目标 iOS 26.0（iOS 26、27 的设备都能装）。逐项对照在 `docs/05-IOS27-READINESS.md`。
+**首次编译暴露的问题（三轮共 39 条错误，按根因分类；绝大多数是静态检查脚本查不出来的）**：
+
+- **iOS 27 SDK 和 iOS 26 SDK 不一样的地方（3 处）**：`Text` 没有 `weight`（改 `bold()`）；带 `.lineLimit` 的 `Text` 传不进 Canvas 的 `context.draw`（它只收 `Text`）；
+  `UIImage.byPreparingForDisplay()` 变成了 async（要 `await`）。
+- **写错的常量 / 方法名（3 处）**：ImageIO 的属性键常量少写了 `Property` 一段；`HTTPCookieStorage` 的方法是 `deleteCookie` 不是 `delete`。
+- **SDK 类型口径（8 处）**：`strokeBorder` 要 `InsettableShape`；空字典字面量要 `[:]`；`Unicode.Scalar` 的构造要传 `UInt32`；
+  Chart 的 `x` 值要符合 `Plottable`（`ClosedRange` 不行）；`let t = Task { [weak self] in await self?.x() }` 的返回类型是 `Void?`；
+  `.frame(alignment:)` 要 `Alignment` 不是 `HorizontalAlignment`。
+- **漏写 `await`（1 处）**：调用工程里的 async 接口没加 `await`。
+- **访问级别与作用域（10 处）**：private 类型的成员 / 参数 / 返回值，成员也要 private 或 fileprivate（9 处，其中 1 处是第 1 轮修复时把本该 fileprivate 的写成了 private）；
+  实例上下文里调 static 成员要写 `Self.`（1 处）。
+- **初始化与可选值笔误（11 处）**：`init` 里属性没初始化完就调实例方法；`AnimatedMoneyText` 引用了不存在的属性；
+  `a?.b.map { }` 的优先级（要写成 `(a?.b).map { }`）；View 里直接写了 Model 的属性名（少了 `model.`）；可选的 `String?` 没解包；
+  `catch` 里的 `error` 变量遮蔽了同名属性。
+- **排他性访问（1 处）**：同一语句里对 `components?.path` 既读又写。
+- **表达式太复杂（2 处）**：`Text + Text` 长拼接、带 `.privacyRedacted()` 的 `Text` 传参——类型检查超时或诊断失败，拆成局部变量或简化。
+
+**当前状态（2026-12-11）**
+
+- 代码已在 GitHub Actions 上用 **Xcode 27 / iOS 27 SDK 真实编译通过**，产出无签名 `.ipa`（在 Actions 页面该次运行底部的 Artifacts 里下载，保留 14 天）。
+- 单元测试**能编译**，但**没有运行过**；App 也**没有在真机上跑过**。
+- 工具链：Xcode 27（Swift 6.4、iOS 27 SDK），部署目标 iOS 26.0（iOS 26、27 的设备都能装）。逐项对照见 `docs/05-IOS27-READINESS.md`。
 
 **当前在跑的 worker**：无（Orca Run `run_52b05b9bf239` 的 21 个任务全部完成）。
 
 **全部任务已完成**：M0、A1–A7、B1–B11、C1、C2 都通过协调者验收。149 个 Swift 文件（另加 FamilyBillsTests/ 下 4 个单元测试文件），三个检查脚本对源码均 0 问题。
 
-**下一步（需要你来做）**：把仓库推送到 `BeanJelly/FamilyBills` 的 `main`，触发 `Build IPA` 完成首次真实编译；
-如果编译报错，把工作流里的错误摘要发给我，我按日志修复。
+**下一步**
 
-> 代码至今没有在 Xcode 上编译过（本机是 Windows）；首次真实编译要等推送到 GitHub 后跑 `Build IPA`。
+1. 把 `.ipa` 自签后装到手机上实测（见 README「安装」）；界面或行为有问题按现象修。
+2. 可选：iPhone Duo 适配、改用 iOS 27 新接口（`05-IOS27-READINESS.md` §5）。
+
+> 本机是 Windows、没有 Xcode：`tools/` 下的检查脚本只能查出部分错误，真实编译以 GitHub Actions 为准。

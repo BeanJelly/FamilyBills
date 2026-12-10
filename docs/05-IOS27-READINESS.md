@@ -1,9 +1,12 @@
-# 05 · iOS 27 适配记录（2026-12-10）
+# 05 · iOS 27 适配记录（2026-12-10，12-11 首次编译通过）
 
 > **现状：工程用 Xcode 27（Swift 6.4、iOS 27 SDK）编译，部署目标仍是 iOS 26.0。** iOS 26 和 iOS 27 的设备都能装。
 > 这是用户的决定（2026-12-10）：跳过「先用 Xcode 26 首编」，直接切到 iOS 27。
 > 标注「官方」的事实来自 Apple 文档或 GitHub 官方公告；标注「第三方」的只作参考，不作为依据。
-> **代码至今没有真实编译过**（开发机是 Windows）。下面「已核对」指的是对照文档逐项检查源码，不是编译或运行通过。
+> **2026-12-11 首次真实编译通过**（GitHub Actions `xcode-27` 镜像，run #9），产出无签名 `.ipa`，单元测试也能编译。
+> 对照文档检查源码时没发现、由真实编译器报出来的问题共 39 条，分三轮修完，分类见 `00-DEVELOPMENT-PLAN.md` §5；
+> 其中和 iOS 27 SDK 有关的 3 条记在 §3「编译器确认的 iOS 27 SDK 差异」。
+> **编译通过不等于运行正常**：App 还没有在真机上跑过，单元测试也还没有运行过。
 
 ## 1. 这次改了什么
 
@@ -14,6 +17,8 @@
 | 3 | **Chart 内容里的 `if` 全部去掉**（2 处） | `Features/Statistics/TrendChartView.swift`、`Features/Statistics/CategoryTrendSheet.swift` | iOS 27 Release Notes「Swift Charts」（官方） |
 | 4 | **双指缩放改用 `MagnifyGesture`**（2 处） | `Features/Chat/ChatPreviewSheet.swift`、`Features/Ledger/AttachmentGrid.swift` | SwiftUI 更新页（官方）：`MagnificationGesture` 在 iOS 27 起弃用 |
 | 5 | 检查脚本新增两条规则：拦 Chart 内容里的 `if` / `switch`、拦弃用的手势类型 | `tools/check_swift.py`、`tools/selftest_checkers.py` | 防止以后改回去 |
+| 6 | **首次编译（2026-12-11）后补改的 iOS 27 SDK 相关代码（3 处）**，见 §3「编译器确认的 iOS 27 SDK 差异」 | `Features/Recurring/RecurringSettingsView.swift`、`Features/Statistics/FundFlowView.swift`、`Core/Utilities/ImageCompression.swift` | Xcode 27 编译器报错 |
+| 7 | 并排双柱的 x 值从区间改成「数值 + 固定柱宽」 | `Features/Statistics/TrendChartView.swift` | `ClosedRange` 不符合 Charts 的 `Plottable` |
 
 部署目标**没有**改成 27.0：代码里没有任何 iOS 27 独有的 API，抬高部署目标只会让 iOS 26 的设备装不了，没有好处。
 
@@ -80,16 +85,27 @@ Apple 的 `MagnifyGesture` 文档示例（iOS 17 起）就是 `gestureState = va
 | 与别的属性包装器 / 宏叠用 → 不支持 | 0 处；`@State` 也没有出现在 `init` 的参数上 |
 | 泛型推断更死 → 初值要写明类型 | 165 处的初值都是字面量、`XxxModel()`、带类型标注的集合字面量，没有 `.constant(…)`、裸 `[]` 这类靠推断的写法 |
 
-**15 处 `_x = State(initialValue:)` 保持不动。** Apple 的文档没有提这种写法。第三方在 Xcode 27.0 正式版（27A266a）上实测：
-`init` 里写 `_page = State(initialValue: …)`，声明处带不带初值都能编译；宏展开后 `_page` 仍是 `State<T>` 类型的存储属性
-（[来源（第三方）](https://blakecrosley.com/blog/state-macro-xcode-27)）。27A266a 就是 `xcode-27` 镜像里的 Xcode 27.0（镜像默认是更新的 27.1）。
-如果 CI 在这 15 处报错，改成 Apple 文档的写法 `self.x = …`（声明处不写初值）。15 处的清单：
+**15 处 `_x = State(initialValue:)` 保持不动，首次真实编译已确认这 15 处全部通过。** Apple 的文档没有提这种写法。
+第三方在 Xcode 27.0 正式版（27A266a）上实测：`init` 里写 `_page = State(initialValue: …)`，声明处带不带初值都能编译；
+宏展开后 `_page` 仍是 `State<T>` 类型的存储属性（[来源（第三方）](https://blakecrosley.com/blog/state-macro-xcode-27)）。
+27A266a 就是 `xcode-27` 镜像里的 Xcode 27.0（镜像默认是更新的 27.1）。15 处的清单：
 
 `DesignSystem/Components/MoneyText.swift`、`Features/Accounts/AccountFormSheet.swift`、`Features/Accounts/ReconcileSheet.swift`、
 `Features/Categories/CategoryFormSheet.swift`、`Features/Editor/EntryEditorSheet.swift`、`Features/Goals/GoalFormSheet.swift`、
 `Features/Ledger/EntryDetailSheet.swift`、`Features/Ledger/ReceivableEditorSheet.swift`、`Features/Ledger/RecoveryEditorSheet.swift`、
 `Features/Ledger/TransferManagerSheet.swift`、`Features/NetWorth/AccountFlowView.swift`、`Features/Recurring/RecurringFormSheet.swift`、
 `Features/Report/ReportView.swift`、`Features/Review/ReviewView.swift`、`Features/Statements/StatementSheet.swift`。
+
+### 编译器确认的 iOS 27 SDK 差异（对照文档时没查到，首次编译才报出来）
+
+| iOS 27 SDK | 原来的写法 | 改成 |
+| --- | --- | --- |
+| `Text` 没有 `weight` 方法（`value of type 'Text' has no member 'weight'`） | `Text("…").weight(.semibold)` | `Text("…").bold()`；要指定字重时把 `.fontWeight` 加在整段拼接的外面 |
+| `Text` 上的 `.lineLimit` 不能再当作「仍然返回 `Text`」来用 | `context.draw(Text(x).… .lineLimit(1), at: …)`——`GraphicsContext.draw` 只收 `Text`，报 `no exact matches in call to instance method 'draw'` | 需要保持 `Text` 类型的链里不写 `.lineLimit`（`FundFlowView` 的桑基图节点标签去掉了这一处截断） |
+| `UIImage.byPreparingForDisplay()` 是 async（`expression is 'async' but is not marked with 'await'`） | `return image.byPreparingForDisplay() ?? image` | `return await image.byPreparingForDisplay() ?? image` |
+
+另外两条首次编译报的错和 SDK 版本无关，是名字写错了：ImageIO 的属性键常量是 `kCGImageSourcePropertyPixelWidth`（原来少写了 `Property`），
+`HTTPCookieStorage` 删 Cookie 的方法是 `deleteCookie(_:)`（原来写成了 `delete`）。
 
 ### iOS 27 SDK 带来的行为变化（用 27 SDK 编译后生效）
 
@@ -121,21 +137,23 @@ Apple 的 `MagnifyGesture` 文档示例（iOS 17 起）就是 `gestureState = va
 `SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated`、`SWIFT_APPROACHABLE_CONCURRENCY: NO`、`SWIFT_STRICT_CONCURRENCY: complete`、
 `SWIFT_VERSION: "6"` 都保持不变。后台执行的写法（非隔离的 `static func xxxInBackground`）依赖前两项，不能删。
 
-## 4. 没法在本地验证的
+## 4. 还没有验证的
 
-- **首次真实编译。** 三个静态检查脚本对 149 个 Swift 文件都是 0 问题，但它们查不出 SDK 类型层面的错误
-  （第 4 条的 `MagnificationGesture` 就是这次对照文档才发现的，脚本没报）。CI 还会报出别的错误。
+- **真机运行。** App 没有在任何设备上跑过。`.ipa` 是无签名的，要先自签（见 README「安装」）。
+- **单元测试。** 只确认了能编译，没有运行过。
 - **iOS 26 设备上的运行。** 用 iOS 27 SDK 编译、部署目标 26.0，在 iOS 26 系统上的表现没有验证过。
 - **iOS 27 设备上的外观。** 用 27 SDK 编译后的界面表现（Liquid Glass、sheet、导航栏、Tab 栏）只能真机看。
-- **`_x = State(initialValue:)`**：只有第三方实测，Apple 没有表态。
+- **编译警告。** 成功那次运行的完整日志需要登录才能下载，本机没有凭据，所以有几条警告、都是什么，没有看过。
 - **iPhone Duo（折叠屏）**：本工程只支持竖屏，在这台设备上的具体表现 Apple 文档没有写明。
+
+已经验证掉的：首次真实编译（2026-12-11 通过）；15 处 `_x = State(initialValue:)` 在 Xcode 27 的 `@State` 宏下能编译。
 
 ## 5. 没有做、以后可以做的
 
 | 事项 | 说明 |
 | --- | --- |
 | iPhone Duo 适配 | 放开横屏、按尺寸调布局、给工具栏项配图标和标题。是一轮独立的界面工作 |
-| `alert(_:item:)` / `confirmationDialog(_:item:)`（iOS 27 新增，可回溯到 iOS 15 目标） | 可以替掉几十处「一个布尔变量 + 手写 Binding」的样板代码。等首次编译通过后再做 |
+| `alert(_:item:)` / `confirmationDialog(_:item:)`（iOS 27 新增，可回溯到 iOS 15 目标） | 可以替掉几十处「一个布尔变量 + 手写 Binding」的样板代码。首次编译已通过，可以做了 |
 | `visibilityPriority` / `ToolbarOverflowMenu` / `topBarPinnedTrailing` | 账单页工具栏项目多，空间不够时让重要的留在前面 |
 | `AsyncImage(request:)` + `asyncImageURLSession(_:)` | 有机会替掉自己写的 `AuthenticatedImage` |
 

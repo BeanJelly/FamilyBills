@@ -23,3 +23,7 @@ Thumbs.db
 *.swp
 
 # ---- 允许入库的工程元数据（仅 project.yml、Info.plist、源码与资源）----
+
+# ---- Python 字节码缓存 ----
+__pycache__/
+*.pyc
