@@ -1,6 +1,10 @@
 # =============================================================================
 # FamilyBills（小家账本 iOS）— XcodeGen 工程定义
 # -----------------------------------------------------------------------------
+# 云端编译（.github/workflows/build-ipa.yml）：xcode-27 镜像 + Xcode 27 / iOS 27 SDK。
+# 编译失败时错误清单自动提交到 ci-log 分支（ci-errors.txt / ci-build.log），
+# 无 Xcode 的开发机匿名读它来修编译错误。
+# -----------------------------------------------------------------------------
 # 用法：
 #   brew install xcodegen        # 或 mint install yonaskolb/xcodegen
 #   xcodegen generate            # 生成 FamilyBills.xcodeproj（已 gitignore，请勿手改）
