@@ -35,10 +35,8 @@ on:
 permissions:
   contents: write
 
-# 同一分支上的新提交会取消尚未完成的旧构建
-concurrency:
-  group: build-ipa-${{ github.ref }}
-  cancel-in-progress: true
+# 注：不放 concurrency 取消配置。2026-12-10 观察到连续两次 run 在创建后立即被
+# cancelled（job 未执行、无编译输出）；为排除组取消机制参与，改为允许排队串行跑完。
 
 env:
   PROJECT_NAME: FamilyBills
