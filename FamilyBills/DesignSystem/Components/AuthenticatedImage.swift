@@ -97,7 +97,7 @@ private final class ImageCache {
         image = nil
         failed = false
         do {
-            let data = try app.api.data(path, query: query, chatUser: chatUser)
+            let data = try await app.api.data(path, query: query, chatUser: chatUser)
             // 位图解码在首次绘制时才发生，大图会卡主线程：先在后台解码好
             guard let decoded = await ImageCompression.decodeInBackground(data) else {
                 failed = true

@@ -38,7 +38,8 @@ final class NetWorthModel {
                 isLoading = false
             }
         }
-        let cacheKey = app.session.family?.id.map { "networth:\($0)" }
+        var cacheKey: String?
+        if let familyId = app.session.family?.id { cacheKey = "networth:\(familyId)" }
         do {
             let result = try await app.services.accounts.netWorth()
             guard request == generation else { return }
@@ -63,7 +64,7 @@ final class NetWorthModel {
         }
     }
 
-    var trendPoints: [NetWorthTrendPoint] {
+    private var trendPoints: [NetWorthTrendPoint] {
         guard let data else { return [] }
         return data.history.enumerated().map { index, point in
             NetWorthTrendPoint(

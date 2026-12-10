@@ -91,10 +91,11 @@ private final class FundFlowLayoutBox {
                     let rect = CGRect(x: node.x - nodeWidth / 2, y: node.top,
                                       width: nodeWidth, height: max(node.height, 2))
                     context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(node.color))
+                    // 注意：这里必须保持 Text 类型（context.draw 只收 Text）；
+                    // iOS 27 SDK 移除了 Text.lineLimit，不能加截断
                     let text = Text(node.name)
                         .font(.caption2)
                         .foregroundColor(Theme.textSecondary)
-                        .lineLimit(1)
                     let point: CGPoint
                     let anchor: UnitPoint
                     if node.labelLeading {

@@ -504,7 +504,7 @@ import SwiftUI
         .font(.subheadline)
     }
 
-    private func tableCell(_ text: String, alignment: HorizontalAlignment, isHeader: Bool) -> some View {
+    private func tableCell(_ text: String, alignment: Alignment, isHeader: Bool) -> some View {
         Text(text)
             .font(isHeader ? .caption : .caption)
             .monospacedDigit()
@@ -658,7 +658,7 @@ import SwiftUI
         }
     }
 
-    private func compareCell(_ text: String, alignment: HorizontalAlignment,
+    private func compareCell(_ text: String, alignment: Alignment,
                              color: Color) -> some View {
         Text(text)
             .font(.caption)

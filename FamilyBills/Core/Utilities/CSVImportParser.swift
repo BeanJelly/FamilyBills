@@ -270,7 +270,7 @@ enum CSVImportParser {
 
     // MARK: - 本站导出
 
-    static func parseLedgerRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
+    private static func parseLedgerRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
         let typeText = cell(cells, findColumn(header, "收支类型"))
         let type: EntryType?
         if typeText.contains("支出") {
@@ -295,7 +295,7 @@ enum CSVImportParser {
 
     // MARK: - 微信
 
-    static func parseWechatRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
+    private static func parseWechatRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
         let direction = cell(cells, findColumn(header, "收/支")).trimmingCharacters(in: .whitespaces)
         if direction.contains("收入") {
             // 微信「收入」中性转账（零钱通等）跳过
@@ -325,7 +325,7 @@ enum CSVImportParser {
 
     // MARK: - 支付宝
 
-    static func parseAlipayRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
+    private static func parseAlipayRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
         let direction = cell(cells, findColumn(header, "收/支")).trimmingCharacters(in: .whitespaces)
         if direction.contains("收入") {
             let neutralType = cell(cells, findColumn(header, "交易分类")) + cell(cells, findColumn(header, "交易类型"))
@@ -355,7 +355,7 @@ enum CSVImportParser {
 
     // MARK: - 随手记 / 钱迹等通用导出
 
-    static func parseGenericRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
+    private static func parseGenericRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
         let kindText = cell(cells, findColumn(header, "类型")).trimmingCharacters(in: .whitespaces)
         if kindText.contains("转账") || kindText.contains("不计收支") {
             return skipRow("账户间流转（\(kindText)）")

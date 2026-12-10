@@ -83,7 +83,7 @@ final class QuickEntryStore {
     func pushRecent(type: EntryType, amount: String, categoryID: Int, note: String) {
         let scope = scopeProvider()
         let list = recent(scope)
-        let key = templateKey(type: type, amount: amount, categoryID: categoryID, note: note)
+        let key = Self.templateKey(type: type, amount: amount, categoryID: categoryID, note: note)
         let existing = list.first { $0.key == key }
         let updated = RecentTemplate(type: type, amount: amount, categoryID: categoryID, note: note,
                                      at: Date(), pinned: existing?.pinned == true)

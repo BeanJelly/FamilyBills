@@ -254,7 +254,7 @@ private func chatFileSize(_ bytes: Int) -> String {
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
-                    if !draft.error.isEmpty {
+                    if draft.error?.isEmpty == false {
                         Text(draft.error)
                             .font(.caption2)
                             .foregroundColor(Theme.danger)

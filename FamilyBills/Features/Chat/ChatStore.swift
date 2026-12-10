@@ -101,7 +101,7 @@ extension ChatSeq {
                 index -= 1
                 continue
             }
-            if let ascii = digits[index].asciiValue, let scalar = Unicode.Scalar(ascii + 1) {
+            if let ascii = digits[index].asciiValue, let scalar = Unicode.Scalar(UInt32(ascii) + 1) {
                 digits[index] = Character(scalar)
             }
             return String(digits)
@@ -175,7 +175,7 @@ final class ChatStore {
     /// 前台可见（resume / pause 维护；对应 Web 端 visible && hasFocus）
     @ObservationIgnored private var active = false
     /// 在途附件上传任务句柄（stop() 时中止）
-    @ObservationIgnored private var uploadTasks: [String: Task<Void, Never>] = []
+    @ObservationIgnored private var uploadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var configTask: Task<Void, Never>?
     @ObservationIgnored private var configToken = 0
     @ObservationIgnored private var configLoadedAt: Date?
@@ -379,7 +379,8 @@ final class ChatStore {
         let token = syncToken
         let rev = generation
         let task = Task { [weak self] in
-            await self?.runSyncLoop(rev: rev, token: token)
+            // 显式丢弃 optional-chain 的 Void? 返回值，闭包类型才是 Task<Void, Never>
+            _ = await self?.runSyncLoop(rev: rev, token: token)
         }
         syncTask = task
         await task.value

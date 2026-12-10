@@ -28,10 +28,10 @@ enum ImageCompression {
     }
 
     /// 后台解码图片。图片的位图解码默认拖到第一次绘制时才做，大图会在那一刻卡住主线程；
-    /// byPreparingForDisplay() 把这一步提前到后台做掉
+    /// byPreparingForDisplay() 把这一步提前到后台做掉（27 SDK 起是 async，调用处 await）
     static func decodeInBackground(_ data: Data) async -> UIImage? {
         if let image = UIImage(data: data) {
-            return image.byPreparingForDisplay() ?? image
+            return await image.byPreparingForDisplay() ?? image
         }
         return nil
     }
@@ -40,7 +40,8 @@ enum ImageCompression {
     static func compress(_ data: Data, maxWidth: Int = 1080, quality: CGFloat = 0.7) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary? else { return nil }
-        guard let width = properties[kCGImageSourcePixelWidth] as? Int, width > 0 else { return nil }
+        // iOS 27 SDK 里 kCGImageSourcePixelWidth 等属性键不再直接暴露，用 CFString 的实际字符串值
+        guard let width = properties["{PixelWidth}"] as? Int, width > 0 else { return nil }
         if width <= maxWidth { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: maxWidth,

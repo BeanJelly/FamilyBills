@@ -233,8 +233,9 @@ final class StatementSheetModel {
                     .foregroundColor(Theme.textMuted)
             }
             HStack(alignment: .top, spacing: 26) {
-                pairCell("收入", value: Text(Money.signed(snapshot.totals.income)).privacyRedacted())
-                pairCell("结余", value: Text(Money.signed(snapshot.totals.surplus)).privacyRedacted(),
+                // privacyRedacted 由 pairCell 内部统一加（这里加了类型就不是 Text，传不进 value 参数）
+                pairCell("收入", value: Text(Money.signed(snapshot.totals.income)))
+                pairCell("结余", value: Text(Money.signed(snapshot.totals.surplus)),
                          negative: snapshot.totals.surplus < 0)
                 pairCell("笔数", value: Text(String(snapshot.totals.expenseCount)))
             }

@@ -164,7 +164,7 @@ final class AppModel {
     private func clearSessionCookies() {
         guard let storage = api.session.configuration.httpCookieStorage else { return }
         for cookie in storage.cookies(for: api.baseURL) ?? [] {
-            storage.delete(cookie)
+            storage.deleteCookie(cookie)
         }
     }
 

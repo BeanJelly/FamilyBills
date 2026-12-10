@@ -91,8 +91,9 @@ import SwiftUI
         )
     }
 
-    /// 对方气泡小角在右下，自己的在左下（对应 Web 端 17/5px 圆角）
-    private var bubbleShape: some Shape {
+    /// 对方气泡小角在右下，自己的在左下（对应 Web 端 17/5px 圆角）；
+    /// strokeBorder 是 InsettableShape 的方法，所以要声明成 some InsettableShape
+    private var bubbleShape: some InsettableShape {
         UnevenRoundedRectangle(
             topLeadingRadius: 17,
             bottomLeadingRadius: isMine ? 5 : 17,

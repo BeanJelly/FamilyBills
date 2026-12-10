@@ -385,7 +385,8 @@ struct RecurringSettingsView: View {
             if !label.isEmpty {
                 let suffix = Text("（" + label + "）")
                 if days <= 3 {
-                    text = text + suffix.weight(.semibold).foregroundColor(Theme.primary)
+                    // iOS 27 SDK 移除了 Text.weight，用 bold（Text.bold() 仍在）
+                    text = text + suffix.bold().foregroundColor(Theme.primary)
                 } else {
                     text = text + suffix.foregroundColor(Theme.textSecondary)
                 }

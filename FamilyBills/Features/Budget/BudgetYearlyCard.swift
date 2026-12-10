@@ -170,7 +170,7 @@ struct BudgetYearlyCard: View {
             (Text("年预算 ").foregroundColor(Theme.textSecondary)
                 + Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
                 + Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
-                + Text("¥" + Money.format(data.spentYtd))
+                + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
                     .foregroundColor(over ? Theme.danger : Theme.textHeading)
                 + Text(pctText).foregroundColor(Theme.textSecondary))
                 .font(.footnote)
@@ -179,8 +179,8 @@ struct BudgetYearlyCard: View {
             ProgressBar(progress: Double(min(pct ?? 0, 100)) / 100,
                         tint: over ? Theme.danger : Theme.primary,
                         height: 8)
-            if !data.months.isEmpty {
-                miniBars(data.months)
+            if let months = model.data?.months, !months.isEmpty {
+                miniBars(months)
             }
         }
         .privacyRedacted()

@@ -45,10 +45,13 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
 /// 数字滚动金额（contentTransition(.numericText())）；nil 显示 "—"；自带隐私打码
 @MainActor struct AnimatedMoneyText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 外部传入的金额：供 onChange 监听变化（displayed 是滚动的展示值）
+    private let value: Decimal?
     @State private var displayed: Decimal?
     private let font: Font
 
     init(value: Decimal?, font: Font = .largeTitle) {
+        self.value = value
         _displayed = State(initialValue: value)
         self.font = font
     }

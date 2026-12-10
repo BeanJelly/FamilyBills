@@ -41,9 +41,9 @@ final class SecurityModel {
     // —— 全量备份 ——
     var isBackingUp = false
     var isImporting = false
-    var exportedFile: BackupExportFile?
+    fileprivate var exportedFile: BackupExportFile?
     /// 非 nil 时弹出恢复确认
-    var pendingImport: PendingBackupImport?
+    fileprivate var pendingImport: PendingBackupImport?
 
     var successTick = 0
     var errorTick = 0
@@ -149,7 +149,7 @@ final class SecurityModel {
         pendingImport = PendingBackupImport(url: url, fileName: url.lastPathComponent)
     }
 
-    @MainActor func importBackup(_ target: PendingBackupImport, _ app: AppModel) async {
+    @MainActor fileprivate func importBackup(_ target: PendingBackupImport, _ app: AppModel) async {
         guard !isImporting else { return }
         isImporting = true
         defer { isImporting = false }

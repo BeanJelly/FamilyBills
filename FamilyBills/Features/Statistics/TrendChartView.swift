@@ -29,11 +29,14 @@ private struct SegmentValue: Identifiable {
     private var chart: some View {
         Chart {
             ForEach(months, id: \.month) { item in
-                BarMark(x: .value("月", (Double(item.month) - 0.38) ... (Double(item.month) - 0.02)),
+                // x 区间先算成局部变量：整段写进 BarMark 会让类型检查超时
+                let incomeX = (Double(item.month) - 0.38) ... (Double(item.month) - 0.02)
+                let expenseX = (Double(item.month) + 0.02) ... (Double(item.month) + 0.38)
+                BarMark(x: .value("月", incomeX),
                         y: .value("收入", item.income.doubleValue))
                     .foregroundStyle(barColor(item.month, base: Theme.income))
                     .cornerRadius(3, style: .continuous)
-                BarMark(x: .value("月", (Double(item.month) + 0.02) ... (Double(item.month) + 0.38)),
+                BarMark(x: .value("月", expenseX),
                         y: .value("支出", item.expense.doubleValue))
                     .foregroundStyle(barColor(item.month, base: Theme.primary))
                     .cornerRadius(3, style: .continuous)

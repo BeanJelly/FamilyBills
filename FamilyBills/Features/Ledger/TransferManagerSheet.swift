@@ -83,7 +83,7 @@ final class TransferManagerModel {
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
-            error = APIError.message(error)
+            self.error = APIError.message(error)
         }
     }
 

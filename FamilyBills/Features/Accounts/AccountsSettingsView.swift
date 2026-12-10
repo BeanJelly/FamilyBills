@@ -36,7 +36,8 @@ final class AccountsModel {
                 isLoading = false
             }
         }
-        let cacheKey = app.session.family?.id.map { "accounts:\($0)" }
+        var cacheKey: String?
+        if let familyId = app.session.family?.id { cacheKey = "accounts:\(familyId)" }
         do {
             let nextAccounts = try await app.services.accounts.list()
             guard request == generation else { return }
