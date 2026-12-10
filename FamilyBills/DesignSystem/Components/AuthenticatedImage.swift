@@ -41,7 +41,8 @@ private final class ImageCache {
         self.query = query
         self.chatUser = chatUser
         self.contentMode = contentMode
-        self.key = path + "|" + queryString(query) + "|" + String(chatUser ?? 0)
+        // queryString 是 static：init 里所有存储属性赋值完成前不能调实例方法
+        self.key = path + "|" + Self.queryString(query) + "|" + String(chatUser ?? 0)
     }
 
     /// 票据附件缩略图：GET attachments/{id}/content[?thumb=true]
@@ -112,7 +113,7 @@ private final class ImageCache {
     }
 
     /// 缓存键用的稳定查询串（键排序，nil / 空值归一为空串）
-    private func queryString(_ query: APIClient.Query) -> String {
+    private static func queryString(_ query: APIClient.Query) -> String {
         query.keys.sorted().map { key in
             let value = query[key] ?? nil
             return key + "=" + (value ?? "")

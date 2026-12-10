@@ -100,7 +100,9 @@ final class APIClient {
         }
         let trimmedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = (components?.path ?? "") + "/api/" + trimmedPath
+        // 同一语句里读写 components?.path 是排他性访问冲突，先取出来再拼
+        let basePath = components?.path ?? ""
+        components?.path = basePath + "/api/" + trimmedPath
         if !items.isEmpty {
             components?.queryItems = items
             if let encoded = components?.percentEncodedQuery {
