@@ -30,9 +30,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# 读取仓库代码即可，不需要写权限
+# contents: write 仅用于编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」一步），
+# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读它来修编译错误。
 permissions:
-  contents: read
+  contents: write
 
 # 同一分支上的新提交会取消尚未完成的旧构建
 concurrency:
@@ -97,13 +98,35 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      # 编译失败时，把 error 行单独汇总，便于在日志里直接定位
+      # 编译失败时：① 在日志里输出 error 行汇总；② 把错误行 + 完整日志提交到 ci-log 分支
+      # （覆盖式更新）。开发机匿名读 raw.githubusercontent.com/BeanJelly/FamilyBills/ci-log/ci-errors.txt
+      # 就能修编译错误，不需要 API token。推到 ci-log 不会再次触发本工作流（只在 main 上触发）。
       - name: Summarize build errors
         if: failure()
         run: |
           echo "::group::编译错误汇总（error 行）"
           grep -nE "(^| )error: " "$RUNNER_TEMP/build.log" | sort -u | head -n 120 || echo "（日志中没有 error: 行）"
           echo "::endgroup::"
+
+      - name: Collect build errors
+        if: failure()
+        run: |
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            date -u +"%Y-%m-%d %H:%M:%SZ"
+            echo
+            echo "===== error 行（去重，最多 300 条）====="
+            grep -E "(^| )error: " "$RUNNER_TEMP/build.log" | sed -E 's#^\./##' | sort -u | head -n 300
+          } > "$RUNNER_TEMP/ci-errors.txt" || true
+          git config user.name "ci-log-bot"
+          git config user.email "actions@github.com"
+          git checkout -B ci-log
+          cp "$RUNNER_TEMP/ci-errors.txt" ci-errors.txt
+          cp "$RUNNER_TEMP/build.log" ci-build.log || true
+          git add -f ci-errors.txt ci-build.log
+          git commit -m "CI 编译错误（run $GITHUB_RUN_ID）" || echo "（没有可提交的内容）"
+          git push -f origin ci-log || echo "::warning::ci-log 分支推送失败"
 
       - name: Upload build log (on failure)
         if: failure()
