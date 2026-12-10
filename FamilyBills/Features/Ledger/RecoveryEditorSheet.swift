@@ -1,0 +1,431 @@
+import SwiftUI
+
+// 任务 B3 · 退款登记根级 Sheet（移植 components/RecoveryEditor.vue）。
+// 顶部来源摘要常显可退上限；表单保存成功后保留弹层、清空金额备注并换新 requestId；
+// DUPLICATE_RECOVERY_SUSPECTED 走确认后 force 重提；已登记退款列表支持撤销 / 解除关联。
+
+@MainActor
+@Observable
+final class RecoveryEditorModel {
+    let source: Entry
+    private(set) var settlement: SettlementView?
+    private(set) var settlementLoading = false
+    private(set) var accounts: [AccountOption] = []
+    var amount = ""
+    var occurredDate = Date()
+    var memberID = 0
+    var accountID: Int?
+    var note = ""
+    var formError = ""
+    private(set) var submitting = false
+    private(set) var acting = false
+    var confirmDuplicate = false
+    /// 待确认撤销 / 解除关联的退款
+    var confirmCancel: RefundSummary?
+    var confirmUnlink: RefundSummary?
+
+    @ObservationIgnored private var requestID = ""
+
+    init(source: Entry) {
+        self.source = source
+    }
+
+    var limit: Decimal { settlement?.availableRefund ?? source.amount }
+
+    var limitLabel: String {
+        if settlementLoading { return "正在获取额度…" }
+        return "本次最多可退 ¥" + Money.format(max(limit, 0))
+    }
+
+    /// 到账日期范围：原支出发生日 … 今天
+    var dateRange: ClosedRange<Date> {
+        let lower = LedgerDate.parse(source.occurredOn) ?? Date.distantPast
+        let upper = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        return lower...upper
+    }
+
+    // MARK: - 打开时的初始化
+
+    @MainActor func prepare(_ app: AppModel) async {
+        amount = ""
+        occurredDate = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        memberID = app.session.user?.id ?? 0
+        accountID = nil
+        note = ""
+        formError = ""
+        requestID = UUID().uuidString.lowercased()
+        await loadSettlement(app)
+        await loadAccounts(app)
+    }
+
+    @MainActor func loadSettlement(_ app: AppModel) async {
+        settlementLoading = true
+        defer { settlementLoading = false }
+        do {
+            settlement = try await app.services.settlement.settlement(entryID: source.id)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    /// 未归档账户；加载失败不阻断表单
+    @MainActor func loadAccounts(_ app: AppModel) async {
+        if let options = try? await app.services.accounts.options() {
+            accounts = options.filter { !$0.archived }
+        } else {
+            accounts = []
+        }
+    }
+
+    // MARK: - 保存
+
+    @MainActor func submit(_ app: AppModel, force: Bool) async {
+        guard !submitting else { return }
+        formError = ""
+        let trimmed = amount.trimmingCharacters(in: .whitespaces)
+        let parsed = Money.parse(trimmed)
+        if trimmed.isEmpty || parsed == nil || (parsed ?? 0) <= 0 {
+            formError = "请输入退款金额"
+            return
+        }
+        if trimmed.range(of: "^\\d+(\\.\\d{1,2})?$", options: .regularExpression) == nil {
+            formError = "金额最多两位小数"
+            return
+        }
+        submitting = true
+        defer { submitting = false }
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await app.services.settlement.createRefund(
+                sourceEntryID: source.id,
+                RefundRequest(
+                    sourceVersion: settlement?.sourceVersion ?? source.version,
+                    amount: trimmed,
+                    occurredOn: LedgerDate.string(from: occurredDate),
+                    occurredTime: nil,
+                    memberId: memberID > 0 ? memberID : nil,
+                    accountId: accountID,
+                    note: trimmedNote.isEmpty ? nil : trimmedNote,
+                    force: force ? true : nil,
+                    requestId: requestID))
+            app.toast.success("已登记退款 ¥" + Money.format(parsed ?? 0))
+            app.dataChanged()
+            await loadSettlement(app)
+            // 成功后保留弹层：清空金额与备注，换新幂等键
+            amount = ""
+            note = ""
+            formError = ""
+            requestID = UUID().uuidString.lowercased()
+        } catch {
+            let api = error as? APIError
+            if api?.isCancelled == true { return }
+            if api?.code == "DUPLICATE_RECOVERY_SUSPECTED" {
+                confirmDuplicate = true
+            } else if api?.code == "RECOVERY_LIMIT_EXCEEDED" {
+                app.toast.show(api?.message ?? APIError.message(error))
+                await loadSettlement(app)
+            } else if api?.code == "VERSION_CONFLICT" {
+                app.toast.show("这笔支出刚被修改过，正在刷新额度…")
+                await loadSettlement(app)
+            } else {
+                app.toast.error(APIError.message(error))
+            }
+        }
+    }
+
+    // MARK: - 撤销 / 解除关联
+
+    @MainActor func cancelRefund(_ app: AppModel, refund: RefundSummary) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        do {
+            _ = try await app.services.settlement.cancelRecovery(
+                recoveryID: refund.id,
+                recoveryVersion: refund.version,
+                sourceVersion: settlement?.sourceVersion ?? source.version)
+            app.toast.success("已撤销退款")
+            app.dataChanged()
+            await loadSettlement(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+            await loadSettlement(app)
+        }
+    }
+
+    @MainActor func unlinkRefund(_ app: AppModel, refund: RefundSummary) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        do {
+            _ = try await app.services.settlement.unlinkRecovery(
+                recoveryID: refund.id,
+                recoveryVersion: refund.version,
+                sourceVersion: settlement?.sourceVersion ?? source.version)
+            app.toast.success("已恢复为普通收入")
+            app.dataChanged()
+            await loadSettlement(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+            await loadSettlement(app)
+        }
+    }
+}
+
+// MARK: - 视图
+
+@MainActor struct RecoveryEditorSheet: View {
+    @Environment(AppModel.self) private var app
+    @State private var model: RecoveryEditorModel
+
+    init(source: Entry) {
+        _model = State(initialValue: RecoveryEditorModel(source: source))
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.spacing) {
+                    sourceHeader
+                    summaryGrid
+                    formSection
+                    refundList
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .background(Theme.pageBackground)
+            .navigationTitle("登记退款")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        app.sheets.dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .disabled(model.submitting || model.acting)
+                    .accessibilityLabel("关闭")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(model.submitting || model.acting)
+        .task {
+            await model.prepare(app)
+        }
+        .confirmationDialog("疑似重复退款", isPresented: $model.confirmDuplicate, titleVisibility: .visible) {
+            Button("仍要登记") {
+                Task { await model.submit(app, force: true) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("同来源已有一笔金额、日期和收款人都相同的退款。确认不是重复登记吗？")
+        }
+        .confirmationDialog(
+            "撤销这笔退款？",
+            isPresented: Binding(
+                get: { model.confirmCancel != nil },
+                set: { if !$0 { model.confirmCancel = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("撤销退款", role: .destructive) {
+                if let refund = model.confirmCancel {
+                    Task { await model.cancelRefund(app, refund: refund) }
+                }
+                model.confirmCancel = nil
+            }
+            Button("取消", role: .cancel) {
+                model.confirmCancel = nil
+            }
+        } message: {
+            Text("撤销后净支出与可退额度将恢复，退款记录进入回收站。")
+        }
+        .confirmationDialog(
+            "解除关联？",
+            isPresented: Binding(
+                get: { model.confirmUnlink != nil },
+                set: { if !$0 { model.confirmUnlink = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("解除关联", role: .destructive) {
+                if let refund = model.confirmUnlink {
+                    Task { await model.unlinkRefund(app, refund: refund) }
+                }
+                model.confirmUnlink = nil
+            }
+            Button("取消", role: .cancel) {
+                model.confirmUnlink = nil
+            }
+        } message: {
+            Text("这笔历史收入将恢复为普通收入，现金流和余额不变。")
+        }
+    }
+
+    // MARK: - 来源摘要
+
+    private var sourceHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("原支出：" + model.source.categoryName + " ")
+            MoneyText(model.source.amount, showsCurrency: true, font: .footnote)
+            Text(" · " + model.source.occurredOn)
+        }
+        .font(.footnote)
+        .foregroundColor(Theme.textMuted)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - 三格摘要（已退 / 净支出 / 可再退）
+
+    private var summaryGrid: some View {
+        HStack(alignment: .top, spacing: 10) {
+            statCell("已退", model.settlement?.refundTotal ?? 0)
+            statCell("净支出", model.settlement?.netExpense ?? model.source.amount)
+            statCell("可再退", max(model.settlement?.availableRefund ?? model.source.amount, 0))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
+    }
+
+    private func statCell(_ title: String, _ value: Decimal) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+            MoneyText(value, showsCurrency: true, colorized: true, font: .subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 表单
+
+    private var formSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AmountField("退款金额", text: $model.amount, placeholder: model.limitLabel)
+            if !model.formError.isEmpty {
+                Text(model.formError)
+                    .font(.footnote)
+                    .foregroundColor(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            DateField("到账日期", date: $model.occurredDate, in: model.dateRange)
+            MemberPicker(title: "收款人", selection: $model.memberID, members: app.session.members)
+            AccountPicker(title: "到账账户（可选）", selection: $model.accountID,
+                          accounts: model.accounts, allowNone: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("备注（可选）")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.text)
+                TextField(
+                    "例如：退回其中一件商品",
+                    text: Binding(
+                        get: { model.note },
+                        set: { model.note = String($0.prefix(200)) }
+                    ),
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
+            }
+            if model.accountID == nil {
+                Text("未指定账户时，资金账户余额不变。")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            submitButton
+        }
+    }
+
+    private var submitButton: some View {
+        Button {
+            Task { await model.submit(app, force: false) }
+        } label: {
+            HStack(spacing: 8) {
+                if model.submitting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.onPrimary)
+                }
+                Text(model.submitting ? "正在保存…" : "保存退款")
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.glassProminent)
+        .disabled(model.submitting || model.settlementLoading)
+    }
+
+    // MARK: - 已登记退款列表
+
+    @ViewBuilder
+    private var refundList: some View {
+        if let settlement = model.settlement, !settlement.refunds.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("已登记退款（" + String(settlement.refundCount) + " 笔）")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textMuted)
+                ForEach(settlement.refunds) { refund in
+                    refundRow(refund)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func refundRow(_ refund: RefundSummary) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                MoneyText(refund.amount, font: .subheadline.weight(.semibold))
+                Text(refundDetail(refund))
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(refund.recoveryOrigin == .linkedIncome ? "解除关联" : "撤销") {
+                if refund.recoveryOrigin == .linkedIncome {
+                    model.confirmUnlink = refund
+                } else {
+                    model.confirmCancel = refund
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(Theme.primary)
+            .disabled(model.acting)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func refundDetail(_ refund: RefundSummary) -> String {
+        var text = refund.occurredOn + " · 收款 " + refund.memberNickname
+        if let accountName = refund.accountName {
+            text += " · " + accountName
+        }
+        if let note = refund.note, !note.isEmpty {
+            text += " · " + note
+        }
+        if refund.recoveryOrigin == .linkedIncome {
+            text += " · 历史关联"
+        }
+        return text
+    }
+}

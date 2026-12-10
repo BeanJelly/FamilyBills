@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""check_swift.py / check_usage.py 的回归自测（协调者维护；改过检查规则后运行）。
+
+用法（仓库根目录）：python -I tools/selftest_checkers.py
+退出码：有失败用例 → 1。
+"""
+import importlib.util
+import os
+import sys
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+TOOLS = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, TOOLS + name + ".py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sw = load("check_swift")
+us = load("check_usage")
+fails = []
+
+
+def eq(label, got, want):
+    if got != want:
+        fails.append(f"{label}\n    got  {got}\n    want {want}")
+
+
+# ---- check_usage.parse_params ----
+eq("AsyncStateView.init",
+   us.parse_params("kind: Kind = .empty, title: String, message: String? = nil,\n         actionTitle: String? = nil, busy: Bool = false, action: (() -> Void)? = nil) {"),
+   (["kind", "title", "message", "actionTitle", "busy", "action"], {"kind", "message", "actionTitle", "busy", "action"}, {"action"}))
+eq("DateField.init（关键字外部标签）",
+   us.parse_params("_ title: String, date: Binding<Date>, in range: ClosedRange<Date>? = nil) {"),
+   (["_", "date", "in"], {"in"}, set()))
+eq("TaggedNoteText.init",
+   us.parse_params("_ note: String, font: Font = .subheadline, onTapTag: ((String) -> Void)? = nil) {"),
+   (["_", "font", "onTapTag"], {"font", "onTapTag"}, {"onTapTag"}))
+eq("PanelCard.init",
+   us.parse_params("_ title: String, caption: String? = nil, systemImage: String? = nil,\n                        action: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {"),
+   (["_", "caption", "systemImage", "action", "content"], {"caption", "systemImage", "action"}, {"action", "content"}))
+eq("中间的闭包参数",
+   us.parse_params("a: Int, onTap: (Int) -> Void, c: String)"),
+   (["a", "onTap", "c"], set(), {"onTap"}))
+eq("泛型里的逗号",
+   us.parse_params("dict: Dictionary<String, Int>, x: Int = 3)"),
+   (["dict", "x"], {"x"}, set()))
+eq("比较运算符",
+   us.parse_params("a: Int = 1 < 2, b: Int = 3)"),
+   (["a", "b"], {"a", "b"}, set()))
+eq("async 闭包",
+   us.parse_params("_ app: AppModel, completion: @MainActor (Int) async throws -> Void)"),
+   (["_", "completion"], set(), {"completion"}))
+
+# ---- 尾随闭包 ----
+sig = (["_", "caption", "systemImage", "action", "content"], {"caption", "systemImage", "action"}, {"action", "content"})
+code = us.blank_code('PanelCard("本月", caption: "x") {\n    Text("a")\n}\nText("b")\n')
+eq("trailing_labels 无标签", us.trailing_labels(code, code.find(")")), [""])
+eq("尾随闭包匹配 content", us.signature_accepts(*sig, ["_", "caption"], [""]), True)
+code2 = us.blank_code('PanelCard("本月") { content in\n    Text("a")\n}\n')
+eq("尾随闭包（content in）", us.signature_accepts(*sig, ["_"], us.trailing_labels(code2, code2.find(")"))), True)
+code3 = us.blank_code('Foo(a: 1)\nif x {\n    y()\n}\n')
+eq("不是尾随闭包", us.trailing_labels(code3, code3.find(")")), [])
+eq("缺必填闭包 → 不匹配", us.signature_accepts(*sig, ["_", "caption"], []), False)
+
+# ---- check_swift.check_isolation ----
+iso = {"FooModel": True, "FooView": True}
+
+
+def iso_check(src):
+    return sw.check_isolation(sw.blank_code(src), "t.swift", iso)
+
+
+eq("两行写法的 @MainActor View 不报错", iso_check(
+    "@MainActor\nstruct FooView: View {\n    private func load(_ app: AppModel) async {}\n}\n"), [])
+eq("没标 @MainActor 的 View 报 ERROR", len(iso_check(
+    "struct BarView: View {\n    var body: some View { Text(\"x\") }\n}\n")), 1)
+eq("@MainActor 类里的方法不报 WARN", iso_check(
+    "@MainActor\n@Observable\nfinal class FooModel {\n    func load(_ app: AppModel) async {}\n    static func go(_ m: FooModel) {}\n}\n"), [])
+eq("一行写法的 @MainActor 类", iso_check(
+    "@MainActor final class BazModel {\n    func load(_ app: AppModel) async {}\n}\n"), [])
+eq("@MainActor 类的 extension 不报 WARN", iso_check(
+    "extension FooModel {\n    func save(_ app: AppModel) async {}\n}\n"), [])
+eq("自由函数带 AppModel 报 WARN", len(iso_check("func helper(_ app: AppModel) {}\n")), 1)
+eq("非隔离类型里的方法报 WARN", len(iso_check("struct Thing {\n    func go(_ model: BarModel) {}\n}\n")), 1)
+eq("标了 @MainActor 的自由函数不报", iso_check("@MainActor func helper(_ app: AppModel) {}\n"), [])
+eq("UIViewControllerRepresentable 不算 View", iso_check(
+    "struct CameraPicker: UIViewControllerRepresentable {\n    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }\n}\n"), [])
+eq("private struct View 也要 @MainActor", len(iso_check(
+    "@MainActor struct Outer: View {\n    private struct Inner: View {\n        var body: some View { Text(\"x\") }\n    }\n}\n")), 1)
+eq("带闭包参数（含括号）的方法", len(iso_check(
+    "struct Thing2 {\n    func run(_ block: @MainActor () -> Void, app: AppModel) {}\n}\n")), 1)
+
+# ---- check_swift.check_chart_content（iOS 27 SDK：Chart 内容里的条件语句有崩溃风险）----
+
+
+def chart_check(src):
+    return sw.check_chart_content(sw.blank_code(src), "t.swift")
+
+
+eq("Chart 内容里直接写 if → 报错", len(chart_check(
+    "Chart {\n    BarMark(x: 1)\n    if let s = sel {\n        RuleMark(x: s)\n    }\n}\n")), 1)
+eq("Chart(data) 内容里写 if → 报错", len(chart_check(
+    "Chart(points) { point in\n    PointMark(x: point.x)\n    if point.cur {\n        PointMark(x: point.x)\n    }\n}\n")), 1)
+eq("ForEach 内容闭包里的 if 也报错", len(chart_check(
+    "Chart {\n    ForEach(items) { item in\n        BarMark(x: item.x)\n        if item.sel {\n            BarMark(x: 1)\n        }\n    }\n}\n")), 1)
+eq("条件写进三元 / ForEach 数组 → 不报", chart_check(
+    "Chart {\n    ForEach(sel.map { [$0] } ?? [], id: \\.self) { s in\n        RuleMark(x: .value(\"选中\", s))\n    }\n"
+    "    ForEach(points) { p in\n        let cur = p.i == 1\n        PointMark(x: .value(\"x\", p.i))\n            .symbolSize(cur ? 60 : 30)\n    }\n}\n"), [])
+eq("Chart 内容里的 ViewBuilder 闭包（.annotation）里的 if 不算", chart_check(
+    "Chart {\n    BarMark(x: 1)\n        .annotation(position: .top) {\n            if show {\n                Text(\"a\")\n            }\n        }\n}\n"), [])
+eq("Chart 外面的 AxisValueLabel 里的 if 不算", chart_check(
+    "Chart {\n    BarMark(x: 1)\n}\n.chartXAxis {\n    AxisMarks { value in\n        AxisValueLabel {\n            if let v = value.as(Double.self) {\n                Text(\"a\")\n            }\n        }\n    }\n}\n"), [])
+eq("注释和字符串里的 if 不算", chart_check(
+    "Chart {\n    BarMark(x: 1) // if selected\n    BarMark(x: 2)\n}\n"), [])
+
+for f in fails:
+    print("FAIL", f)
+print(f"自测完成：{len(fails)} 个失败")
+sys.exit(1 if fails else 0)

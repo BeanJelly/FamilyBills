@@ -1,0 +1,920 @@
+import SwiftUI
+
+// 任务 B1 · 账单 Tab 首页（移植 LedgerView.vue 列表与工具部分）。
+// 导航栏：MonthPicker / 全部日期胶囊 + 筛选按钮（条件角标）+「…」菜单；
+// 批量管理模式下导航栏切为操作工具栏；列表按日分组（金额排序平铺）。
+
+@MainActor struct LedgerView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = LedgerModel()
+
+    @State private var showFilterSheet = false
+    @State private var pendingExportFormat: EntryExportFormat?
+    @State private var showExportConfirm = false
+    @State private var showBatchCategorySheet = false
+    @State private var showBatchDeleteConfirm = false
+    /// 其它页面请求聚焦搜索框（Router.requestLedgerSearchFocus）
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        @Bindable var model = model
+        listContent
+            .navigationTitle("家庭账单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbarContent }
+            .searchable(
+                text: $model.searchDraft,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: "搜索备注或 #标签"
+            )
+            .searchFocused($searchFocused)
+            .searchSuggestions {
+                suggestions
+            }
+            .onChange(of: app.router.ledgerSearchFocusTick) { _, _ in
+                searchFocused = true
+            }
+            .onSubmit(of: .search) {
+                model.applySearch(app)
+            }
+            .refreshable { await model.refresh(app) }
+            .task { await model.onAppear(app) }
+            .onChange(of: model.queryKey) { _, _ in
+                Task { await model.load(app) }
+            }
+            .onChange(of: app.revision) { _, _ in
+                Task { await model.load(app) }
+            }
+            .onChange(of: app.resumeTick) { _, _ in
+                // 切回前台超过 30 秒：静默刷新当前条件（保留旧数据展示）
+                if model.isStaleForResume() {
+                    Task { await model.load(app) }
+                }
+            }
+            .onChange(of: app.router.ledgerFilterRequest) { _, _ in
+                model.applyFilterRequest(app)
+            }
+            .sheet(isPresented: $showFilterSheet) {
+                LedgerFilterSheet(model: model)
+            }
+            .sheet(isPresented: exportedBinding) {
+                if let file = model.exportedFile {
+                    ExportSheet(file: file, onClose: {
+                        model.closeExportedFile()
+                    })
+                }
+            }
+            .sheet(isPresented: $showBatchCategorySheet) {
+                BatchCategorySheet(model: model)
+            }
+            .confirmationDialog(
+                exportConfirmTitle,
+                isPresented: $showExportConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("导出") {
+                    if let format = pendingExportFormat {
+                        model.startExport(app, format: format)
+                    }
+                    pendingExportFormat = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingExportFormat = nil
+                }
+            } message: {
+                Text(exportConfirmMessage)
+            }
+            .confirmationDialog(
+                "删除所选 \(String(model.selectedIDs.count)) 笔？",
+                isPresented: $showBatchDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("删除所选", role: .destructive) {
+                    Task { await model.batchRemove(app) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将移入回收站（可在回收站恢复）；对方正在编辑的账目会自动跳过。")
+            }
+            .sensoryFeedback(.success, trigger: model.successTick)
+            .sensoryFeedback(.error, trigger: model.errorTick)
+    }
+
+    // MARK: - 列表主体
+
+    private var listContent: some View {
+        List {
+            if model.guideVisible(app) {
+                onboardingRow
+            }
+            summaryRow
+            searchHintRow
+            exportProgressRow
+            pendingWritesRow
+            noticeRows
+            filterSummaryRow
+            statementRow
+            detailHeaderRow
+            detailRows
+            updatedAtRow
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Theme.pageBackground)
+        .floatingControlsInset()
+    }
+
+    private var rowInsets: EdgeInsets {
+        EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+    }
+
+    // MARK: - 引导卡
+
+    private var onboardingRow: some View {
+        OnboardingCard(
+            familyName: app.session.family?.name ?? "",
+            onRenameFamily: { app.router.open(.family) },
+            onFirstEntry: { app.sheets.present(.editor(.newEntry)) },
+            onInvite: { app.router.open(.family) },
+            onDemo: { app.enterDemo() },
+            onSkip: { app.settings.onboardingSkipped = true }
+        )
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
+    }
+
+    // MARK: - 摘要卡 + 预算条
+
+    private var summaryRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SummaryCards(
+                totals: model.current?.totals,
+                pending: model.isLoading && model.current == nil,
+                expenseLabel: model.heroLabel
+            )
+            if model.showsBudgetBar(app.session.budgetTotal) {
+                BudgetBar(
+                    budget: app.session.budgetTotal,
+                    spent: model.budgetSpent,
+                    carry: app.session.budgetCarry,
+                    note: budgetNote,
+                    onAdjust: { app.router.open(.budget) }
+                )
+            } else if let refundIncome = model.current?.totals.refundIncome, refundIncome > 0 {
+                Text("其中退款收入 ¥" + Money.format(refundIncome) + "。").privacyRedacted()
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
+    }
+
+    /// 有退款收入时的说明：预算条内 vs 摘要卡下方
+    private var budgetNote: String? {
+        guard let refundIncome = model.current?.totals.refundIncome, refundIncome > 0 else { return nil }
+        return "其中退款收入 ¥" + Money.format(refundIncome) + "，预算按扣除退款后的净支出计算。"
+    }
+
+    // MARK: - 搜索空结果提示
+
+    @ViewBuilder
+    private var searchHintRow: some View {
+        if let current = model.current, !model.appliedKeyword.isEmpty, current.total == 0 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("当前范围没有找到" + "\"" + model.appliedKeyword + "\"" + "的账目")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 14) {
+                    Button("清空关键词") {
+                        model.clearSearch()
+                    }
+                    if !model.searchAllDates {
+                        Button("扩大到全部日期") {
+                            model.expandToAllDates()
+                        }
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.primary)
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    // MARK: - 导出进行中
+
+    @ViewBuilder
+    private var exportProgressRow: some View {
+        if model.isExporting {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在准备导出文件…")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                Spacer(minLength: 12)
+                Button("取消导出") {
+                    model.cancelExport()
+                }
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.primary)
+            }
+            .cardSurface()
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    // MARK: - 待同步条
+
+    @ViewBuilder
+    private var pendingWritesRow: some View {
+        if !app.offlineQueue.items.isEmpty || !app.offlineQueue.failures.isEmpty {
+            PendingWritesStrip(
+                items: Array(app.offlineQueue.items.prefix(3)),
+                failures: app.offlineQueue.failures,
+                pendingCount: app.offlineQueue.pendingCount,
+                pendingTotal: app.offlineQueue.pendingTotal,
+                offline: model.offlineSince != nil,
+                isSyncing: model.isSyncing,
+                onSync: { Task { await model.syncNow(app) } },
+                onDismissFailure: { failure in
+                    model.dismissQueueFailure(app, id: failure.id)
+                }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    // MARK: - 离线横幅 / 行内错误条
+
+    @ViewBuilder
+    private var noticeRows: some View {
+        if let offlineSince = model.offlineSince, model.current != nil {
+            ErrorBanner(
+                message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
+                actionTitle: "重新加载",
+                action: { Task { await model.load(app) } }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        } else if let loadError = model.loadError, model.current != nil {
+            ErrorBanner(
+                message: loadError + " 当前保留上次结果。",
+                actionTitle: "重试",
+                action: { Task { await model.load(app) } }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    // MARK: - 筛选摘要条
+
+    @ViewBuilder
+    private var filterSummaryRow: some View {
+        if model.isFiltered && !showFilterSheet {
+            HStack(alignment: .center, spacing: 10) {
+                Text(filterSummaryText)
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 12)
+                Button("清除筛选") {
+                    model.resetFilters()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.primary)
+            }
+            .cardSurface(radius: Theme.chipRadius)
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    private var filterSummaryText: String {
+        var text = model.appliedKeyword.isEmpty ? "已应用筛选条件" : "关键词：" + model.appliedKeyword
+        if model.filterCount > 1 {
+            text += " · \(String(model.filterCount)) 项条件"
+        }
+        return text
+    }
+
+    // MARK: - 月度对账单入口
+
+    @ViewBuilder
+    private var statementRow: some View {
+        if model.statementStripVisible(app) {
+            StatementStrip(row: model.monthStatement, onTap: {
+                if let statement = model.monthStatement {
+                    app.sheets.present(.statement(id: statement.id))
+                } else {
+                    Task { await model.openOrCreateStatement(app, month: model.month) }
+                }
+            })
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        }
+    }
+
+    // MARK: - 明细区头
+
+    private var detailHeaderRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("账单明细")
+                    .font(.headline)
+                    .foregroundColor(Theme.textHeading)
+                Text(detailCaption)
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+            }
+            Spacer(minLength: 12)
+            sortMenu
+        }
+        .padding(.top, 8)
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
+    }
+
+    private var detailCaption: String {
+        var text = ""
+        if let current = model.current {
+            text = String(current.total) + " 笔记录"
+        } else {
+            text = "按日期查看"
+        }
+        if model.isFiltered {
+            text += " · 当前筛选"
+        }
+        return text
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            ForEach(sortOptions, id: \.sort) { option in
+                Button {
+                    model.sort = option.sort
+                } label: {
+                    if model.sort == option.sort {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 12, weight: .medium))
+                Text("排序")
+                    .font(.caption)
+            }
+            .foregroundColor(Theme.textSecondary)
+            .frame(minWidth: 44, minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("排序方式")
+    }
+
+    private struct SortOption {
+        let sort: EntrySort
+        let title: String
+    }
+
+    private var sortOptions: [SortOption] {
+        [
+            SortOption(sort: .dateDesc, title: "日期 · 最新"),
+            SortOption(sort: .dateAsc, title: "日期 · 最早"),
+            SortOption(sort: .amountDesc, title: "金额 · 高→低"),
+            SortOption(sort: .amountAsc, title: "金额 · 低→高"),
+        ]
+    }
+
+    // MARK: - 明细行 / 状态三件套
+
+    @ViewBuilder
+    private var detailRows: some View {
+        if model.isLoading && model.current == nil {
+            SkeletonListView()
+                .listRowSeparator(.hidden)
+                .listRowInsets(rowInsets)
+        } else if let loadError = model.loadError, model.current == nil {
+            AsyncStateView(
+                kind: .error,
+                title: "账单还没加载出来",
+                message: loadError,
+                actionTitle: "重新加载",
+                action: { Task { await model.load(app) } }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+        } else if model.items.isEmpty || model.current == nil {
+            AsyncStateView(
+                kind: .empty,
+                title: model.isFiltered ? "这个范围里还没有记录" : "日子，从第一笔开始",
+                message: model.isFiltered ? "换个日期、分类或成员再看看。" : "一顿早餐、一袋水果，都可以是开始。",
+                actionTitle: model.isFiltered ? "清除筛选" : "记下第一笔",
+                action: {
+                    if model.isFiltered {
+                        model.resetFilters()
+                    } else {
+                        app.sheets.present(.editor(.newEntry))
+                    }
+                }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+            if model.isVirginEmpty(app) {
+                firstHelpRow
+            }
+        } else {
+            entriesSection
+        }
+    }
+
+    private var firstHelpRow: some View {
+        HStack(spacing: 4) {
+            Text("第一次用？")
+                .font(.footnote)
+                .foregroundColor(Theme.textMuted)
+            Button {
+                app.router.open(.help)
+            } label: {
+                Text("查看使用帮助")
+                    .font(.footnote.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(Theme.primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
+    }
+
+    @ViewBuilder
+    private var entriesSection: some View {
+        if model.isAmountSort {
+            // 金额排序：平铺并在备注行显示日期
+            ForEach(model.items) { entry in
+                entryRow(entry, showsDate: true)
+            }
+        } else {
+            ForEach(model.dayGroups) { group in
+                LedgerDaySection(
+                    group: group,
+                    isManageMode: model.isManageMode,
+                    selectedIDs: model.selectedIDs,
+                    onTap: { entry in
+                        handleRowTap(entry)
+                    }
+                )
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            }
+        }
+        paginationRows
+    }
+
+    private func entryRow(_ entry: Entry, showsDate: Bool) -> some View {
+        let tone: BeneficiaryTone = app.session.memberIndex(id: entry.memberId) == 0 ? .owner : .partner
+        return Button {
+            handleRowTap(entry)
+        } label: {
+            LedgerRow(
+                entry: entry,
+                isSelected: model.selectedIDs.contains(entry.id),
+                isManageMode: model.isManageMode,
+                tone: tone,
+                showsDate: showsDate
+            )
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(Theme.text)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+    }
+
+    /// 管理模式点击切换选中；否则打开账目详情（B3 提供 EntryDetailSheet）
+    private func handleRowTap(_ entry: Entry) {
+        if model.isManageMode {
+            model.toggleSelect(entry)
+        } else {
+            app.sheets.present(.entryDetail(entry))
+        }
+    }
+
+    // MARK: - 分页哨兵 / 结尾
+
+    @ViewBuilder
+    private var paginationRows: some View {
+        if model.reachedRenderCap {
+            Text("已加载 \(String(model.items.count)) 笔（为保流畅已到上限），请缩小日期范围或搜索关键词查看更多。")
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .listRowSeparator(.hidden)
+                .listRowInsets(rowInsets)
+        } else if model.hasNext {
+            if model.isLoadingMore {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在加载…")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+                .listRowSeparator(.hidden)
+                .listRowInsets(rowInsets)
+            }
+            // 末尾哨兵行：出现 / 已加载数变化时取下一页
+            Color.clear
+                .frame(height: 1)
+                .task(id: model.items.count) {
+                    await model.load(app, more: true)
+                }
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
+        } else if model.reachedTotal {
+            listEndMarker
+        }
+    }
+
+    /// 「日子有迹可循」收尾线
+    private var listEndMarker: some View {
+        HStack(spacing: 10) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+                .frame(maxWidth: .infinity)
+            Text("日子有迹可循")
+                .font(.caption2)
+                .foregroundColor(Theme.textFaint)
+                .lineLimit(1)
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 12)
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
+    }
+
+    private var updatedAtRow: some View {
+        Group {
+            if !model.lastUpdatedAt.isEmpty && model.current != nil {
+                Text(model.lastUpdatedAt + " 更新")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textFaint)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.bottom, 8)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(rowInsets)
+            }
+        }
+    }
+
+    // MARK: - 导航栏
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        if model.isManageMode {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("完成") {
+                    model.toggleManage()
+                }
+            }
+            ToolbarItem(placement: .principal) {
+                managePrincipal
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                manageTrailing
+            }
+        } else {
+            ToolbarItem(placement: .principal) {
+                principalView
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 2) {
+                    filterButton
+                    moreMenu
+                }
+            }
+        }
+    }
+
+    private var managePrincipal: some View {
+        HStack(spacing: 12) {
+            Text("已选 \(String(model.selectedIDs.count)) 笔")
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+            Button("全选本页") {
+                model.selectAllPage()
+            }
+            .font(.footnote)
+        }
+    }
+
+    private var manageTrailing: some View {
+        HStack(spacing: 10) {
+            Button {
+                showBatchCategorySheet = true
+            } label: {
+                Text("改分类")
+                    .font(.footnote)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(model.selectedIDs.isEmpty || model.isBatchBusy)
+            Button {
+                showBatchDeleteConfirm = true
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(model.selectedIDs.isEmpty || model.isBatchBusy)
+            .accessibilityLabel("删除所选")
+        }
+    }
+
+    /// searchAllDates 时顶栏显示「全部日期」胶囊
+    private var principalView: some View {
+        Group {
+            if model.searchAllDates {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar")
+                        .font(.footnote)
+                        .foregroundColor(Theme.primary)
+                    Text("全部日期")
+                        .font(.subheadline)
+                        .foregroundColor(Theme.text)
+                        .lineLimit(1)
+                }
+                .glassCapsule()
+            } else {
+                MonthPicker(month: monthBinding, allowFuture: true)
+            }
+        }
+    }
+
+    private var monthBinding: Binding<String> {
+        Binding(
+            get: { model.month },
+            set: { model.month = $0 }
+        )
+    }
+
+    private var filterButton: some View {
+        Button {
+            showFilterSheet = true
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 16, weight: .medium))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if model.filterCount > 0 {
+                        Text(String(model.filterCount))
+                            .font(.system(size: 10, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.danger))
+                            .offset(x: 8, y: 4)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(model.filterCount > 0 ? Theme.primary : Theme.text)
+        .accessibilityLabel(
+            model.filterCount > 0 ? "筛选，\(String(model.filterCount)) 项条件生效" : "筛选"
+        )
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                Task { await model.refresh(app) }
+            } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            Button {
+                model.toggleManage()
+            } label: {
+                Label(model.isManageMode ? "完成批量管理" : "批量管理", systemImage: "checklist")
+            }
+            Section("导出") {
+                Button("标准 CSV") {
+                    pendingExportFormat = .standard
+                    showExportConfirm = true
+                }
+                Button("含结算列 CSV") {
+                    pendingExportFormat = .settlementV1
+                    showExportConfirm = true
+                }
+                Button("Excel 表格") {
+                    pendingExportFormat = .xlsx
+                    showExportConfirm = true
+                }
+            }
+            Button {
+                app.sheets.present(.transfers(
+                    month: model.month,
+                    start: model.range.start,
+                    end: model.range.end
+                ))
+            } label: {
+                Label("转账", systemImage: "arrow.left.arrow.right")
+            }
+            Toggle("隐私模式", isOn: privacyBinding)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .medium))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("更多操作")
+    }
+
+    private var privacyBinding: Binding<Bool> {
+        Binding(
+            get: { app.settings.privacyOn },
+            set: { app.settings.privacyOn = $0 }
+        )
+    }
+
+    // MARK: - 导出确认
+
+    private var exportedBinding: Binding<Bool> {
+        Binding(
+            get: { model.exportedFile != nil },
+            set: { if !$0 { model.closeExportedFile() } }
+        )
+    }
+
+    private var exportConfirmTitle: String {
+        guard let format = pendingExportFormat else { return "导出" }
+        switch format {
+        case .settlementV1: return "导出（含结算列）"
+        case .xlsx: return "导出 Excel"
+        case .standard: return "导出 CSV"
+        }
+    }
+
+    private var exportConfirmMessage: String {
+        let summary = model.exportSummary(app)
+        var message = "将导出 " + model.range.start + " 至 " + model.range.end
+        if !summary.isEmpty {
+            message += "，" + summary
+        }
+        message += " 的全部有效账目。"
+        return message
+    }
+
+    // MARK: - 搜索建议（最近 8 条）
+
+    @ViewBuilder
+    private var suggestions: some View {
+        if !model.searchHistory.isEmpty {
+            ForEach(model.searchHistory, id: \.self) { keyword in
+                Text(keyword)
+                    .searchCompletion(keyword)
+            }
+            Button {
+                model.clearSearchHistory(app)
+            } label: {
+                Text("清除搜索历史")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+// MARK: - 批量改分类 Sheet（分类网格 → 确认）
+
+@MainActor private struct BatchCategorySheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let model: LedgerModel
+    @State private var selection: Int?
+    @State private var showConfirm = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("为已选 \(String(model.selectedIDs.count)) 笔选择目标分类；收支类型不匹配的账目会自动跳过。")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+                        ForEach(app.session.categories) { category in
+                            categoryCell(category)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("改到哪个分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭")
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 12) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                    .buttonStyle(.glass)
+                    Button {
+                        showConfirm = true
+                    } label: {
+                        if model.isBatchBusy {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("改 \(String(model.selectedIDs.count)) 笔分类")
+                        }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(selection == nil || model.isBatchBusy)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .confirmationDialog(
+            "改 \(String(model.selectedIDs.count)) 笔的分类？",
+            isPresented: $showConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("确认修改") {
+                guard let selection else { return }
+                dismiss()
+                Task { await model.batchChangeCategory(app, to: selection) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("类型不匹配或有关联结算的账目会自动跳过；操作逐笔留痕。")
+        }
+    }
+
+    private func categoryCell(_ category: Category) -> some View {
+        let selected = selection == category.id
+        return Button {
+            selection = category.id
+        } label: {
+            VStack(spacing: 6) {
+                CategoryIconView(name: category.icon, color: category.color, size: 22)
+                Text(category.name)
+                    .font(.caption)
+                    .foregroundColor(Theme.text)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(selected ? Theme.primarySoft : Theme.subtleBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .strokeBorder(selected ? Theme.primary : Theme.borderLight, lineWidth: selected ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

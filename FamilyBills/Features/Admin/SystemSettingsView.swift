@@ -1,0 +1,646 @@
+import SwiftUI
+
+// 任务 B11 · 系统管理（移植 Web 端 views/settings/SystemSettingsView.vue）。
+// 仅管理员（服务端二次校验，ADMIN_REQUIRED → 无权限态）：运行时开关 + 家庭人数上限、
+// 注册邀请码、用量总览、每日备份心跳与恢复演练、自动化任务、功能使用度。
+// 设置加载失败可重试；用量 / 自动化清单 / 功能使用度任一失败不影响其它面板。
+
+/// restoreDrillLast（JSON 字符串）→ RestoreDrill；解析失败按「还没有演练记录」处理
+private enum RestoreDrillParser {
+    static func parse(_ raw: String?) -> RestoreDrill? {
+        guard let raw, let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(RestoreDrill.self, from: data)
+    }
+}
+
+@MainActor
+@Observable
+final class SystemSettingsModel {
+    /// 功能键 → 中文名（照 Web 端 featureUsageLabel）
+    static let featureUsageLabels: [String: String] = [
+        "entry.create": "记一笔", "transfer.create": "内部转账", "entry.recognize": "截图识别",
+        "chat.message": "聊天", "chat.attachment": "聊天附件", "offline.enqueue": "离线暂存",
+        "offline.replay": "离线同步", "passkey.login": "通行密钥登录", "backup.export": "备份导出",
+        "backup.import": "备份恢复", "tag.manage": "标签管理", "export.file": "文件导出",
+        "recurring.advance": "周期立即记账", "statement.generate": "对账单生成", "csv.import": "账单 CSV 导入",
+    ]
+
+    var isLoading = false
+    var loadError = ""
+    /// ADMIN_REQUIRED：服务端判定无管理员权限
+    var denied = false
+    var isSaving = false
+    var inviteBusy = false
+    var formError = ""
+    var successTick = 0
+    var errorTick = 0
+
+    // —— 运行时开关草稿（保存成功后以服务端返回为准）——
+    var registrationOpen = false
+    var weeklyReportEnabled = false
+    var dueReminderEnabled = false
+    var automationEnabled = false
+    var maxDraft = ""
+
+    // —— 注册邀请码 ——
+    var inviteCode = ""
+
+    // —— 用量总览 ——
+    var usage: UsageOverview?
+    var usageError = false
+
+    // —— 每日备份 ——
+    var backupHeartbeat = ""
+    var restoreDrill: RestoreDrill?
+
+    // —— 自动化任务 ——
+    var autoTasks: [AutomationTask] = []
+    /// 正在运行的 task 键；空串 = 空闲（同一时刻只跑一个）
+    var autoRunning = ""
+
+    // —— 功能使用度 ——
+    var featureUsage: [FeatureUsageRow] = []
+
+    var settings: AdminSettings?
+    var usageRows: [FeatureUsageRow] { Array(featureUsage.prefix(14)) }
+
+    // MARK: - 加载
+
+    @MainActor func load(_ app: AppModel) async {
+        isLoading = true
+        loadError = ""
+        denied = false
+        defer { isLoading = false }
+        do {
+            let loaded = try await app.services.admin.settings()
+            settings = loaded
+            apply(loaded)
+        } catch {
+            if (error as? APIError)?.code == "ADMIN_REQUIRED" {
+                denied = true
+            }
+            loadError = APIError.message(error)
+        }
+    }
+
+    /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度（后三者失败互不影响）
+    @MainActor func loadAll(_ app: AppModel) async {
+        await load(app)
+        await loadUsage(app)
+        await loadAutoTasks(app)
+        await loadFeatureUsage(app)
+    }
+
+    /// 失败只置 usageError，不影响其它面板
+    @MainActor func loadUsage(_ app: AppModel) async {
+        usageError = false
+        do {
+            usage = try await app.services.admin.overview()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            usageError = true
+        }
+    }
+
+    /// 自动化清单失败时保持空列表（同 Web 端 catch 静默）
+    @MainActor func loadAutoTasks(_ app: AppModel) async {
+        if let tasks = try? await app.services.admin.automationTasks() {
+            autoTasks = tasks
+        }
+    }
+
+    /// 功能使用度失败时保持空列表（同 Web 端 catch 静默）
+    @MainActor func loadFeatureUsage(_ app: AppModel) async {
+        if let rows = try? await app.services.admin.featureUsage() {
+            featureUsage = rows
+        }
+    }
+
+    private func apply(_ loaded: AdminSettings) {
+        registrationOpen = loaded.registrationOpen
+        weeklyReportEnabled = loaded.weeklyReportEnabled
+        dueReminderEnabled = loaded.dueReminderEnabled
+        automationEnabled = loaded.automationEnabled
+        maxDraft = String(loaded.familyMaxMembers)
+        inviteCode = loaded.inviteCode ?? ""
+        backupHeartbeat = loaded.backupLastDailyAt ?? ""
+        restoreDrill = RestoreDrillParser.parse(loaded.restoreDrillLast)
+    }
+
+    // MARK: - 保存设置
+
+    @MainActor func save(_ app: AppModel) async {
+        guard !isSaving else { return }
+        let trimmed = maxDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let maxMembers = Int(trimmed), maxMembers >= 2, maxMembers <= 100 else {
+            formError = "家庭人数上限须为 2–100 的整数"
+            errorTick += 1
+            return
+        }
+        isSaving = true
+        formError = ""
+        defer { isSaving = false }
+        do {
+            let saved = try await app.services.admin.updateSettings(AdminSettingsUpdate(
+                registrationOpen: registrationOpen,
+                familyMaxMembers: maxMembers,
+                weeklyReportEnabled: weeklyReportEnabled,
+                dueReminderEnabled: dueReminderEnabled,
+                automationEnabled: automationEnabled))
+            apply(saved)
+            app.features.invalidate()
+            successTick += 1
+            app.toast.success("系统设置已保存")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            formError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    // MARK: - 注册邀请码
+
+    /// 生成 8 位邀请码并直接保存（服务端生成，重新生成即作废旧码）
+    @MainActor func generateInviteCode(_ app: AppModel) async {
+        guard !inviteBusy else { return }
+        inviteBusy = true
+        formError = ""
+        defer { inviteBusy = false }
+        do {
+            let result = try await app.services.admin.generateInviteCode()
+            inviteCode = result.inviteCode
+            app.features.invalidate()
+            successTick += 1
+            app.toast.success("已生成新邀请码，旧码同时作废")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            formError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    /// 清除邀请码：注册回到无门槛（成功配额仍生效）
+    @MainActor func clearInviteCode(_ app: AppModel) async {
+        guard !inviteBusy else { return }
+        inviteBusy = true
+        formError = ""
+        defer { inviteBusy = false }
+        do {
+            let saved = try await app.services.admin.clearInviteCode()
+            inviteCode = saved.inviteCode ?? ""
+            app.features.invalidate()
+            successTick += 1
+            app.toast.success("邀请码已清除，注册不再需要邀请码")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            formError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    // MARK: - 自动化任务
+
+    @MainActor func runAutomation(_ task: String, _ app: AppModel) async {
+        guard autoRunning.isEmpty else { return }
+        autoRunning = task
+        defer { autoRunning = "" }
+        do {
+            try await app.services.admin.runAutomationTask(task)
+            successTick += 1
+            app.toast.success("已触发（结果看服务日志 / 推送）")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.show(APIError.message(error))
+        }
+    }
+
+    // MARK: - 附件存储文案（B / KB / MB / GB，同 Web 端 attachmentText）
+
+    var attachmentText: String {
+        guard let usage else { return "—" }
+        let bytes = Double(usage.attachmentBytes)
+        let kilo = 1024.0
+        if bytes >= kilo * kilo * kilo {
+            return String(format: "%.1f GB", bytes / kilo / kilo / kilo)
+        }
+        if bytes >= kilo * kilo {
+            return String(format: "%.1f MB", bytes / kilo / kilo)
+        }
+        if bytes >= kilo {
+            return String(format: "%.1f KB", bytes / kilo)
+        }
+        return String(usage.attachmentBytes)
+    }
+}
+
+@MainActor
+struct SystemSettingsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = SystemSettingsModel()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        List {
+            if model.denied {
+                Section {
+                    AsyncStateView(kind: .error, title: "没有管理员权限",
+                                   message: "系统管理仅对管理员账号开放。")
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            } else if model.isLoading && model.settings == nil {
+                Section {
+                    AsyncStateView(kind: .loading, title: "正在加载系统设置")
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            } else if model.settings != nil {
+                switchesSection
+                inviteSection
+                usageSection
+                backupSection
+                automationSection
+                featureUsageSection
+            } else if !model.loadError.isEmpty {
+                errorSection
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(Route.system.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.loadAll(app) }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .onChange(of: model.maxDraft) { _, newValue in
+            if newValue.count > 3 {
+                model.maxDraft = String(newValue.prefix(3))
+            }
+        }
+    }
+
+    // MARK: - 加载失败 + 重试
+
+    private var errorSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(model.loadError)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("重试") {
+                    Task { await model.loadAll(app) }
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+
+    // MARK: - 运行时开关
+
+    private var switchesSection: some View {
+        @Bindable var model = model
+        return Section {
+            toggleRow(title: "开放注册", isOn: $model.registrationOpen,
+                      hint: "开启后，任何人都能在登录页注册并创建自己的新账本；关闭后仅限邀请加入。")
+            toggleRow(title: "周报推送", isOn: $model.weeklyReportEnabled,
+                      hint: "每周一早上推送上周家庭收支摘要（上周无支出则不推），点开直达统计页。")
+            toggleRow(title: "到期提醒", isOn: $model.dueReminderEnabled,
+                      hint: "周期账单与信用卡还款日提前 3 天、1 天推送（信用卡还款日当天再提醒一次），点开直达对应页面。")
+            toggleRow(title: "自动化推送总闸", isOn: $model.automationEnabled,
+                      hint: "每月复盘摘要自动生成并推送（消耗 AI 额度）、当天没记账的 21:30 轻提醒、元旦推送上一年度报告。关闭后以上全部静默。")
+            maxMembersField
+            if !model.formError.isEmpty {
+                Text(model.formError)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            saveButton
+        } header: {
+            sectionHeader("运行时开关", caption: "改完点击保存立即生效，无需重启服务")
+        }
+    }
+
+    private func toggleRow(title: String, isOn: Binding<Bool>, hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(title, isOn: isOn)
+                .disabled(model.isSaving)
+            Text(hint)
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var maxMembersField: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("家庭人数上限（2–100）")
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+            TextField("2–100", text: $model.maxDraft)
+                .keyboardType(.numberPad)
+                .font(.body.monospacedDigit())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
+            Text("每个家庭可邀请的成员总数；已经加入的成员不受调整影响。")
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var saveButton: some View {
+        Button {
+            Task { await model.save(app) }
+        } label: {
+            HStack(spacing: 8) {
+                if model.isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(model.isSaving ? "保存中…" : "保存设置")
+                    .font(.body.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .disabled(model.isSaving)
+    }
+
+    // MARK: - 注册邀请码
+
+    private var inviteSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("当前邀请码")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                if model.inviteCode.isEmpty {
+                    Text("未设置——注册不要求邀请码")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(model.inviteCode)
+                        .font(.body.monospaced())
+                        .tracking(2)
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                }
+                if !model.formError.isEmpty {
+                    Text(model.formError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await model.generateInviteCode(app) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if model.inviteBusy {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(model.inviteCode.isEmpty ? "生成邀请码" : "重新生成")
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(model.inviteBusy)
+                    if !model.inviteCode.isEmpty {
+                        Button {
+                            Task { await model.clearInviteCode(app) }
+                        } label: {
+                            Text("清除")
+                        }
+                        .buttonStyle(.glass)
+                        .foregroundStyle(Theme.danger)
+                        .disabled(model.inviteBusy)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            sectionHeader("注册邀请码", caption: "设置后注册须填写邀请码；清空后开放注册（配额仍生效）")
+        }
+    }
+
+    // MARK: - 用量总览
+
+    private var usageSection: some View {
+        Section {
+            if model.usageError && model.usage == nil {
+                AsyncStateView(kind: .error, title: "用量数据加载失败",
+                               message: "管理页其余功能不受影响。",
+                               actionTitle: "重新加载",
+                               action: { Task { await model.loadUsage(app) } })
+            } else if let usage = model.usage {
+                LazyVGrid(columns: usageColumns, spacing: 8) {
+                    usageCard(String(usage.families), label: "家庭")
+                    usageCard(String(usage.users), label: "用户")
+                    usageCard(String(usage.entries), label: "账目（近 30 天 +\(usage.entriesLast30d)）")
+                    usageCard(String(usage.chatMessages), label: "聊天消息")
+                    usageCard(model.attachmentText, label: "附件存储")
+                    usageCard(String(usage.pushSubscriptions), label: "推送订阅")
+                    usageCard(String(usage.statements), label: "对账单")
+                    usageCard("\(usage.glm.maxPerFamilyPerWindow) 次/户",
+                              label: "识别额度（窗口已用 \(usage.glm.usedTotal)）")
+                }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+        } header: {
+            sectionHeader("用量总览", caption: "公开化灰度期观测：注册、账目与消耗的当下快照")
+        }
+    }
+
+    /// 常规两列、宽屏四列（同 Web 端栅格）；辅助字号降为单列
+    private var usageColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), spacing: 8)]
+        }
+        return [GridItem(.adaptive(minimum: 150), spacing: 8)]
+    }
+
+    private func usageCard(_ value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textHeading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
+    }
+
+    // MARK: - 每日备份
+
+    private var backupSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                if model.backupHeartbeat.isEmpty {
+                    Text("还没有心跳记录——今日 03:30 首次备份成功后出现。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    (Text("最近一次成功：").foregroundColor(Theme.textSecondary)
+                        + Text(heartbeatHead).foregroundColor(Theme.textHeading)
+                        + Text("（断档超 26 小时会推送告警）").foregroundColor(Theme.textSecondary))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                drillLine
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            sectionHeader("每日备份", caption: "服务器 03:30 自动备份（数据库 + 附件，保留 14 天）")
+        }
+    }
+
+    /// 同 Web 端 slice(0, 16).replace('T', ' ')
+    private var heartbeatHead: String {
+        String(model.backupHeartbeat.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
+
+    private var drillLine: Text {
+        let lead = Text("恢复演练：每周日自动把最新备份恢复到临时库验证——")
+            .foregroundColor(Theme.textSecondary)
+        guard let drill = model.restoreDrill else {
+            return lead + Text("还没有演练记录（周日 04:35 首跑）").foregroundColor(Theme.textSecondary)
+        }
+        if drill.status == "ok" {
+            let dateText = String((drill.date ?? "").prefix(8))
+            let entriesText = drill.entries.map { String($0) } ?? "?"
+            return lead
+                + Text("上次成功（" + dateText + "，" + entriesText + " 条）").foregroundColor(Theme.income)
+                + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+        }
+        return lead
+            + Text("上次失败：" + (drill.error ?? "未知原因")).foregroundColor(Theme.danger)
+            + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+    }
+
+    // MARK: - 自动化任务
+
+    private var automationSection: some View {
+        Section {
+            if model.autoTasks.isEmpty {
+                Text("任务清单加载中或不可用。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+            } else {
+                ForEach(model.autoTasks) { item in
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(item.label)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button {
+                            Task { await model.runAutomation(item.task, app) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if model.autoRunning == item.task {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(model.autoRunning == item.task ? "运行中…" : "立即运行")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.primary)
+                        .disabled(model.autoRunning != "")
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            sectionHeader("自动化任务", caption: "立即运行一次（幂等锚点兜底，重复触发安全）")
+        }
+    }
+
+    // MARK: - 功能使用度
+
+    private var featureUsageSection: some View {
+        Section {
+            if model.usageRows.isEmpty {
+                Text("暂无数据——使用各功能后逐月积累。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+            } else {
+                usageHeaderRow
+                ForEach(model.usageRows) { row in
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(SystemSettingsModel.featureUsageLabels[row.feature] ?? row.feature)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(row.month)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 64, alignment: .leading)
+                        Text(String(row.days))
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
+            }
+        } header: {
+            sectionHeader("功能使用度", caption: "活跃天/月：哪天用过记一天，指导功能去留")
+        }
+    }
+
+    private var usageHeaderRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("功能")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("月份")
+                .frame(width: 64, alignment: .leading)
+            Text("活跃天")
+                .frame(width: 48, alignment: .trailing)
+        }
+        .font(.caption)
+        .foregroundStyle(Theme.textMuted)
+    }
+
+    // MARK: - 分区标题（标题 + 说明小字）
+
+    private func sectionHeader(_ title: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

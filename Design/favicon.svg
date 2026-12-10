@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- App 图标：满幅翡翠底 + 实心白房 + ¥ 负形（家 × 记账）
+       注意：不要加圆角/透明角——iOS/Android 各自裁切；maskable 安全区由生成脚本负责 -->
+  <rect width="64" height="64" fill="#0e7a5e"/>
+  <path d="M32 10 L53 26.5 V49 Q53 52 50 52 H14 Q11 52 11 49 V26.5 Z" fill="#ffffff"/>
+  <g stroke="#0e7a5e" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M23.5 23.5 L32 34 L40.5 23.5"/>
+    <path d="M32 34 V47"/>
+    <path d="M26.5 39 H37.5"/>
+    <path d="M26.5 43.5 H37.5"/>
+  </g>
+</svg>

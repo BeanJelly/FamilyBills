@@ -1,0 +1,701 @@
+import Foundation
+
+// 任务 B4 · 统计页全部状态与逻辑（移植 StatisticsView.vue 的 <script setup>）。
+// 模式：按月 / 按年 / 自定义区间（默认最近 30 天含今天）；维度：家庭 / 各成员。
+// 每个请求用代数（generation）丢弃过期响应；统计与走势写离线缓存降级（键见 01b §4.2）。
+
+/// 统计周期模式
+enum StatisticsMode: Hashable, Sendable { case month, year, custom }
+
+/// 统计维度：家庭 / 某位成员
+enum StatisticsScope: Hashable, Sendable { case family, member(Int) }
+
+/// 趋势面板视图：总量（收支双柱）/ 结构（分类净支出堆叠）
+enum TrendViewMode: Hashable, Sendable { case total, structure }
+
+/// 摘要行的涨跌：持平显示「持平」，不误导方向
+struct StatDelta: Hashable, Sendable {
+    let flat: Bool
+    let pct: Int
+    let up: Bool
+}
+
+/// 排行行的环比小字：本月 vs 上月净支出差值
+struct TrendDelta: Hashable, Sendable {
+    let delta: Int
+    let up: Bool
+}
+
+/// 「钱为谁花」分段（占比条 + 图例 + 明细抽屉共用）
+struct BeneficiarySegment: Hashable, Sendable, Identifiable {
+    let key: String
+    let label: String
+    let amount: Decimal
+    let pct: Double
+    let tone: BeneficiaryTone
+
+    var id: String { key }
+}
+
+/// 当前统计区间（明细抽屉与账单页跳转用）
+struct StatisticsRange: Hashable, Sendable {
+    let start: String
+    let end: String
+    let label: String
+}
+
+/// 结构视图的堆叠序列（TOP5 分类 + 「其他」聚合）
+struct StructureSeries: Identifiable, Hashable, Sendable {
+    let name: String
+    /// nil = 「其他」，用 Theme.textMuted
+    let color: String?
+    let monthly: [Decimal]
+
+    var id: String { name }
+}
+
+/// 热力图网格单元
+struct HeatCell: Identifiable, Hashable, Sendable {
+    let date: String
+    let expense: Decimal
+    let inYear: Bool
+
+    var id: String { date }
+}
+
+@MainActor
+@Observable
+final class StatisticsModel {
+    // —— 周期与维度 ——
+    var mode: StatisticsMode = .month
+    /// yyyy-MM（按年模式取年份部分）
+    var period = LedgerDate.currentMonth()
+    /// yyyy-MM-dd（自定义区间：默认最近 30 天含今天）
+    var customStart = LedgerDate.shiftDays(LedgerDate.today(), -29)
+    var customEnd = LedgerDate.today()
+    var scope: StatisticsScope = .family
+    var trendView: TrendViewMode = .total
+    var showAllCategories = false
+
+    // —— 主统计 ——
+    private(set) var data: Statistics?
+    private(set) var loadedKey = ""
+    private(set) var isLoading = false
+    private(set) var error = ""
+    /// 离线降级数据时间；nil = 当前展示在线数据
+    private(set) var offlineSince: Date?
+
+    // —— 数据洞察 / 年模式附加 ——
+    private(set) var trends: [CategoryTrend] = []
+    private(set) var compare: YearCompare?
+    private(set) var yearlyBudget: BudgetYearly?
+    private(set) var heat: HeatmapResponse?
+    private(set) var flow: FundFlowResponse?
+    private(set) var lastYearExpense: Decimal?
+    private(set) var previousRangeExpense: Decimal?
+
+    // —— 下钻抽屉与图表选中 ——
+    var trendSelection: CategoryTrend?
+    var beneficiarySelection: BeneficiarySegment?
+    /// 总量趋势图选中的月份（Double，与 chartXSelection 对接）
+    var selectedMonth: Double?
+
+    // —— 代数（丢弃过期响应）——
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var trendsGeneration = 0
+    @ObservationIgnored private var yoyGeneration = 0
+    @ObservationIgnored private var rangeGeneration = 0
+    @ObservationIgnored private var extrasGeneration = 0
+    @ObservationIgnored private var visualsGeneration = 0
+    @ObservationIgnored private var trendsLoadedKey = ""
+    @ObservationIgnored private var extrasLoadedKey = ""
+    @ObservationIgnored private var visualsLoadedKey = ""
+
+    init() {}
+
+    // MARK: - 派生：周期 / 维度
+
+    /// 走势与年模式附加面板的年份
+    var trendYear: Int { LedgerDate.year(of: period) }
+
+    /// 与 Web 端 queryString 同口径的查询键（月 year+month；年 year；自定义 start+end；都带 memberId）
+    var queryKey: String {
+        var parts: [String] = []
+        switch mode {
+        case .custom:
+            parts.append("start=\(customStart)")
+            parts.append("end=\(customEnd)")
+        case .month:
+            parts.append("year=\(String(trendYear))")
+            parts.append("month=\(String(LedgerDate.monthNumber(of: period)))")
+        case .year:
+            parts.append("year=\(String(trendYear))")
+        }
+        if case let .member(id) = scope {
+            parts.append("memberId=\(String(id))")
+        }
+        return parts.joined(separator: "&")
+    }
+
+    /// 走势 / 年面板的加载键（年 + 维度）
+    var trendScopeKey: String {
+        String(trendYear) + ":" + scopeKey
+    }
+
+    var scopeKey: String {
+        if case let .member(id) = scope { return String(id) }
+        return "family"
+    }
+
+    /// 维度分段：家庭 + 各成员（自己显示「我」）
+    func memberTabs(_ app: AppModel) -> [(key: StatisticsScope, label: String)] {
+        var tabs: [(key: StatisticsScope, label: String)] = [(key: .family, label: "家庭")]
+        for member in app.session.members {
+            let label = member.id == app.session.user?.id ? "我" : member.nickname
+            tabs.append((key: .member(member.id), label: label))
+        }
+        return tabs
+    }
+
+    func scopeLabel(_ app: AppModel) -> String {
+        memberTabs(app).first { $0.key == scope }?.label ?? ""
+    }
+
+    /// 当前区间（明细抽屉与账单页跳转用）
+    var activeRange: StatisticsRange {
+        switch mode {
+        case .custom:
+            return StatisticsRange(start: customStart, end: customEnd,
+                                   label: "\(customStart) 至 \(customEnd)")
+        case .year:
+            return StatisticsRange(start: String(trendYear) + "-01-01",
+                                   end: String(trendYear) + "-12-31",
+                                   label: String(trendYear) + " 年")
+        case .month:
+            return StatisticsRange(start: LedgerDate.monthRange(period).start,
+                                   end: LedgerDate.monthRange(period).end,
+                                   label: LedgerDate.monthLabel(period))
+        }
+    }
+
+    // MARK: - 派生：主统计
+
+    /// loadedKey 与当前条件一致（结果可信任展示）
+    var current: Statistics? { loadedKey == queryKey ? data : nil }
+
+    var pending: Bool { isLoading && current == nil }
+
+    /// 消费口径分类（缺失时排行回退资金流 amount，文案同步降级）
+    var consumptionCategories: [ConsumptionCategory]? {
+        current?.consumption?.categories
+    }
+
+    /// 排行金额：消费口径 net（缺失回退 amount）
+    func categoryFigure(_ category: CategoryTotal) -> Decimal {
+        if let net = consumptionCategories?.first(where: { $0.categoryId == category.categoryId })?.net {
+            return net
+        }
+        return category.amount
+    }
+
+    /// 排行占比：分母 = netExpense（消费口径）或 totals.expense（资金流）
+    func categoryPct(_ category: CategoryTotal) -> Double {
+        let total: Decimal
+        if consumptionCategories != nil {
+            total = current?.consumption?.summary.netExpense ?? 0
+        } else {
+            total = current?.totals.expense ?? 0
+        }
+        guard total > 0 else { return 0 }
+        let pct = categoryFigure(category) / total * 100
+        return min(max(pct.doubleValue, 0), 100)
+    }
+
+    /// 排行（按消费口径 net，缺失回退 amount，降序）
+    var rankedCategories: [CategoryTotal] {
+        let list = current?.categories ?? []
+        return list.sorted { categoryFigure($0) > categoryFigure($1) }
+    }
+
+    var visibleCategories: [CategoryTotal] {
+        showAllCategories ? rankedCategories : Array(rankedCategories.prefix(5))
+    }
+
+    /// 排行行的预算 chip（0-100+）；仅 月 + 家庭 模式有预算时返回
+    func categoryBudgetPct(_ app: AppModel, categoryID: Int) -> Double? {
+        guard mode == .month, case .family = scope else { return nil }
+        guard let budget = app.session.budgetCategories.first(where: { $0.categoryId == categoryID }) else { return nil }
+        guard budget.amount > 0, let current else { return nil }
+        let spent: Decimal
+        if let categories = current.consumption?.categories {
+            spent = categories.first(where: { $0.categoryId == categoryID })?.net ?? 0
+        } else {
+            spent = current.categories.first(where: { $0.categoryId == categoryID })?.amount ?? 0
+        }
+        let value = max(spent, 0) / budget.amount * 100
+        return value.doubleValue
+    }
+
+    /// 排行行的环比小字：本月 vs 上月净支出差；1 月或无数据显示
+    func trendDelta(categoryID: Int) -> TrendDelta? {
+        guard mode == .month else { return nil }
+        guard let trend = trends.first(where: { $0.categoryId == categoryID }) else { return nil }
+        let month = LedgerDate.monthNumber(of: period)
+        guard month > 1 else { return nil }
+        let now = monthValue(trend.monthly, index: month - 1)
+        let before = monthValue(trend.monthly, index: month - 2)
+        guard now > 0, before > 0 else { return nil }
+        let delta = Int((now - before).rounded(toPlaces: 0).doubleValue)
+        if delta == 0 { return nil }
+        return TrendDelta(delta: delta, up: delta > 0)
+    }
+
+    /// 月环比（月模式）：选中月支出 vs 上月支出；1 月无上月不显示
+    var monthDelta: StatDelta? {
+        guard mode == .month, let current else { return nil }
+        let month = LedgerDate.monthNumber(of: period)
+        guard month > 1 else { return nil }
+        let now = monthExpense(current, month: month)
+        let before = monthExpense(current, month: month - 1)
+        guard before > 0 else { return nil }
+        if now == before { return StatDelta(flat: true, pct: 0, up: false) }
+        let pct = Int(((now - before) / before * 100).rounded(toPlaces: 0).doubleValue)
+        return StatDelta(flat: false, pct: pct, up: now > before)
+    }
+
+    /// 同比（月模式）：去年同月支出（独立轻量请求）；去年无数据不显示
+    var yearDelta: StatDelta? {
+        guard mode == .month, let current, let lastYearExpense else { return nil }
+        let month = LedgerDate.monthNumber(of: period)
+        let now = monthExpense(current, month: month)
+        guard lastYearExpense > 0 else { return nil }
+        if now == lastYearExpense { return StatDelta(flat: true, pct: 0, up: false) }
+        let pct = Int(((now - lastYearExpense) / lastYearExpense * 100).rounded(toPlaces: 0).doubleValue)
+        return StatDelta(flat: false, pct: pct, up: now > lastYearExpense)
+    }
+
+    /// 自定义区间对比：等长紧邻上一区间支出；上区间无数据不显示
+    var customDelta: StatDelta? {
+        guard mode == .custom, let current, let previousRangeExpense else { return nil }
+        let now = current.totals.expense
+        guard previousRangeExpense > 0 else { return nil }
+        if now == previousRangeExpense { return StatDelta(flat: true, pct: 0, up: false) }
+        let pct = Int(((now - previousRangeExpense) / previousRangeExpense * 100).rounded(toPlaces: 0).doubleValue)
+        return StatDelta(flat: false, pct: pct, up: now > previousRangeExpense)
+    }
+
+    /// 日均支出（月 / 自定义模式）：当期按已过天数折算，历史期按全期天数
+    var dailyAvg: Decimal? {
+        guard let current, mode == .month || mode == .custom else { return nil }
+        let expense = current.totals.expense
+        guard expense > 0 else { return nil }
+        let today = LedgerDate.today()
+        let days: Int
+        if mode == .custom {
+            let end = customEnd < today ? customEnd : today
+            if let startDay = LedgerDate.parse(customStart), let endDay = LedgerDate.parse(end) {
+                days = Int((endDay.timeIntervalSince(startDay) / 86_400).rounded()) + 1
+            } else {
+                days = 0
+            }
+        } else if today.prefix(7) == period {
+            days = Int(today.suffix(2)) ?? 0
+        } else {
+            days = LedgerDate.daysInMonth(period)
+        }
+        guard days > 0 else { return nil }
+        return expense / Decimal(days)
+    }
+
+    /// 「钱为谁花」分段；无支出时返回 nil 不渲染
+    func beneficiarySegments(_ app: AppModel) -> [BeneficiarySegment]? {
+        let list = current?.beneficiaries ?? []
+        let total = list.reduce(Decimal(0)) { $0 + $1.expense }
+        guard total > 0 else { return nil }
+        return list.map { item in
+            let amount = item.expense
+            let pct = (amount / total * 100).doubleValue
+            return BeneficiarySegment(
+                key: item.key,
+                label: Beneficiary.label(item.key, members: app.session.members),
+                amount: amount,
+                pct: pct,
+                tone: Beneficiary.tone(item.key, members: app.session.members)
+            )
+        }
+    }
+
+    // MARK: - 派生：趋势面板
+
+    /// 结构视图序列：总额 TOP5 + 「其他」聚合（净支出消费口径）；不足 6 类不设「其他」
+    var structureSeries: [StructureSeries] {
+        let sorted = trends.sorted { $0.total > $1.total }
+        var series = sorted.prefix(5).map { trend in
+            StructureSeries(name: trend.name, color: trend.color, monthly: trend.monthly)
+        }
+        let rest = sorted.dropFirst(5)
+        if !rest.isEmpty {
+            var monthly = Array(repeating: Decimal(0), count: 12)
+            for trend in rest {
+                for index in 0..<12 {
+                    monthly[index] += monthValue(trend.monthly, index: index)
+                }
+            }
+            series.append(StructureSeries(name: "其他", color: nil, monthly: monthly))
+        }
+        return series
+    }
+
+    // MARK: - 派生：年模式附加
+
+    /// 两年对比行：金额 > 0 的前 10 个分类
+    var compareVisible: [YearCompareCategory] {
+        let categories = compare?.categories ?? []
+        return categories.filter { $0.thisYear > 0 || $0.lastYear > 0 }.prefix(10).map { $0 }
+    }
+
+    /// 两年对比总数增减；去年无数据不显示
+    var compareTotalPct: Int? {
+        guard let compare else { return nil }
+        let last = compare.lastTotal
+        guard last > 0 else { return nil }
+        let pct = ((compare.thisTotal - last) / last * 100).rounded(toPlaces: 0)
+        return pct.intValue
+    }
+
+    /// 年预算使用百分比（0-100+）；无年预算返回 nil
+    var yearPct: Int? {
+        guard let yearlyBudget, let total = yearlyBudget.total, total > 0 else { return nil }
+        let pct = (yearlyBudget.spentYtd / total * 100).rounded(toPlaces: 0)
+        return pct.intValue
+    }
+
+    // MARK: - 派生：热力图
+
+    /// 全年周历网格：从 1 月 1 日所在周的周一起，到 12 月 31 日止（周一起始的周列）
+    var heatGrid: [[HeatCell]] {
+        guard let heat else { return [] }
+        let year = trendYear
+        let byDate = Dictionary(uniqueKeysWithValues: heat.days.map { ($0.date, $0.expense) })
+        guard let first = LedgerDate.parse(String(year) + "-01-01"),
+              let last = LedgerDate.parse(String(year) + "-12-31") else { return [] }
+        // 回退到周一（weekday：周日 = 1）
+        let weekday = Calendar(identifier: .gregorian).component(.weekday, from: first)
+        let back = (weekday + 5) % 7
+        var cursor = LedgerDate.shiftDays(String(year) + "-01-01", -back)
+        let startBound = String(year) + "-01-01"
+        let endBound = String(year) + "-12-31"
+        var weeks: [[HeatCell]] = []
+        var steps = 0
+        while (LedgerDate.parse(cursor) ?? first) <= last, steps < 400 {
+            var days: [HeatCell] = []
+            for _ in 0..<7 {
+                let expense = byDate[cursor] ?? 0
+                let inYear = cursor >= startBound && cursor <= endBound
+                days.append(HeatCell(date: cursor, expense: expense, inYear: inYear))
+                cursor = LedgerDate.shiftDays(cursor, 1)
+            }
+            weeks.append(days)
+            steps += 1
+        }
+        return weeks
+    }
+
+    var heatMax: Decimal {
+        let days = heat?.days ?? []
+        return days.reduce(Decimal(0)) { value, day in Swift.max(value, day.expense) }
+    }
+
+    var heatTotal: Decimal { heat?.totalExpense ?? 0 }
+
+    // MARK: - 翻页
+
+    /// 前后翻页：按年翻 12 个月；下界 1900-01；不允许翻到未来月
+    func shift(_ offset: Int) {
+        let next = LedgerDate.shiftMonth(period, offset * (mode == .year ? 12 : 1))
+        guard next >= "1900-01", next <= LedgerDate.currentMonth() else { return }
+        period = next
+    }
+
+    func canShift(_ offset: Int) -> Bool {
+        let next = LedgerDate.shiftMonth(period, offset * (mode == .year ? 12 : 1))
+        return next >= "1900-01" && next <= LedgerDate.currentMonth()
+    }
+
+    /// 年模式年份下拉
+    func setYear(_ year: Int) {
+        let number = LedgerDate.monthNumber(of: period)
+        let monthText = number < 10 ? "0" + String(number) : String(number)
+        period = String(year) + "-" + monthText
+    }
+
+    /// 当前年 - 10 … 当前年；选中的年不在范围内时追加（保证 Picker 能显示当前选择）
+    var yearOptions: [Int] {
+        let current = LedgerDate.currentYear()
+        var years = Array((current - 10)...current)
+        let selected = trendYear
+        if !years.contains(selected) {
+            years.append(selected)
+        }
+        return years.sorted { $0 > $1 }
+    }
+
+    // MARK: - 查询变化
+
+    /// queryKey 变化：收起全部分类、关闭归属明细抽屉
+    func queryDidChange() {
+        showAllCategories = false
+        beneficiarySelection = nil
+    }
+
+    // MARK: - 加载
+
+    /// 页面首次出现：预算缓存 + 主统计 + 同比 + 走势 + 年面板
+    func onAppear(_ app: AppModel) async {
+        await app.session.loadBudget()
+        await load(app)
+        await loadYoY(app)
+        await loadTrends(app)
+        await loadYearExtras(app)
+        await loadVisuals(app)
+    }
+
+    /// queryKey / revision 变化后的全量重载
+    func reloadAll(_ app: AppModel) async {
+        await load(app)
+        await loadYoY(app)
+        await loadCustomDelta(app)
+        trendsLoadedKey = ""
+        extrasLoadedKey = ""
+        visualsLoadedKey = ""
+        await loadTrends(app)
+        await loadYearExtras(app)
+        await loadVisuals(app)
+    }
+
+    /// 主统计（离线降级：失败且有缓存 → 缓存 + offlineSince）
+    func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
+        let key = queryKey
+        if mode == .custom && customStart > customEnd {
+            error = "开始日期不能晚于结束日期"
+            isLoading = false
+            return
+        }
+        isLoading = true
+        error = ""
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
+        do {
+            let next = try await app.services.statistics.statistics(statisticsQuery)
+            guard request == generation else { return }
+            data = next
+            loadedKey = key
+            offlineSince = nil
+            if let familyId = app.session.family?.id {
+                app.offlineCache.save(next, key: "stats:\(String(familyId)):\(key)",
+                                      group: "stats:\(String(familyId)):", maxGroupEntries: 6)
+            }
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            if let familyId = app.session.family?.id,
+               let cached = app.offlineCache.load(Statistics.self, key: "stats:\(String(familyId)):\(key)") {
+                data = cached.data
+                loadedKey = key
+                offlineSince = cached.savedAt
+                self.error = ""
+            } else {
+                offlineSince = nil
+                self.error = APIError.message(error)
+            }
+        }
+    }
+
+    /// 同比（月模式）：去年同月支出，独立轻量请求；去年无数据不显示
+    func loadYoY(_ app: AppModel) async {
+        guard mode == .month else {
+            lastYearExpense = nil
+            return
+        }
+        let year = trendYear
+        let month = LedgerDate.monthNumber(of: period)
+        guard year > 1900 else {
+            lastYearExpense = nil
+            return
+        }
+        yoyGeneration += 1
+        let request = yoyGeneration
+        do {
+            let last = try await app.services.statistics.statistics(StatisticsQuery(
+                year: year - 1, month: month, start: nil, end: nil, memberID: scopeMemberID))
+            guard request == yoyGeneration else { return }
+            lastYearExpense = last.months.first(where: { $0.month == month })?.expense ?? 0
+        } catch {
+            guard request == yoyGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            lastYearExpense = nil
+        }
+    }
+
+    /// 自定义区间对比：等长紧邻上一区间支出，独立轻量请求
+    func loadCustomDelta(_ app: AppModel) async {
+        guard mode == .custom else {
+            previousRangeExpense = nil
+            return
+        }
+        guard let startDay = LedgerDate.parse(customStart),
+              let endDay = LedgerDate.parse(customEnd) else {
+            previousRangeExpense = nil
+            return
+        }
+        let length = Int((endDay.timeIntervalSince(startDay) / 86_400).rounded()) + 1
+        let prevEnd = LedgerDate.shiftDays(customStart, -1)
+        let prevStart = LedgerDate.shiftDays(prevEnd, -(length - 1))
+        rangeGeneration += 1
+        let request = rangeGeneration
+        do {
+            let previous = try await app.services.statistics.statistics(StatisticsQuery(
+                year: nil, month: nil, start: prevStart, end: prevEnd, memberID: scopeMemberID))
+            guard request == rangeGeneration else { return }
+            previousRangeExpense = previous.totals.expense
+        } catch {
+            guard request == rangeGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            previousRangeExpense = nil
+        }
+    }
+
+    /// 数据洞察：分类全年走势（消费口径矩阵），排行环比与下钻共用；scope/year 变化重拉
+    func loadTrends(_ app: AppModel) async {
+        let key = trendScopeKey
+        if key == trendsLoadedKey { return }
+        trendsGeneration += 1
+        let request = trendsGeneration
+        let familyId = app.session.family?.id
+        let cacheKey = familyId.map { "stats-trends:\(String($0)):\(key)" }
+        do {
+            let next = try await app.services.statistics.categoryTrends(year: trendYear, memberID: scopeMemberID)
+            guard request == trendsGeneration else { return }
+            trends = next
+            trendsLoadedKey = key
+            if let familyId, let cacheKey {
+                app.offlineCache.save(next, key: cacheKey,
+                                      group: "stats-trends:\(String(familyId)):", maxGroupEntries: 4)
+            }
+        } catch {
+            guard request == trendsGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            if let familyId, let cacheKey,
+               let cached = app.offlineCache.load([CategoryTrend].self, key: cacheKey) {
+                trends = cached.data
+            } else {
+                trends = []
+            }
+            trendsLoadedKey = key
+        }
+    }
+
+    /// 年模式附加：两年对比 + 年预算进度（yearlyBudget 失败不阻塞对比）
+    func loadYearExtras(_ app: AppModel) async {
+        guard mode == .year else {
+            compare = nil
+            yearlyBudget = nil
+            return
+        }
+        let key = trendScopeKey
+        if key == extrasLoadedKey { return }
+        extrasGeneration += 1
+        let request = extrasGeneration
+        do {
+            let cmp = try await app.services.statistics.yearCompare(year: trendYear, memberID: scopeMemberID)
+            guard request == extrasGeneration else { return }
+            compare = cmp
+        } catch {
+            guard request == extrasGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            compare = nil
+        }
+        do {
+            let yearly = try await app.services.budgets.yearly(year: trendYear)
+            guard request == extrasGeneration else { return }
+            yearlyBudget = yearly
+        } catch {
+            guard request == extrasGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            yearlyBudget = nil
+        }
+        extrasLoadedKey = key
+    }
+
+    /// 年模式附加：记账热力图 + 资金流向（失败降级为空态面板）
+    func loadVisuals(_ app: AppModel) async {
+        guard mode == .year else {
+            heat = nil
+            flow = nil
+            return
+        }
+        let key = trendScopeKey
+        if key == visualsLoadedKey { return }
+        visualsGeneration += 1
+        let request = visualsGeneration
+        do {
+            let nextHeat = try await app.services.statistics.heatmap(year: trendYear, memberID: scopeMemberID)
+            guard request == visualsGeneration else { return }
+            heat = nextHeat
+        } catch {
+            guard request == visualsGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            heat = nil
+        }
+        do {
+            let nextFlow = try await app.services.statistics.fundFlow(year: trendYear, memberID: scopeMemberID)
+            guard request == visualsGeneration else { return }
+            flow = nextFlow
+        } catch {
+            guard request == visualsGeneration else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            flow = nil
+        }
+        visualsLoadedKey = key
+    }
+
+    /// 刷新统计（导航栏「刷新统计」/ 下拉刷新）
+    func refresh(_ app: AppModel) async {
+        await load(app)
+    }
+
+    // MARK: - 内部
+
+    private var statisticsQuery: StatisticsQuery {
+        switch mode {
+        case .custom:
+            return StatisticsQuery(year: nil, month: nil, start: customStart, end: customEnd,
+                                   memberID: scopeMemberID)
+        case .month:
+            return StatisticsQuery(year: trendYear, month: LedgerDate.monthNumber(of: period),
+                                   start: nil, end: nil, memberID: scopeMemberID)
+        case .year:
+            return StatisticsQuery(year: trendYear, month: nil, start: nil, end: nil,
+                                   memberID: scopeMemberID)
+        }
+    }
+
+    private var scopeMemberID: Int? {
+        if case let .member(id) = scope { return id }
+        return nil
+    }
+
+    private func monthExpense(_ statistics: Statistics, month: Int) -> Decimal {
+        statistics.months.first(where: { $0.month == month })?.expense ?? 0
+    }
+
+    private func monthValue(_ values: [Decimal], index: Int) -> Decimal {
+        guard values.indices.contains(index) else { return 0 }
+        return values[index]
+    }
+}

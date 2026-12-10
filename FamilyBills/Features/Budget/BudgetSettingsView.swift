@@ -1,0 +1,613 @@
+import SwiftUI
+
+// 任务 B6 · 月度 / 逐月预算（移植 Web 端 BudgetManager.vue）：
+// 默认层 / 单月覆盖层切换（有未保存修改需确认）、总预算 + 分类预算、分配反馈、
+// 上月结转提示、清空全部；保存后 invalidateBudget() 并重拉；未保存离开需确认。
+
+@MainActor
+@Observable
+final class BudgetModel {
+    /// "" = 默认预算；"YYYY-MM" = 单月覆盖层
+    var scope = ""
+    let currentMonth = LedgerDate.currentMonth()
+    var total = ""
+    var categoryBudgets: [CategoryBudgetInput] = []
+    private(set) var carryIn: Decimal = 0
+    private(set) var isLoading = false
+    private(set) var loadError = ""
+    var isSaving = false
+    var formError = ""
+    var addingCategory = false
+    var newCategoryID: Int?
+    var newCategoryAmount = ""
+    var successTick = 0
+    var errorTick = 0
+
+    @ObservationIgnored private var baseline = ""
+
+    /// 未保存修改（baseline 与 encodeEdits 比较；编码含「添加分类预算」草稿行）
+    var isDirty: Bool {
+        !baseline.isEmpty && encodeEdits() != baseline
+    }
+
+    private func encodeEdits() -> String {
+        let trimmedTotal = total.trimmingCharacters(in: .whitespaces)
+        let rows = categoryBudgets
+            .map { String($0.categoryId) + "=" + $0.amount.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: ",")
+        var draftRow = ""
+        if addingCategory, newCategoryID != nil
+            || !newCategoryAmount.trimmingCharacters(in: .whitespaces).isEmpty {
+            draftRow = String(newCategoryID ?? 0) + "=" + newCategoryAmount.trimmingCharacters(in: .whitespaces)
+        }
+        return trimmedTotal + "|" + rows + "|" + draftRow
+    }
+
+    // MARK: - 加载
+
+    @MainActor func load(_ app: AppModel) async {
+        isLoading = true
+        loadError = ""
+        defer { isLoading = false }
+        do {
+            let data = try await app.services.budgets.overview(month: scope.isEmpty ? nil : scope)
+            if let value = data.total, value != 0 {
+                total = Money.plain(value)
+            } else {
+                total = ""
+            }
+            carryIn = scope.isEmpty ? 0 : max(data.carryIn ?? 0, 0)
+            categoryBudgets = (data.categories ?? []).map {
+                CategoryBudgetInput(categoryId: $0.categoryId, amount: Money.plain($0.amount))
+            }
+            baseline = encodeEdits()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            loadError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    /// 切换范围（默认 / 某月）；未保存修改的确认在视图层
+    @MainActor func switchScope(_ next: String, app: AppModel) async {
+        guard next != scope, !isSaving else { return }
+        scope = next
+        carryIn = 0
+        await load(app)
+    }
+
+    /// ‹ › 逐月移动：基准 = 当前范围（默认层则当月），用 LedgerDate.shiftMonth
+    func shiftedScope(_ offset: Int) -> String {
+        LedgerDate.shiftMonth(scope.isEmpty ? currentMonth : scope, offset)
+    }
+
+    // MARK: - 分类预算
+
+    var clearable: Bool {
+        !categoryBudgets.isEmpty || !total.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// 添加草稿行 → 正式行；已有同分类则覆盖金额。校验失败写 formError 并返回 false
+    @discardableResult
+    @MainActor func addCategoryBudget() -> Bool {
+        guard let id = newCategoryID, Money.isValidAmount(newCategoryAmount) else {
+            formError = "请选择分类并填写大于 0、最多两位小数的预算"
+            errorTick += 1
+            return false
+        }
+        if let index = categoryBudgets.firstIndex(where: { $0.categoryId == id }) {
+            categoryBudgets[index].amount = newCategoryAmount
+        } else {
+            categoryBudgets.append(CategoryBudgetInput(categoryId: id, amount: newCategoryAmount))
+        }
+        newCategoryID = nil
+        newCategoryAmount = ""
+        addingCategory = false
+        formError = ""
+        return true
+    }
+
+    func removeCategoryBudget(_ categoryID: Int) {
+        categoryBudgets.removeAll { $0.categoryId == categoryID }
+    }
+
+    /// 一键清空（本地清除、保存后生效——与脏守卫语义一致）
+    func clearAll() {
+        total = ""
+        categoryBudgets = []
+        addingCategory = false
+        newCategoryID = nil
+        newCategoryAmount = ""
+        formError = ""
+    }
+
+    // MARK: - 分配反馈
+
+    private var allocated: Decimal {
+        categoryBudgets.reduce(0) { $0 + (Money.parse($1.amount) ?? 0) }
+    }
+
+    /// nil = 无总预算也无分类预算（不显示）；over = 超出总预算
+    var allocation: (text: String, over: Bool)? {
+        let totalValue = Money.parse(total) ?? 0
+        if categoryBudgets.isEmpty && totalValue == 0 { return nil }
+        let allocatedText = "分类已分配 ¥" + moneyLabel(allocated)
+        if totalValue == 0 {
+            return (allocatedText + "（未设总预算）", false)
+        }
+        let diff = totalValue - allocated
+        if diff < 0 {
+            return (allocatedText + "，超出总预算 ¥" + moneyLabel(-diff), true)
+        }
+        if diff == 0 {
+            return (allocatedText + "，恰好等于总预算", false)
+        }
+        return (allocatedText + " · 剩 ¥" + moneyLabel(diff) + " 未分配", false)
+    }
+
+    /// 整数千分位、非整数两位小数（同 Web 端 fmt）
+    private func moneyLabel(_ value: Decimal) -> String {
+        if value == value.rounded(toPlaces: 0) {
+            return Money.format(value, digits: 0)
+        }
+        return Money.format(value)
+    }
+
+    // MARK: - 保存
+
+    @MainActor func save(_ app: AppModel) async {
+        guard !isSaving else { return }
+        formError = ""
+        let hasDraft = addingCategory && (newCategoryID != nil
+            || !newCategoryAmount.trimmingCharacters(in: .whitespaces).isEmpty)
+        if hasDraft, !addCategoryBudget() { return }
+        let totalText = total.trimmingCharacters(in: .whitespaces)
+        if !totalText.isEmpty && !Money.isValidAmount(totalText) {
+            formError = "总预算须为大于 0 的金额，最多两位小数"
+            errorTick += 1
+            return
+        }
+        if let invalid = categoryBudgets.first(where: { !Money.isValidAmount($0.amount) }) {
+            formError = categoryName(app, invalid.categoryId) + "预算须为大于 0 的金额，最多两位小数"
+            errorTick += 1
+            return
+        }
+        isSaving = true
+        defer { isSaving = false }
+        let request = BudgetSaveRequest(
+            total: totalText.isEmpty ? nil : totalText,
+            categories: categoryBudgets.map {
+                CategoryBudgetInput(categoryId: $0.categoryId,
+                                    amount: $0.amount.trimmingCharacters(in: .whitespaces))
+            }
+        )
+        do {
+            try await app.services.budgets.save(month: scope.isEmpty ? nil : scope, request)
+            app.session.invalidateBudget()
+            await app.session.loadBudget(force: true)
+            baseline = encodeEdits()
+            successTick += 1
+            app.toast.success(scope.isEmpty ? "默认预算已保存" : scope + " 预算已保存")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            formError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    // MARK: - 分类展示
+
+    @MainActor func categoryName(_ app: AppModel, _ categoryID: Int) -> String {
+        app.session.category(id: categoryID)?.name ?? "#" + String(categoryID)
+    }
+
+    @MainActor func categoryColor(_ app: AppModel, _ categoryID: Int) -> String? {
+        app.session.category(id: categoryID)?.color
+    }
+}
+
+@MainActor
+struct BudgetSettingsView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var model = BudgetModel()
+    @State private var pendingScope: String?
+    @State private var showScopeConfirm = false
+    @State private var showLeaveConfirm = false
+    @State private var showClearConfirm = false
+
+    var body: some View {
+        @Bindable var model = model
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
+                BudgetYearlyCard()
+                monthlyCard
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+        }
+        .background(Theme.pageBackground)
+        .navigationTitle(Route.budget.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(model.isDirty)
+        .toolbar {
+            if model.isDirty {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showLeaveConfirm = true
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                }
+            }
+        }
+        .task {
+            await model.load(app)
+            if app.session.categories.isEmpty {
+                await app.session.loadCategories()
+            }
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .confirmationDialog("切换预算月份？", isPresented: $showScopeConfirm, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) {
+                if let next = pendingScope {
+                    pendingScope = nil
+                    Task { await model.switchScope(next, app: app) }
+                }
+            }
+            Button("继续编辑", role: .cancel) {
+                pendingScope = nil
+            }
+        } message: {
+            Text("当前修改还没有保存。")
+        }
+        .confirmationDialog("离开预算设置？", isPresented: $showLeaveConfirm, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) {
+                dismiss()
+            }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("当前修改还没有保存。")
+        }
+        .confirmationDialog("清空所有预算？", isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                model.clearAll()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("总预算与 " + String(model.categoryBudgets.count) + " 个分类预算将全部清除，保存后生效。")
+        }
+    }
+
+    // MARK: - 月度预算卡
+
+    private var monthlyCard: some View {
+        PanelCard(title: "月度预算",
+                  caption: model.scope.isEmpty ? "默认预算 · 持续生效" : model.scope + " · 单月预算",
+                  content: {
+            VStack(alignment: .leading, spacing: 14) {
+                scopeSwitcher
+                Text(scopeHint)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !model.scope.isEmpty && model.carryIn > 0 {
+                    carryBanner
+                }
+                if !model.loadError.isEmpty {
+                    ErrorBanner(message: model.loadError,
+                                actionTitle: "重新加载",
+                                action: { Task { await model.load(app) } })
+                } else if model.isLoading {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else {
+                    form
+                }
+            }
+        })
+    }
+
+    private var scopeHint: String {
+        if model.scope.isEmpty {
+            return "默认预算：没有单独设置的月份都沿用这一份。"
+        }
+        return model.scope + " 预算：只在该月生效，保存后未填的值会回落到默认预算。"
+    }
+
+    // MARK: - 范围切换
+
+    private var scopeSwitcher: some View {
+        HStack(spacing: 10) {
+            scopeChip("默认预算", active: model.scope.isEmpty) {
+                requestScope("")
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                Button {
+                    requestScope(model.shiftedScope(-1))
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textSecondary)
+                .disabled(model.isSaving || model.isLoading)
+                scopeChip(model.scope.isEmpty ? "按月设置" : model.scope, active: !model.scope.isEmpty) {
+                    requestScope(model.currentMonth)
+                }
+                Button {
+                    requestScope(model.shiftedScope(1))
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textSecondary)
+                .disabled(model.isSaving || model.isLoading)
+            }
+        }
+    }
+
+    private func scopeChip(_ text: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.footnote.weight(active ? .semibold : .regular))
+                .monospacedDigit()
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(active ? Theme.primarySoft : Theme.subtleBackground))
+                .overlay(
+                    Capsule().strokeBorder(active ? Theme.primary : Theme.border, lineWidth: 1)
+                )
+                .foregroundStyle(active ? Theme.primary : Theme.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isSaving || model.isLoading)
+    }
+
+    private func requestScope(_ next: String) {
+        guard next != model.scope, !model.isSaving else { return }
+        guard next >= "1900-01", next <= "9999-12" else { return }
+        if model.isDirty {
+            pendingScope = next
+            showScopeConfirm = true
+            return
+        }
+        Task { await model.switchScope(next, app: app) }
+    }
+
+    // MARK: - 上月结转
+
+    private var carryBanner: some View {
+        (Text("上月结转 ").foregroundColor(Theme.textSecondary)
+            + Text("+¥" + Money.format(model.carryIn)).fontWeight(.semibold).foregroundColor(Theme.primary)
+            + Text("，本月可用 ").foregroundColor(Theme.textSecondary)
+            + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
+                .fontWeight(.semibold).foregroundColor(Theme.primary)
+            + Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))
+            // Text 与 Text 用 + 拼接时中间不能插 View 修饰符，所以整句一起打码
+            .privacyRedacted()
+            .font(.footnote)
+            .monospacedDigit()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.subtleBackground)
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .privacyRedacted()
+    }
+
+    // MARK: - 表单
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            totalField
+            if let allocation = model.allocation {
+                Text(allocation.text)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(allocation.over ? Theme.danger : Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            categorySection
+            if !model.formError.isEmpty {
+                Text(model.formError)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("不填表示不设预算，页面不显示进度条。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if model.clearable {
+                    Button {
+                        showClearConfirm = true
+                    } label: {
+                        Text("清空全部")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.danger)
+                    .disabled(model.isSaving)
+                }
+            }
+            saveButton
+        }
+    }
+
+    private var totalField: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("每月总预算（选填）")
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("¥")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.textHeading)
+                TextField("如 5000", text: $model.total)
+                    .monospacedDigit()
+                    .keyboardType(.decimalPad)
+                Text("元/月")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.cardRadius)
+                    .fill(Theme.insetBackground)
+            )
+        }
+    }
+
+    private var categorySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("分类预算")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                    Text("每个分类的月度上限")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
+                }
+                Spacer(minLength: 8)
+                if !model.addingCategory {
+                    Button {
+                        model.addingCategory = true
+                    } label: {
+                        Label("添加", systemImage: "plus")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.primary)
+                    .disabled(model.isSaving)
+                }
+            }
+            ForEach(model.categoryBudgets, id: \.categoryId) { row in
+                budgetRow(row)
+            }
+            if model.addingCategory {
+                addRow
+            } else if model.categoryBudgets.isEmpty {
+                Text("还没有分类预算。给餐饮、居住这类大头设个上限，超了会在预算条提醒。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var newCategorySentinel: Binding<Int> {
+        Binding(
+            get: { model.newCategoryID ?? 0 },
+            set: { model.newCategoryID = $0 == 0 ? nil : $0 }
+        )
+    }
+
+    private var addRow: some View {
+        @Bindable var model = model
+        return HStack(spacing: 10) {
+            Picker("选择分类", selection: newCategorySentinel) {
+                Text("选择分类").tag(0)
+                ForEach(app.session.categories(of: .expense)) { category in
+                    Text(category.name).tag(category.id)
+                }
+            }
+            .pickerStyle(.menu)
+            TextField("0", text: $model.newCategoryAmount)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .keyboardType(.decimalPad)
+                .frame(maxWidth: 120)
+            Button {
+                model.addCategoryBudget()
+            } label: {
+                Label("确定", systemImage: "checkmark")
+                    .font(.footnote.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.primary)
+            .disabled(model.isSaving)
+        }
+    }
+
+    private func budgetRow(_ row: CategoryBudgetInput) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Theme.categoryColor(model.categoryColor(app, row.categoryId)))
+                .frame(width: 10, height: 10)
+            Text(model.categoryName(app, row.categoryId))
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            TextField("0", text: amountBinding(for: row))
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .keyboardType(.decimalPad)
+                .frame(maxWidth: 120)
+                .accessibilityLabel(model.categoryName(app, row.categoryId) + "预算")
+            Button {
+                model.removeCategoryBudget(row.categoryId)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 32, minHeight: 32)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.textMuted)
+            .accessibilityLabel("删除" + model.categoryName(app, row.categoryId) + "预算")
+            .disabled(model.isSaving)
+        }
+    }
+
+    private func amountBinding(for row: CategoryBudgetInput) -> Binding<String> {
+        Binding(
+            get: {
+                model.categoryBudgets.first(where: { $0.categoryId == row.categoryId })?.amount ?? ""
+            },
+            set: { newValue in
+                if let index = model.categoryBudgets.firstIndex(where: { $0.categoryId == row.categoryId }) {
+                    model.categoryBudgets[index].amount = newValue
+                }
+            }
+        )
+    }
+
+    private var saveButton: some View {
+        Button {
+            Task { await model.save(app) }
+        } label: {
+            HStack(spacing: 8) {
+                if model.isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(model.isSaving
+                     ? "保存中…"
+                     : (model.scope.isEmpty ? "保存默认预算" : "保存 " + model.scope + " 预算"))
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .buttonStyle(.glassProminent)
+        .disabled(model.isSaving || model.isLoading)
+    }
+}

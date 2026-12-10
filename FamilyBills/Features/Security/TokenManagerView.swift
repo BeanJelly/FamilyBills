@@ -1,0 +1,265 @@
+import SwiftUI
+import UIKit
+
+// 任务 B10 · API Token 管理（移植 Web 端 components/TokenManager.vue，嵌入账号与安全页）。
+// 新 Token 只显示一次，复制走 UIPasteboard；未复制就再次生成需确认；撤销需确认。
+// 列表行：前缀 + 创建时间 / 最近使用或「未使用」；空态指向使用帮助。
+
+@MainActor
+@Observable
+final class TokenManagerModel {
+    var tokens: [TokenRow] = []
+    /// 完整 Token 值只在创建响应里出现一次
+    var newToken = ""
+    var isLoading = false
+    var loadError = ""
+    var isGenerating = false
+    var copied = false
+    var successTick = 0
+    var errorTick = 0
+
+    @MainActor func load(_ app: AppModel) async {
+        isLoading = true
+        loadError = ""
+        defer { isLoading = false }
+        do {
+            tokens = try await app.services.tokens.list()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            loadError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    @MainActor func generate(_ app: AppModel) async {
+        guard !isGenerating else { return }
+        isGenerating = true
+        loadError = ""
+        defer { isGenerating = false }
+        do {
+            let result = try await app.services.tokens.create()
+            newToken = result.token
+            copied = false
+            await load(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            loadError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    func copyNewToken(_ app: AppModel) {
+        UIPasteboard.general.string = newToken
+        copied = true
+        app.toast.success("已复制")
+    }
+
+    @MainActor func revoke(_ app: AppModel, _ token: TokenRow) async {
+        do {
+            try await app.services.tokens.revoke(id: token.id)
+            app.toast.success("已撤销")
+            successTick += 1
+            await load(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            loadError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+}
+
+@MainActor
+struct TokenManagerView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = TokenManagerModel()
+    @State private var showRegenerateConfirm = false
+    @State private var revokeTarget: TokenRow?
+
+    var body: some View {
+        Section {
+            headerRow
+            if !model.newToken.isEmpty {
+                newTokenArea
+            }
+            contentRows
+        }
+        .task {
+            await model.load(app)
+        }
+        .confirmationDialog("当前 Token 已保存？", isPresented: $showRegenerateConfirm, titleVisibility: .visible) {
+            Button("已保存，继续生成") {
+                Task { await model.generate(app) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("生成新 Token 后，这里将不再显示当前凭证。请确认已复制或手动保存。")
+        }
+        .confirmationDialog("撤销此 Token？", isPresented: revokePresented, titleVisibility: .visible) {
+            Button("撤销", role: .destructive) {
+                if let target = revokeTarget {
+                    Task { await model.revoke(app, target) }
+                }
+                revokeTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                revokeTarget = nil
+            }
+        } message: {
+            Text("使用此 Token 的快捷指令将无法继续记账。")
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+    }
+
+    // MARK: - 弹层绑定与入口
+
+    private var revokePresented: Binding<Bool> {
+        Binding(
+            get: { revokeTarget != nil },
+            set: { if !$0 { revokeTarget = nil } }
+        )
+    }
+
+    /// 未复制就再点「生成」→ 先确认已保存（同 Web 端 newToken && !copied）
+    private func generateTapped() {
+        if !model.newToken.isEmpty && !model.copied {
+            showRegenerateConfirm = true
+        } else {
+            Task { await model.generate(app) }
+        }
+    }
+
+    // MARK: - 标题行
+
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("API Token")
+                    .font(.headline)
+                    .foregroundStyle(Theme.textHeading)
+                Text("iOS 快捷指令等外部工具的访问凭证")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Button {
+                generateTapped()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                    Text(model.isGenerating ? "生成中…" : "生成")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            .buttonStyle(.glass)
+            .disabled(model.isGenerating || model.isLoading)
+            .accessibilityLabel("生成 Token")
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - 新 Token（仅显示一次）
+
+    private var newTokenArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("请立即复制保存（仅显示一次）：")
+                .font(.footnote)
+                .foregroundStyle(Theme.textMuted)
+            HStack(alignment: .center, spacing: 8) {
+                Text(model.newToken)
+                    .font(.footnote)
+                    .monospaced()
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button {
+                    model.copyNewToken(app)
+                } label: {
+                    Image(systemName: model.copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.copied ? Theme.primary : Theme.textSecondary)
+                .accessibilityLabel("复制 Token")
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: - 列表 / 状态
+
+    @ViewBuilder
+    private var contentRows: some View {
+        if !model.loadError.isEmpty {
+            Text(model.loadError)
+                .font(.footnote)
+                .foregroundStyle(Theme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if model.isLoading && model.tokens.isEmpty {
+            Text("正在加载…")
+                .font(.footnote)
+                .foregroundStyle(Theme.textMuted)
+        } else if model.tokens.isEmpty {
+            Text("还没有 Token。生成后可在 iPhone 快捷指令中使用，配置方法见使用帮助。")
+                .font(.footnote)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ForEach(model.tokens) { token in
+                tokenRow(token)
+            }
+        }
+    }
+
+    private func tokenRow(_ token: TokenRow) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(token.tokenPrefix + "…")
+                    .font(.footnote.weight(.semibold))
+                    .monospaced()
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Text(tokenMeta(token))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                revokeTarget = token
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.danger)
+            .accessibilityLabel("撤销 Token")
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// 创建于 {时间} / 最近使用 {时间} 或 未使用（同 Web 端 <br /> 分行）
+    private func tokenMeta(_ token: TokenRow) -> String {
+        var text = "创建于 " + LedgerDate.timestamp(token.createdAt)
+        if let lastUsedAt = token.lastUsedAt {
+            text += "\n" + "最近使用 " + LedgerDate.timestamp(lastUsedAt)
+        } else {
+            text += "\n" + "未使用"
+        }
+        return text
+    }
+}

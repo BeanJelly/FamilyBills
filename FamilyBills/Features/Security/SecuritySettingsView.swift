@@ -1,0 +1,520 @@
+import SwiftUI
+import LocalAuthentication
+import UniformTypeIdentifiers
+
+// 任务 B10 · 账号与安全（移植 Web 端 views/settings/SecuritySettingsView.vue）。
+// 分区：修改密码（成功后登出回登录页）/ Face ID 应用锁（原生新增）/ 通行密钥列表与删除
+// （原生端不做注册，见 03 §4）/ 全量备份下载与恢复（≤ 64MB，确认后导入，幂等可重复）。
+// API Token 区块在 TokenManagerView.swift（移植 TokenManager.vue）。
+
+/// 下载完成的备份文件（本地 Sheet 分享用）
+private struct BackupExportFile: Identifiable {
+    let url: URL
+    let fileName: String
+
+    var id: String { url.absoluteString }
+}
+
+/// 已选择、待确认恢复的备份文件
+private struct PendingBackupImport {
+    let url: URL
+    let fileName: String
+}
+
+@MainActor
+@Observable
+final class SecurityModel {
+    /// 备份文件大小上限（同 Web 端 file.size > 64 * 1024 * 1024）
+    static let maxImportBytes = 64 * 1024 * 1024
+
+    // —— 修改密码 ——
+    var currentPassword = ""
+    var newPassword = ""
+    var confirmPassword = ""
+    var passwordError = ""
+    var isChangingPassword = false
+
+    // —— 通行密钥 ——
+    var passkeys: [PasskeyCredential] = []
+    var passkeyBusy = false
+
+    // —— 全量备份 ——
+    var isBackingUp = false
+    var isImporting = false
+    var exportedFile: BackupExportFile?
+    /// 非 nil 时弹出恢复确认
+    var pendingImport: PendingBackupImport?
+
+    var successTick = 0
+    var errorTick = 0
+
+    /// 恢复确认弹层正文（Web 端 showConfirmDialog message）
+    var importConfirmMessage: String {
+        let name = pendingImport?.fileName ?? ""
+        return "「" + name + "」将导入到当前账本；已存在的相同数据自动跳过（可重复执行），预算以备份为准覆盖，成员按账号匹配。此操作不可撤销。"
+    }
+
+    // MARK: - 修改密码
+
+    @MainActor func changePassword(_ app: AppModel) async {
+        guard !isChangingPassword else { return }
+        if confirmPassword != newPassword {
+            passwordError = "两次输入的新密码不一致"
+            errorTick += 1
+            return
+        }
+        if newPassword.count < 8 || newPassword.count > 64 {
+            passwordError = "新密码需 8–64 位"
+            errorTick += 1
+            return
+        }
+        passwordError = ""
+        isChangingPassword = true
+        defer { isChangingPassword = false }
+        do {
+            try await app.services.auth.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+            successTick += 1
+            // 所有会话失效：清本地会话回登录页，再提示（同 Web 端 session.clear → toast）
+            await app.signOut()
+            app.toast.success("密码已修改，请重新登录")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            passwordError = APIError.message(error)
+            errorTick += 1
+        }
+    }
+
+    // MARK: - 通行密钥
+
+    /// 列表失败不打断其余设置（同 Web 端 catch）
+    /// 设备是否设置了锁屏密码。没设的话系统验证无从谈起（unlock 会直接放行），应用锁等于没锁，开关要禁用
+    private(set) var deviceAuthAvailable = true
+
+    @MainActor func loadPasskeys(_ app: AppModel) async {
+        deviceAuthAvailable = LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        if let list = try? await app.services.auth.listPasskeys() {
+            passkeys = list
+        }
+    }
+
+    @MainActor func deletePasskey(_ app: AppModel, _ credential: PasskeyCredential) async {
+        guard !passkeyBusy else { return }
+        passkeyBusy = true
+        defer { passkeyBusy = false }
+        do {
+            try await app.services.auth.deletePasskey(id: credential.id)
+            passkeys.removeAll { $0.id == credential.id }
+            successTick += 1
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.show(APIError.message(error))
+        }
+    }
+
+    // MARK: - 全量备份
+
+    @MainActor func downloadBackup(_ app: AppModel) async {
+        guard !isBackingUp else { return }
+        isBackingUp = true
+        defer { isBackingUp = false }
+        do {
+            let file = try await app.services.backup.downloadBackup()
+            let url = try file.writeToTemporaryDirectory()
+            exportedFile = BackupExportFile(url: url, fileName: file.fileName)
+            app.usage.track(.backupExport)
+            successTick += 1
+            app.toast.success("全量备份已保存")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.show(APIError.message(error))
+        }
+    }
+
+    /// 文件选择完成：超限直接提示，否则记下待确认
+    func prepareImport(url: URL, _ app: AppModel) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer {
+            if secured {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if size > SecurityModel.maxImportBytes {
+            errorTick += 1
+            app.toast.show("备份文件超过 64 MB 上限")
+            return
+        }
+        pendingImport = PendingBackupImport(url: url, fileName: url.lastPathComponent)
+    }
+
+    @MainActor func importBackup(_ target: PendingBackupImport, _ app: AppModel) async {
+        guard !isImporting else { return }
+        isImporting = true
+        defer { isImporting = false }
+        let secured = target.url.startAccessingSecurityScopedResource()
+        defer {
+            if secured {
+                target.url.stopAccessingSecurityScopedResource()
+            }
+        }
+        // 备份最大 64MB，读取放到后台
+        guard let data = try? await FileReading.readInBackground(target.url) else {
+            errorTick += 1
+            app.toast.show("备份文件读取失败，请重新选择")
+            return
+        }
+        do {
+            let result = try await app.services.backup.importBackup(json: data)
+            var message = "已恢复：账目 \(result.entries)、转账 \(result.transfers)、分类 \(result.categories)、账户 \(result.accounts)、预算 \(result.budgets)、周期 \(result.recurring)、体重 \(result.weights)"
+            if result.skippedExisting > 0 {
+                message += "、已存在跳过 \(result.skippedExisting)"
+            }
+            if result.skippedFuzzy > 0 {
+                message += "、备注有改动视为同一笔 \(result.skippedFuzzy)"
+            }
+            app.usage.track(.backupImport)
+            app.dataChanged()
+            successTick += 1
+            app.toast.success(message)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.show(APIError.message(error))
+        }
+    }
+}
+
+@MainActor
+struct SecuritySettingsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = SecurityModel()
+    @State private var showImportPicker = false
+    @State private var deletePasskeyTarget: PasskeyCredential?
+
+    var body: some View {
+        @Bindable var model = model
+        @Bindable var settings = app.settings
+        List {
+            passwordSection
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "faceid")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    Toggle("Face ID 解锁", isOn: $settings.biometricLockEnabled)
+                        .disabled(!model.deviceAuthAvailable)
+                }
+            } footer: {
+                Text(model.deviceAuthAvailable
+                     ? "开启后每次回到 App 需要通过面容 ID / 密码解锁（不会登出，会话仍然有效）。"
+                     : "这台设备还没有设置锁屏密码，暂时无法使用 Face ID 解锁。")
+            }
+            passkeySection
+            backupSection
+            TokenManagerView()
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(Route.security.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.loadPasskeys(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .onChange(of: model.currentPassword) { _, newValue in
+            if newValue.count > 64 {
+                model.currentPassword = String(newValue.prefix(64))
+            }
+        }
+        .onChange(of: model.newPassword) { _, newValue in
+            if newValue.count > 64 {
+                model.newPassword = String(newValue.prefix(64))
+            }
+        }
+        .onChange(of: model.confirmPassword) { _, newValue in
+            if newValue.count > 64 {
+                model.confirmPassword = String(newValue.prefix(64))
+            }
+        }
+        .sheet(item: $model.exportedFile) { file in
+            BackupExportSheet(file: file)
+        }
+        .fileImporter(isPresented: $showImportPicker, allowedContentTypes: [.json]) { result in
+            if case .success(let url) = result {
+                model.prepareImport(url: url, app)
+            }
+        }
+        .confirmationDialog("从备份恢复到当前账本？", isPresented: importConfirmPresented, titleVisibility: .visible) {
+            Button("开始恢复", role: .destructive) {
+                if let target = model.pendingImport {
+                    Task { await model.importBackup(target, app) }
+                }
+                model.pendingImport = nil
+            }
+            Button("取消", role: .cancel) {
+                model.pendingImport = nil
+            }
+        } message: {
+            Text(model.importConfirmMessage)
+        }
+        .confirmationDialog("删除这把通行密钥？", isPresented: deletePasskeyPresented, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let target = deletePasskeyTarget {
+                    Task { await model.deletePasskey(app, target) }
+                }
+                deletePasskeyTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                deletePasskeyTarget = nil
+            }
+        } message: {
+            Text(passkeyDeleteMessage)
+        }
+    }
+
+    // MARK: - 确认弹层绑定
+
+    private var importConfirmPresented: Binding<Bool> {
+        Binding(
+            get: { model.pendingImport != nil },
+            set: { if !$0 { model.pendingImport = nil } }
+        )
+    }
+
+    private var deletePasskeyPresented: Binding<Bool> {
+        Binding(
+            get: { deletePasskeyTarget != nil },
+            set: { if !$0 { deletePasskeyTarget = nil } }
+        )
+    }
+
+    private var passkeyDeleteMessage: String {
+        let name = deletePasskeyTarget?.name ?? "未命名"
+        return name + "删除后该设备将无法免密登录。"
+    }
+
+    // MARK: - 修改密码
+
+    @ViewBuilder
+    private var passwordSection: some View {
+        @Bindable var model = model
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                passwordField("当前密码", placeholder: "请输入当前密码", text: $model.currentPassword)
+                passwordField("新密码", placeholder: "8–64 位", text: $model.newPassword)
+                passwordField("确认新密码", placeholder: "8–64 位", text: $model.confirmPassword)
+                if !model.passwordError.isEmpty {
+                    Text(model.passwordError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    Task { await model.changePassword(app) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isChangingPassword {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.isChangingPassword ? "修改中…" : "确认修改密码")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .disabled(model.isChangingPassword)
+            }
+            .padding(.vertical, 4)
+        } header: {
+            sectionHeader("修改密码", caption: "修改后，所有设备都需要重新登录")
+        }
+    }
+
+    private func passwordField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            SecureField(placeholder, text: text)
+                .font(.body)
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
+        }
+    }
+
+    // MARK: - 通行密钥
+
+    @ViewBuilder
+    private var passkeySection: some View {
+        Section {
+            ForEach(model.passkeys) { item in
+                passkeyRow(item)
+            }
+            if model.passkeys.isEmpty {
+                Text("还没有通行密钥。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+            }
+        } header: {
+            sectionHeader("通行密钥",
+                          caption: "通行密钥在网页端（Safari）里添加，可用于网页端免密登录；这里可以查看与删除。原生端靠长效登录态与 Face ID 解锁保持便捷。")
+        }
+    }
+
+    private func passkeyRow(_ item: PasskeyCredential) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name ?? "未命名")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.textHeading)
+                    .lineLimit(1)
+                Text(passkeyMeta(item))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                deletePasskeyTarget = item
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.danger)
+            .disabled(model.passkeyBusy)
+            .accessibilityLabel("删除通行密钥")
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// 添加于 yyyy-MM-dd[ · 最近使用 yyyy-MM-dd][ · 已云备份]（同 Web 端 slice(0, 10)）
+    private func passkeyMeta(_ item: PasskeyCredential) -> String {
+        var text = "添加于 " + LedgerDate.string(from: item.createdAt)
+        if let lastUsedAt = item.lastUsedAt {
+            text += " · 最近使用 " + LedgerDate.string(from: lastUsedAt)
+        }
+        if item.backedUp {
+            text += " · 已云备份"
+        }
+        return text
+    }
+
+    // MARK: - 全量备份
+
+    @ViewBuilder
+    private var backupSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("备份包含账目（含已删除）、转账、账户、预算（默认层与逐月层）、自定义分类、周期账单、待收回与体重记录；不含密码、API 令牌与聊天记录。建议大改动前或定期保存一份。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await model.downloadBackup(app) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isBackingUp {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .disabled(model.isBackingUp)
+                Button {
+                    showImportPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isImporting {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.isImporting ? "恢复中…" : "从备份文件恢复")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass)
+                .disabled(model.isImporting)
+                Text("已存在的相同数据自动跳过，可重复执行；成员需先按备份内账号邀请加入。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+        } header: {
+            sectionHeader("全量备份", caption: "家庭财务数据的完整 JSON 快照（含回收站与逐月预算）")
+        }
+    }
+
+    // MARK: - 分区标题（标题 + 说明小字）
+
+    private func sectionHeader(_ title: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 下载完成的本地 Sheet：文件名 + 系统分享（同 B1 的 ExportSheet）
+@MainActor
+private struct BackupExportSheet: View {
+    let file: BackupExportFile
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Theme.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("文件已就绪")
+                        .font(.headline)
+                        .foregroundStyle(Theme.textHeading)
+                    Text(file.fileName)
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+            }
+            ShareLink(item: file.url) {
+                Text("分享 / 存储到「文件」")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+        }
+        .padding(18)
+        .presentationDetents([.medium])
+    }
+}

@@ -1,0 +1,353 @@
+import SwiftUI
+
+// 任务 B4 · 归属支出明细抽屉（移植 BeneficiaryDetailDrawer.vue）：
+// 按归属查看支出明细，按金额 / 日期排序，分页 20、上限 200，「在账单页查看与筛选」跳转账单页。
+
+/// 归属明细加载状态（分页 + 排序 + 去重合并，上限 200）
+@MainActor
+@Observable
+final class BeneficiaryDetailModel {
+    private(set) var items: [Entry] = []
+    private(set) var total = 0
+    private(set) var page = 1
+    private(set) var isLoading = false
+    private(set) var isLoadingMore = false
+    private(set) var error = ""
+    var sort: EntrySort = .amountDesc
+
+    /// 渲染上限：达到后停用「加载更多」
+    static let maxItems = 200
+
+    @ObservationIgnored private var generation = 0
+
+    /// 首次 / 条件变化后的整页加载
+    func load(_ app: AppModel, selection: BeneficiarySegment,
+              start: String, end: String, memberID: Int?) async {
+        generation += 1
+        let request = generation
+        isLoading = true
+        isLoadingMore = false
+        items = []
+        total = 0
+        page = 1
+        error = ""
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
+        await fetch(app, selection: selection, start: start, end: end, memberID: memberID,
+                    page: 1, more: false, generation: request)
+    }
+
+    /// 下一页（按 id 去重合并，截断到 200）
+    func loadMore(_ app: AppModel, selection: BeneficiarySegment,
+                  start: String, end: String, memberID: Int?) async {
+        guard !isLoading, !isLoadingMore, items.count < total,
+              items.count < Self.maxItems else { return }
+        generation += 1
+        let request = generation
+        isLoadingMore = true
+        error = ""
+        defer {
+            if request == generation {
+                isLoadingMore = false
+            }
+        }
+        await fetch(app, selection: selection, start: start, end: end, memberID: memberID,
+                    page: page + 1, more: true, generation: request)
+    }
+
+    private func fetch(_ app: AppModel, selection: BeneficiarySegment,
+                       start: String, end: String, memberID: Int?,
+                       page: Int, more: Bool, generation request: Int) async {
+        do {
+            let result = try await app.services.entries.list(EntryListQuery(
+                start: start,
+                end: end,
+                type: .expense,
+                categoryId: nil,
+                memberId: memberID,
+                beneficiary: selection.key,
+                accountId: nil,
+                amountMin: nil,
+                amountMax: nil,
+                tagId: nil,
+                keyword: nil,
+                sort: sort,
+                page: page,
+                size: 20
+            ))
+            guard request == generation else { return }
+            let previous = more ? items : []
+            var seen: Set<Int> = []
+            var merged: [Entry] = []
+            for entry in previous + result.items {
+                if seen.contains(entry.id) { continue }
+                seen.insert(entry.id)
+                merged.append(entry)
+            }
+            items = Array(merged.prefix(Self.maxItems))
+            total = result.total
+            self.page = page
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            self.error = APIError.message(error)
+        }
+    }
+
+    /// 是否还能继续加载（已显示 x / y）
+    var canLoadMore: Bool {
+        items.count < total && items.count < Self.maxItems
+    }
+}
+
+@MainActor struct BeneficiaryDetailSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let selection: BeneficiarySegment
+    let start: String
+    let end: String
+    let periodLabel: String
+    let memberID: Int?
+
+    @State private var model = BeneficiaryDetailModel()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            meta
+            content
+            footer
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 20)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .task(id: sortTaskKey) {
+            await model.load(app, selection: selection, start: start, end: end, memberID: memberID)
+        }
+    }
+
+    /// 排序变化即重载（selection / 区间由 sheet 身份固定）
+    private var sortTaskKey: String {
+        [selection.key, start, end, model.sort.rawValue, memberID.map(String.init) ?? ""].joined(separator: "|")
+    }
+
+    // MARK: - 头部
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(selection.tone.color)
+                .frame(width: 10, height: 10)
+            Text("\(selection.label) · \(periodLabel)")
+                .font(.headline)
+                .foregroundColor(Theme.textHeading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭归属明细")
+        }
+    }
+
+    // MARK: - 大号金额 + 排序
+
+    private var meta: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                MoneyText(selection.amount, font: .title2.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 12)
+                sortSegment
+            }
+            Text(metaCaption)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var metaCaption: String {
+        var text = "占支出 \(String(format: "%.1f", selection.pct))%"
+        if model.error.isEmpty && !model.isLoading {
+            text += " · \(String(model.total)) 笔"
+        }
+        return text
+    }
+
+    private var sortSegment: some View {
+        HStack(spacing: 2) {
+            sortButton("按金额", target: .amountDesc)
+            sortButton("按日期", target: .dateDesc)
+        }
+        .padding(3)
+        .background(Capsule().fill(Theme.insetBackground))
+    }
+
+    private func sortButton(_ title: String, target: EntrySort) -> some View {
+        let isSelected = model.sort == target
+        return Button {
+            model.sort = target
+        } label: {
+            Text(title)
+                .font(.caption)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundColor(isSelected ? Theme.textHeading : Theme.textMuted)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(isSelected ? Theme.panel : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 列表
+
+    @ViewBuilder
+    private var content: some View {
+        if model.isLoading && model.items.isEmpty {
+            SkeletonListView(rows: 4)
+        } else if !model.error.isEmpty && model.items.isEmpty {
+            AsyncStateView(kind: .error, title: "明细加载失败", message: model.error,
+                           actionTitle: "重试",
+                           action: { Task {
+                               await model.load(app, selection: selection, start: start, end: end,
+                                                memberID: memberID)
+                           } })
+        } else if model.items.isEmpty {
+            AsyncStateView(kind: .empty, title: "没有对应的支出记录",
+                           message: "这段时间内没有该归属的支出明细。")
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(model.items) { entry in
+                    row(entry)
+                }
+                if !model.error.isEmpty {
+                    Text(model.error)
+                        .font(.caption)
+                        .foregroundColor(Theme.danger)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 10)
+                }
+                if model.canLoadMore {
+                    loadMoreButton
+                }
+                if model.items.count >= BeneficiaryDetailModel.maxItems {
+                    Text("已显示前 \(String(BeneficiaryDetailModel.maxItems)) 笔，可在账单页查看更多。")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 10)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func row(_ entry: Entry) -> some View {
+        HStack(alignment: .center, spacing: 11) {
+            CategoryIconView(name: entry.categoryIcon, color: entry.categoryColor, size: 18)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.categoryName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Theme.textHeading)
+                    .lineLimit(1)
+                Text("\(entry.noteText.isEmpty ? "日常支出" : entry.noteText) · \(entry.occurredOn.suffix(5)) \(entry.timeText) · \(entry.memberNickname)")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            MoneyText(entry.amount, sign: .expense, showsCurrency: true,
+                      font: .subheadline.weight(.semibold))
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+        }
+        .privacyRedacted()
+    }
+
+    private var loadMoreButton: some View {
+        Button {
+            Task {
+                await model.loadMore(app, selection: selection, start: start, end: end,
+                                     memberID: memberID)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if model.isLoadingMore {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(model.isLoadingMore
+                        ? "正在加载…"
+                        : "加载更多（已显示 \(String(model.items.count)) / \(String(model.total))）")
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundColor(Theme.primary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isLoadingMore)
+    }
+
+    // MARK: - 底部跳转
+
+    private var footer: some View {
+        Button {
+            dismiss()
+            app.router.requestLedgerFilter(LedgerFilterRequest(
+                type: .expense,
+                beneficiary: selection.key,
+                memberID: memberID,
+                start: start,
+                end: end,
+                sort: model.sort
+            ))
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote)
+                Text("在账单页查看与筛选")
+                    .font(.subheadline.weight(.medium))
+            }
+            .foregroundColor(Theme.primary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.subtleBackground)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
+    }
+}

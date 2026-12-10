@@ -1,0 +1,39 @@
+import Foundation
+
+// 任务 B2 · 截图识别流水线：压缩 → base64 → 识别 → 回填（移植 EntryEditor.vue 的 recognizeScreenshot / applyRecognized）。
+// 识别结果始终回填表单人工确认，保存仍走普通 create（服务端重复检测全生效）。
+@MainActor
+enum RecognitionController {
+    /// 压缩（宽 ≤1080 + JPEG 0.7，失败回退原图）→ base64 → POST /entries/recognize → 回填表单。
+    /// 1 笔直接回填并提示；多笔回填第一笔并列出可切换（RecognizedItemsSheet）。
+    static func recognize(image: Data, app: AppModel, model: EntryEditorModel) async {
+        guard !model.isRecognizing, !model.isSaving else { return }
+        model.isRecognizing = true
+        defer { model.isRecognizing = false }
+        do {
+            let compressed = await ImageCompression.compressInBackground(image) ?? image
+            let base64 = ImageCompression.base64(compressed)
+            let result = try await app.services.entries.recognize(imageBase64: base64)
+            let items = result.items
+            guard let first = items.first else {
+                app.toast.show("这张截图里没有识别出账目")
+                return
+            }
+            // 票据一条龙：最近一次识别成功的压缩图，保存成功后自动上传为附件
+            model.storeRecognizedImage(compressed)
+            app.usage.track(.entryRecognize)
+            model.applyRecognized(first)
+            if items.count == 1 {
+                let message = model.editingEntry != nil
+                    ? "已回填表单，保存后票据会自动附上"
+                    : "已识别填入，请核对后保存"
+                app.toast.success(message)
+            } else {
+                model.recognizedItems = items
+            }
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.show(APIError.message(error))
+        }
+    }
+}

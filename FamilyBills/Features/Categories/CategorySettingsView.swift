@@ -1,0 +1,201 @@
+import SwiftUI
+
+// 任务 B7 · 分类管理（移植 Web 端 components/CategoryManager.vue）
+// 两个分组（支出 / 收入）+ 分类 chip 网格；仅自定义分类（familyId != nil）可编辑 / 删除。
+
+/// 分类页模型：强刷走 SessionStore.loadCategories（失败保留旧值；无缓存且为空 → 错误态 + 重试）
+@MainActor
+@Observable
+final class CategoriesModel {
+    var isLoading = false
+    var loadError = ""
+    var successTick = 0
+    var errorTick = 0
+
+    @MainActor func load(_ app: AppModel) async {
+        isLoading = true
+        loadError = ""
+        defer { isLoading = false }
+        await app.session.loadCategories(force: true)
+        if app.session.categories.isEmpty {
+            loadError = APIError.network(writing: false).message
+            errorTick += 1
+        }
+    }
+
+    /// 删除自定义分类；CATEGORY_IN_USE → 专用提示
+    @MainActor func remove(_ app: AppModel, _ category: Category) async {
+        do {
+            try await app.services.entries.deleteCategory(id: category.id)
+            successTick += 1
+            app.toast.success("已删除")
+            await app.session.loadCategories(force: true)
+            app.dataChanged()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            if (error as? APIError)?.code == "CATEGORY_IN_USE" {
+                app.toast.show("该分类已被账目使用，无法删除", style: .warning)
+            } else {
+                app.toast.error(APIError.message(error))
+            }
+        }
+    }
+}
+
+/// 本地 Sheet 的打开目标（编辑某分类 / 新建某类型）
+struct CategoryFormTarget: Identifiable, Hashable {
+    let editing: Category?
+    let type: EntryType
+
+    var id: String { (editing.map { String($0.id) } ?? "new") + "-" + type.rawValue }
+}
+
+@MainActor
+struct CategorySettingsView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var model = CategoriesModel()
+    @State private var formTarget: CategoryFormTarget?
+    /// 待确认删除的分类（确认弹层）
+    @State private var deleting: Category?
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 108 : 84), spacing: 8)]
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
+                if model.isLoading && app.session.categories.isEmpty {
+                    SkeletonListView(rows: 5)
+                        .cardSurface()
+                } else if !model.loadError.isEmpty && app.session.categories.isEmpty {
+                    AsyncStateView(kind: .error, title: "分类还没加载出来", message: model.loadError,
+                                   actionTitle: "重试", action: { Task { await model.load(app) } })
+                } else {
+                    PanelCard(title: "分类管理",
+                              caption: "添加自己的分类，比如“宠物”“咖啡”",
+                              systemImage: "square.grid.2x2") {
+                        section(type: .expense)
+                        section(type: .income)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+        }
+        .background(Theme.pageBackground)
+        .navigationTitle(Route.categories.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.load(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .sheet(item: $formTarget) { target in
+            CategoryFormSheet(editing: target.editing, type: target.type)
+        }
+        .confirmationDialog("删除自定义分类？", isPresented: Binding(
+            get: { deleting != nil },
+            set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let deleting {
+                    Task { await model.remove(app, deleting) }
+                }
+                self.deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
+        } message: {
+            if let deleting {
+                Text("「\(deleting.name)」将被移除。已被账目使用的分类无法删除。")
+            }
+        }
+    }
+
+    // MARK: - 分组（分组头 + 添加 + chip 网格）
+
+    @ViewBuilder
+    private func section(type: EntryType) -> some View {
+        let list = app.session.categories(of: type)
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(type == .expense ? "支出分类" : "收入分类")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textHeading)
+                Text("\(list.count) 个")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Spacer(minLength: 8)
+            Button {
+                formTarget = CategoryFormTarget(editing: nil, type: type)
+            } label: {
+                Label("添加", systemImage: "plus")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primary)
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityLabel(type == .expense ? "添加支出分类" : "添加收入分类")
+        }
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(list) { category in
+                chip(category)
+            }
+        }
+        if type == .income && list.isEmpty {
+            Text("还没有收入分类。点右上「添加」，把工资、奖金这类收入来源加进来。")
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func chip(_ category: Category) -> some View {
+        let custom = category.familyId != nil
+        Group {
+            if custom {
+                Button {
+                    formTarget = CategoryFormTarget(editing: category, type: category.type)
+                } label: {
+                    chipLabel(category, custom: true)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(role: .destructive) {
+                        deleting = category
+                    } label: {
+                        Label("删除分类", systemImage: "trash")
+                    }
+                }
+            } else {
+                chipLabel(category, custom: false)
+            }
+        }
+    }
+
+    private func chipLabel(_ category: Category, custom: Bool) -> some View {
+        HStack(spacing: 6) {
+            CategoryIconView(name: category.icon, color: category.color, size: 14)
+            Text(category.name)
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(custom ? Theme.subtleBackground : Theme.panel)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .strokeBorder(custom ? Theme.borderLight : Theme.border, lineWidth: 1)
+        )
+    }
+}

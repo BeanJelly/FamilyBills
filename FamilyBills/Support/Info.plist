@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  FamilyBills（小家账本）Info.plist —— 手写文件，由 project.yml 的 INFOPLIST_FILE 引用。
+	  注意：不要添加 UIDesignRequiresCompatibility，否则 iOS 26 会关闭 Liquid Glass 外观。
+	-->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>CFBundleDisplayName</key>
+	<string>小家账本</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.finance</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
+	<!-- 会话 Cookie 仅走 HTTPS；仅额外放行局域网明文 HTTP，便于自建内网测试服务器。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+
+	<!-- 记账时拍照识别小票 / 账单截图 -->
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍摄账单或小票截图，识别后帮你填好记账表单。</string>
+	<!-- 可选的「面容 ID 解锁」应用锁 -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于以面容 ID 快速解锁账本，保护家庭财务隐私。</string>
+
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+
+	<!-- 空字典：使用系统生成的启动页（纯色背景），无需图片资源。 -->
+	<key>UILaunchScreen</key>
+	<dict/>
+
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+
+	<!-- 自定义 URL Scheme：familybills://join/<邀请 token>（邀请加入）、familybills://chat 等。
+	     通用链接（https://money.wangmazi.net/join/...）需 Associated Domains 能力 + 服务器 AASA 文件，
+	     属于正式签名后的扩展项，见 README。 -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>net.wangmazi.familybills</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>familybills</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

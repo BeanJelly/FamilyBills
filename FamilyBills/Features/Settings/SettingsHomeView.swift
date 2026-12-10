@@ -1,0 +1,313 @@
+import SwiftUI
+
+// 任务 A7 · 「我的」首页（移植 Web 端 views/SettingsView.vue）
+// 方案 A：入口列表 + 用户卡原地展开改昵称；管理器全部下沉到 /settings/* 子页。
+// 分类 / 预算摘要走 SessionStore；周期账单 / 账户计数在本页各请求一次（失败保留「加载中」不报错）。
+
+@MainActor
+@Observable
+final class SettingsHomeModel {
+    var nickname = ""
+    /// nil = 尚未请求成功 → 显示「加载中」
+    var recurringCount: Int?
+    var accountCount: Int?
+    var isSavingProfile = false
+    var isLoggingOut = false
+    var profileError = ""
+    var successTick = 0
+    var errorTick = 0
+    @ObservationIgnored private var loadedOnce = false
+
+    /// 初次与 app.revision 变化时刷新摘要值（task(id:) 首次出现也会执行）
+    @MainActor func load(_ app: AppModel) async {
+        guard app.session.current != nil else { return }
+        if nickname.isEmpty {
+            nickname = app.session.user?.nickname ?? ""
+        }
+        if !loadedOnce {
+            loadedOnce = true
+            await app.session.loadCategories()
+            await app.session.loadBudget()
+        }
+        if let list = try? await app.services.recurring.list() {
+            recurringCount = list.filter { $0.active }.count
+        }
+        if let list = try? await app.services.accounts.list() {
+            accountCount = list.filter { !$0.archived }.count
+        }
+    }
+
+    @MainActor func saveProfile(_ app: AppModel) async {
+        guard !isSavingProfile else { return }
+        isSavingProfile = true
+        profileError = ""
+        defer { isSavingProfile = false }
+        do {
+            let session = try await app.services.auth.updateProfile(
+                nickname: nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            app.session.setSession(session)
+            nickname = session.user.nickname
+            successTick += 1
+            app.toast.success("昵称已更新")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            profileError = APIError.message(error)
+        }
+    }
+
+    @MainActor func signOut(_ app: AppModel) async {
+        guard !isLoggingOut else { return }
+        isLoggingOut = true
+        defer { isLoggingOut = false }
+        await app.signOut()
+    }
+}
+
+@MainActor struct SettingsHomeView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = SettingsHomeModel()
+    @State private var profileOpen = false
+    @State private var showLogoutConfirm = false
+
+    var body: some View {
+        @Bindable var model = model
+        @Bindable var settings = app.settings
+        List {
+            if app.session.family != nil {
+                userSection(nickname: $model.nickname)
+                Section("家庭") {
+                    navigationRow(.family, icon: "person.2", title: "家庭成员与邀请",
+                                  value: String(app.session.members.count) + " 位成员")
+                }
+                Section("记账设置") {
+                    navigationRow(.categories, icon: "square.grid.2x2", title: "分类管理", value: categoryCountText)
+                    navigationRow(.tags, icon: "tag", title: "标签管理", value: "备注 #词 归集")
+                    navigationRow(.budget, icon: "wallet.pass.fill", title: "预算管理", value: budgetText)
+                    navigationRow(.subscriptions, icon: "calendar", title: "订阅与日历", value: "固定支出 · 财务日历")
+                    navigationRow(.recurring, icon: "repeat", title: "周期账单", value: recurringText)
+                    navigationRow(.accounts, icon: "creditcard.fill", title: "资金账户", value: accountText)
+                    navigationRow(.goals, icon: "piggy.bank", title: "储蓄目标", value: "共同存钱计划")
+                }
+                Section("通用") {
+                    navigationRow(.receivables, icon: "banknote", title: "待收回（报销）", value: nil)
+                    HStack(spacing: 10) {
+                        sectionIcon("eye.slash")
+                        Toggle("隐私模式", isOn: $settings.privacyOn)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            sectionIcon("paintpalette")
+                            Text("外观")
+                                .foregroundStyle(Theme.text)
+                        }
+                        Picker("外观", selection: $settings.appearance) {
+                            ForEach(AppearanceSetting.allCases, id: \.self) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 4)
+                    navigationRow(.trash, icon: "trash", title: "回收站", value: nil)
+                    navigationRow(.importCSV, icon: "tablecells", title: "导入账单", value: "微信 / 支付宝 CSV")
+                    navigationRow(.help, icon: "lifepreserver", title: "使用帮助", value: nil)
+                    navigationRow(.weight, icon: "scalemass", title: "体重记录", value: "每日称重")
+                    if app.session.user?.admin == true {
+                        navigationRow(.system, icon: "gearshape", title: "系统管理", value: nil)
+                    }
+                }
+                Section("账号与安全") {
+                    navigationRow(.security, icon: "checkmark.shield", title: "修改密码与 API 令牌", value: nil)
+                }
+                Section {
+                    Button {
+                        showLogoutConfirm = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            sectionIcon("rectangle.portrait.and.arrow.right")
+                            Text(model.isLoggingOut ? "正在退出…" : "退出登录")
+                        }
+                        .foregroundStyle(Theme.danger)
+                    }
+                    .disabled(model.isLoggingOut)
+                } footer: {
+                    Text("小家账本 · v" + AppConfig.appVersion)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("我的家庭")
+        .floatingControlsInset(single: true)
+        .task(id: app.revision) {
+            await model.load(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .confirmationDialog("退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+            Button("确认", role: .destructive) {
+                Task { await model.signOut(app) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只退出当前设备，其他设备仍可使用。")
+        }
+        .onChange(of: model.nickname) { _, newValue in
+            if newValue.count > 24 {
+                model.nickname = String(newValue.prefix(24))
+            }
+        }
+    }
+
+    // MARK: - 用户卡（可展开）
+
+    private func userSection(nickname: Binding<String>) -> some View {
+        Section {
+            Button {
+                withAnimation(.snappy) {
+                    profileOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    AvatarView(name: displayName, tone: .owner, size: 46)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(displayName)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.textHeading)
+                            .lineLimit(1)
+                        Text(subtitleText)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: profileOpen ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textFaint)
+                }
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            if profileOpen {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("登录账号")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer(minLength: 8)
+                        Text(accountName)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("昵称")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                        TextField("昵称", text: nickname)
+                            .font(.body)
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                                    .fill(Theme.insetBackground)
+                            )
+                    }
+                    if !model.profileError.isEmpty {
+                        Text(model.profileError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button {
+                        Task { await model.saveProfile(app) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if model.isSavingProfile {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(model.isSavingProfile ? "保存中…" : "保存昵称")
+                                .font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                    .disabled(model.isSavingProfile || nickname.wrappedValue == displayName)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    // MARK: - 行构造
+
+    private func navigationRow(_ route: Route, icon: String, title: String, value: String?) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 10) {
+                sectionIcon(icon)
+                Text(title)
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                if let value, !value.isEmpty {
+                    Text(value)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func sectionIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
+            .frame(width: 24)
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - 摘要值
+
+    private var displayName: String {
+        app.session.user?.nickname ?? ""
+    }
+
+    private var accountName: String {
+        app.session.user?.username ?? ""
+    }
+
+    private var subtitleText: String {
+        let familyName = app.session.family?.name ?? ""
+        return familyName + " · " + accountName
+    }
+
+    private var categoryCountText: String {
+        let count = app.session.categories.count
+        return count > 0 ? String(count) + " 个" : ""
+    }
+
+    private var budgetText: String {
+        if app.session.budgetTotal > 0 {
+            return "¥" + Money.compact(app.session.budgetTotal) + "/月"
+        }
+        return "未设置"
+    }
+
+    private var recurringText: String {
+        if let count = model.recurringCount {
+            return String(count) + " 笔"
+        }
+        return "加载中"
+    }
+
+    private var accountText: String {
+        if let count = model.accountCount {
+            return String(count) + " 个"
+        }
+        return "加载中"
+    }
+}

@@ -1,0 +1,258 @@
+import SwiftUI
+import Charts
+
+// 任务 B4 · 趋势面板图表：总量（Swift Charts 配方 (a)：分组双柱 + RuleMark 选中线）
+// 与结构（纯 SwiftUI 堆叠柱：TOP5 分类 + 「其他」，点某月显示各分类金额与合计）。
+
+/// 结构柱与明细行的单一数据点（序列 + 该月金额）
+private struct SegmentValue: Identifiable {
+    let series: StructureSeries
+    let value: Decimal
+
+    var id: String { series.id }
+}
+
+/// 总量视图：全年 12 个月收支双柱，选中月高亮；图下方一行选中月摘要
+@MainActor struct TrendChartView: View {
+    let months: [MonthTotal]
+    /// 月模式下高亮当前查看月（0 = 不高亮）
+    let highlightMonth: Int
+    @Binding var selectedMonth: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            chart
+            summaryLine
+        }
+    }
+
+    private var chart: some View {
+        Chart {
+            ForEach(months, id: \.month) { item in
+                BarMark(x: .value("月", (Double(item.month) - 0.38) ... (Double(item.month) - 0.02)),
+                        y: .value("收入", item.income.doubleValue))
+                    .foregroundStyle(barColor(item.month, base: Theme.income))
+                    .cornerRadius(3, style: .continuous)
+                BarMark(x: .value("月", (Double(item.month) + 0.02) ... (Double(item.month) + 0.38)),
+                        y: .value("支出", item.expense.doubleValue))
+                    .foregroundStyle(barColor(item.month, base: Theme.primary))
+                    .cornerRadius(3, style: .continuous)
+            }
+            // 选中线用 ForEach 而不用 if：Chart 内容里的条件语句在部署目标低于 iOS 27 时有运行时崩溃风险
+            // （iOS 27 Release Notes「Swift Charts」）；数组为空时什么都不画。
+            ForEach(selectedMonth.map { [$0] } ?? [], id: \.self) { selected in
+                RuleMark(x: .value("选中", selected))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: (1...12).map { Double($0) }) { value in
+                AxisGridLine().foregroundStyle(Theme.borderLight)
+                AxisValueLabel { if let m = value.as(Double.self) { Text("\(Int(m))月") } }
+            }
+        }
+        .chartYAxis {
+            AxisMarks {
+                AxisGridLine().foregroundStyle(Theme.borderLight)
+                AxisValueLabel()
+            }
+        }
+        .chartXSelection(value: $selectedMonth)
+        .chartLegend(.hidden)
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 月模式高亮当前查看月（双柱同用 primaryDark 强调）
+    private func barColor(_ month: Int, base: Color) -> Color {
+        month == highlightMonth ? Theme.primaryDark : base
+    }
+
+    /// 图下方选中月摘要：「{m}月 支出 ¥x · 收入 ¥y · 结余 ±¥z」；月模式默认选中当前查看月
+    private var summaryLine: some View {
+        let month = Int(selectedMonth ?? (highlightMonth > 0 ? Double(highlightMonth) : 1))
+        let item = months.first(where: { $0.month == month })
+        let income = item?.income ?? 0
+        let expense = item?.expense ?? 0
+        let balance = income - expense
+        let balanceText = (balance < 0 ? "−¥" : "+¥") + Money.format(balance.absolute)
+        return Text(
+            String(month) + "月 支出 ¥" + Money.format(expense)
+                + " · 收入 ¥" + Money.format(income)
+                + " · 结余 " + balanceText
+        ).privacyRedacted()
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundColor(Theme.textMuted)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacyRedacted()
+    }
+}
+
+/// 结构视图：TOP5 分类 + 「其他」按月堆叠（纯 SwiftUI，颜色 = 分类色，其他 = textMuted）
+@MainActor struct StructureChartView: View {
+    let series: [StructureSeries]
+    /// 月模式下高亮当前查看月（0 = 不高亮）
+    let highlightMonth: Int
+
+    @State private var selectedMonthNumber: Int?
+
+    private let chartHeight: CGFloat = 200
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            legend
+            bars
+            monthLabels
+            if let selected = selectedMonthNumber {
+                monthBreakdown(selected)
+            }
+        }
+    }
+
+    // MARK: - 图例
+
+    private var legend: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(series) { item in
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(seriesColor(item))
+                            .frame(width: 8, height: 8)
+                        Text(item.name)
+                            .font(.caption2)
+                            .foregroundColor(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+    }
+
+    // MARK: - 堆叠柱
+
+    private var bars: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(1...12, id: \.self) { month in
+                column(month)
+            }
+        }
+        .frame(height: chartHeight)
+    }
+
+    @ViewBuilder
+    private func column(_ month: Int) -> some View {
+        let values = segmentValues(month)
+        let nonZero = values.filter { $0.value > 0 }
+        let total = values.reduce(Decimal(0)) { $0 + $1.value }
+        let isSelected = selectedMonthNumber == month
+        VStack(spacing: 1) {
+            Spacer(minLength: 0)
+            ForEach(nonZero) { entry in
+                let fraction = maxTotal > 0 ? (entry.value / maxTotal).doubleValue : 0
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(seriesColor(entry.series))
+                    .frame(height: max(CGFloat(fraction) * (chartHeight - 8), 2))
+            }
+            if total <= 0 {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Theme.subtleBackground)
+                    .frame(height: 2)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .overlay(
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(isSelected || month == highlightMonth ? Theme.textSecondary : Color.clear,
+                              lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedMonthNumber == month {
+                selectedMonthNumber = nil
+            } else {
+                selectedMonthNumber = month
+            }
+        }
+        .accessibilityLabel(String(month) + "月，合计 ¥" + Money.format(total))
+    }
+
+    private var monthLabels: some View {
+        HStack(spacing: 4) {
+            ForEach(1...12, id: \.self) { month in
+                Text("\(String(month))月")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    // MARK: - 选中月明细
+
+    @ViewBuilder
+    private func monthBreakdown(_ month: Int) -> some View {
+        let values = segmentValues(month).filter { $0.value > 0 }
+        let total = values.reduce(Decimal(0)) { $0 + $1.value }
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(values) { entry in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(seriesColor(entry.series))
+                        .frame(width: 8, height: 8)
+                    Text(entry.series.name)
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text("¥" + Money.format(entry.value))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.text)
+                }
+                .privacyRedacted()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("合计")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                Spacer(minLength: 8)
+                Text("¥" + Money.format(total))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textHeading)
+            }
+            .privacyRedacted()
+        }
+        .padding(.top, 6)
+    }
+
+    // MARK: - 颜色与量程
+
+    private func segmentValues(_ month: Int) -> [SegmentValue] {
+        series.compactMap { segment in
+            guard month <= segment.monthly.count else { return nil }
+            return SegmentValue(series: segment, value: segment.monthly[month - 1])
+        }
+    }
+
+    private func seriesColor(_ segment: StructureSeries) -> Color {
+        segment.color.map { Theme.categoryColor($0) } ?? Theme.textMuted
+    }
+
+    private var maxTotal: Decimal {
+        var peak = Decimal(0)
+        for month in 1...12 {
+            let total = series.reduce(Decimal(0)) { value, segment in
+                value + (month <= segment.monthly.count ? segment.monthly[month - 1] : 0)
+            }
+            peak = Swift.max(peak, total)
+        }
+        return peak
+    }
+}

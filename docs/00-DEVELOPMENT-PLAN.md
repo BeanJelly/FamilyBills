@@ -1,0 +1,105 @@
+# 00 · 开发计划与进度（FamilyBills iOS · 小家账本）
+
+> 图例：`[ ]` 未开始 · `[~]` 进行中 / 待验收 · `[x]` 已完成并通过协调者验收
+> 开发由 Orca worker（`claude` agent + **glm-5.3-flash**）执行；协调者负责方案、规格、验收与打勾。
+> 每完成一项，在这里勾选一项。
+> **并发约束（用户要求）：同一时刻最多运行 3 个 worker**（2026-12-10 起由 2 个放宽到 3 个）；空出一个、验收后补一个。
+
+## 1. 目标
+
+把现有 Web 应用（Vue 3 + Vant + ECharts，对接 Spring Boot `/api`）**完全重构为 100% 原生 SwiftUI 应用**：
+
+- Swift 6 + SwiftUI，`@Observable` + `async/await`，零第三方依赖，**不用 WKWebView**；
+- 严格采用 iOS 26 **Liquid Glass** 视觉语言，深 / 浅色与动态字体完整适配；
+- Web 交互转译为原生习惯（`NavigationStack` / `.sheet` / `.sensoryFeedback` / SF Symbols / ShareLink…）；
+- XcodeGen（`project.yml`）管理工程；GitHub Actions 云端编译 Release 并导出**无签名 `.ipa`**（可自签 / TrollStore 安装）。
+
+## 2. 里程碑与任务
+
+### M0 · 方案与脚手架（协调者）
+
+- [x] `project.yml`（XcodeGen）与手写 `FamilyBills/Support/Info.plist`
+- [x] `.github/workflows/build-ipa.yml`（`xcode-27` 镜像 + Xcode 27 / iOS 27 SDK → XcodeGen → 无签名 Release → Payload → `.ipa` → upload-artifact v4；2026-12-10 由 `macos-latest` + Xcode 26 切换）
+- [x] 资源：`AppIcon`（1024，无 alpha）、`AccentColor`（深浅色）
+- [x] 方案文档：`01` 架构 · `01a` 模型 · `01b` Core · `01c` 应用壳 · `02` 设计系统 · `03` 迁移映射与业务规则 · `04` 开发约定
+- [x] 自检脚本 `tools/check_swift.py`（括号配对 / 禁用写法 / 契约符号）与 `tools/check_usage.py`（调用点核对）
+
+### M1 · 基座（7 个任务）
+
+| # | 任务 | 产出 | 验收标准 | 状态 |
+| --- | --- | --- | --- | --- |
+| A1 | 数据模型 | `Core/Models/*.swift`（14 个文件） | 与 `01a` 逐字一致；`check_swift.py` 契约中 Models 全部命中 | [x] · 19 处文档笔误已修正并同步回 `01a` |
+| A2 | 网络 + 基础工具 | `Core/Networking/{APIError,APIClient,MultipartBody}.swift`、`Core/Utilities/{Money,LedgerDate,KeyValueStore}.swift` | 请求头 / Cookie / 401 / 错误映射 / 宽容时间解析符合 `01b §1–2` | [x] · 逐文件通读验收；去掉 `UploadProgressDelegate` 的 Sendable 声明（NSObject 超类非 Sendable） |
+| A3 | 服务层 | `Core/Services/*.swift`（15 个）、`FeaturesStore`、`UsageTracker` | 方法与路径逐条对应 `01b §3` | [x] · 签名与路径逐条对照 `01b` 通过；`Features` DTO 落在 `FeaturesStore.swift` |
+| A4 | 设计系统 | `DesignSystem/**`（Theme、玻璃修饰器、氛围背景、通用组件） | `02 §6` 组件全部存在；令牌深浅色齐全；无自绘毛玻璃 | [x] · 逐文件通读验收；补 `@MainActor`、负结余对比度、金额配色对齐 Web、`MonthPicker` 样式；`check_usage` 0 问题 |
+| A5 | 仓库 + 业务工具 | `Core/Stores/{SessionStore,OfflineCache,OfflineQueue,QuickEntryStore,ToastCenter,ConnectivityMonitor}.swift`、`Core/Utilities/{Arithmetic,RecurringMath,Hashtags,QuickTags,Beneficiary,CSVImportParser,ImageCompression}.swift` | 忠实移植对应 `.ts`；签名与 `01b` 一致 | [x] · 逐文件通读验收；`OfflineQueue` 的异步闭包类型补 `@MainActor`；`RecurringMath` 与 `recurring.ts` 口径逐函数核对 |
+| A6 | 应用壳 | `App/{FamilyBillsApp,AppModel,AppSettings,Router,SheetCoordinator,RootView,MainTabView,RouteDestinationView,AppSheetView}.swift` | `01c` 契约完整；三 Tab + 路由 + 根级 Sheet 排队 + 生命周期 | [x] · 9 文件逐个通读验收；`AppModel` / `Router` / `SheetCoordinator` 与 `01c` 契约一致；根级 Sheet 内补 Toast 层；`check_usage` 0 问题 |
+| A7 | 登录 / 我的 / 帮助 / 示例 | `Features/Auth/*`、`Features/Settings/SettingsHomeView.swift`、`Features/Help/HelpView.swift`、`Features/Demo/*` | 登录 / 注册 / 邀请加入 / 退出 / 改昵称 / 外观 / 服务器地址可用 | [x] · 9 个文件逐个通读验收，成员与标签逐项对照真实声明，无需修改 |
+
+### M2 · 功能（11 个任务）
+
+| # | 任务 | 产出目录 | 覆盖的 Web 源 | 状态 |
+| --- | --- | --- | --- | --- |
+| B1 | 账单页 | `Features/Ledger/{LedgerView,LedgerModel,LedgerFilterSheet,TransferManagerSheet,…}` | `LedgerView.vue`（列表 / 筛选 / 搜索 / 批量 / 导出 / 对账单入口 / 待同步 / 引导卡）、`TransferManager.vue`、`SummaryCards`/`BudgetBar` 的使用 | [x] · 7 文件逐个通读验收；协调者补两处契约缺口（`searchFocused` 消费搜索聚焦指令、导出成功埋点 `usage.track(.exportFile)`） |
+| B2 | 记账编辑器 | `Features/Editor/*` | `EntryEditor.vue`（含模板、截图识别、离线入队、重复 / 冲突处理、连续记账、记完标记） | [x] · 7 文件逐个通读验收；协调者修 2 处编译错误（`init` 在存储属性未初始化前调用实例方法、`Transfer` 没有 `noteText`）；发生日期改回设计系统的 `DateField`；脏检查签名补手续费与记完标记 |
+| B3 | 账目详情 / 退款 / 待收回编辑 / 回收站 | `Features/Ledger/{EntryDetailSheet,EntryHistoryView,RecoveryEditorSheet,ReceivableEditorSheet}`、`Features/Trash/*` | `LedgerView.vue` 详情弹层、`EntryHistory.vue`、`RecoveryEditor.vue`、`ReceivableEditor.vue`、`TrashView.vue` | [x] · C1 逐文件通读；三个检查脚本 0 问题 |
+| B4 | 收支统计 | `Features/Statistics/*` | `StatisticsView.vue`、`CategoryTrendDrawer.vue`、`BeneficiaryDetailDrawer.vue` | [x] · C1 逐文件通读；Canvas 闭包为非 Sendable 闭包、继承主线程隔离（已对照 Apple 文档）；`SpatialTapGesture` 为 iOS 18+ 公开 API |
+| B5 | 复盘 / 年报 / 净资产 / 流水 | `Features/{Review,Report,NetWorth}/*` | `ReviewView.vue`、`ReportView.vue` + `reportCard.ts`、`NetWorthView.vue`、`AccountFlowView.vue` | [x] · 协调者修了 2 处 `async let`（ReportView、AccountFlowView：子任务捕获不了主线程隔离的 app）；C1 逐文件通读 |
+| B6 | 资金账户 / 周期账单 / 预算 | `Features/{Accounts,Recurring,Budget}/*` | `AccountManager.vue`、`RecurringManager.vue`、`BudgetManager.vue`、`BudgetYearlyCard.vue` | [x] · `check_types.py` 查出并修了 2 处漏写参数标签（`remainingDuration` 的 `remainingPeriods:`）；C1 逐文件通读 |
+| B7 | 分类 / 标签 / 储蓄目标 / 体重 | `Features/{Categories,Tags,Goals,Weights}/*` | `CategoryManager.vue`、`TagsSettingsView.vue`、`GoalSettingsView.vue`、`WeightManager.vue` | [x] · C1 逐文件通读；三个检查脚本 0 问题 |
+| B8 | 待收回 / 对账单 / 订阅日历 | `Features/{Receivables,Statements,Subscriptions}/*` | `ReceivablesView.vue`、`StatementDrawer.vue`、`SubscriptionsView.vue` | [x] · 协调者修了 1 处 `async let`（SubscriptionsView）；C1 逐文件通读 |
+| B9 | 家庭聊天 | `Features/Chat/*` | `stores/chat.ts`、`ChatPanel.vue`、`ChatAttachmentList.vue`、`chatApi.ts`、`chatState.ts` | [x] · 协调者通读 ChatStore 并修 1 处（`followingLatest` 被 ChatSheet 赋值但声明成了 `private(set)`）；C1 修 1 处（`through = last` 把整条消息赋给了 String，应为 `last.seq`）并通读其余文件 |
+| B10 | 安全 / 家庭 | `Features/{Security,Family}/*` | `SecuritySettingsView.vue`、`TokenManager.vue`、`FamilySettingsView.vue`（+ 原生 Face ID 应用锁） | [x] · C1 逐文件通读；三个检查脚本 0 问题 |
+| B11 | 系统管理 / 导入 | `Features/{Admin,Import}/*` | `SystemSettingsView.vue`、`settings/ImportView.vue` | [x] · C1 逐文件通读；三个检查脚本 0 问题 |
+
+### M3 · 收尾
+
+| # | 任务 | 内容 | 状态 |
+| --- | --- | --- | --- |
+| C1 | 契约与编译风险审查 | `check_swift.py --strict` 清零；逐页核对视图对契约的调用；通读高风险文件（网络、并发、Sheet 协调、图表）并修复 | [x] · 逐文件通读全部待审文件 + 全仓扫描；修 1 处真实编译错误（ChatStore），业务规则抽查 03 §3.1–§3.10 全部有实现痕迹；四项机器检查 0 |
+| C2 | 文档 | `README.md`（本地构建、云端打包、安装、签名扩展位、已知差异） | [x] `README.md` 由协调者编写（功能、目录、本地构建、云端打包、安装、签名扩展位、静态自检、单元测试、与 Web 版的差异） |
+
+## 3. 明确不做（见 `03-MIGRATION-MAP.md` §4）
+
+- Web Push 推送（需 APNs + 后端改动）；PWA / Service Worker；
+- 原生通行密钥注册 / 登录（需 Associated Domains + 正式签名；保留列表与删除）；
+- 键盘快捷键；iPad / 横屏布局（`TARGETED_DEVICE_FAMILY=1`）。
+
+## 4. 验证方式
+
+1. **机器自检**（仓库根目录）：
+   - `python -I tools/check_swift.py --strict`：括号配对、禁用写法、View 的 `@MainActor`、契约符号；
+   - `python -I tools/check_usage.py`：构造调用 / `app.` 链 / 静态成员 / 枚举 case 与真实声明是否一致；
+   - `python -I tools/check_types.py`：轻量类型推断——局部变量 / 参数 / 闭包参数访问的成员、方法调用的参数标签、
+     实参类型（工程内类型不符、可选值传给非可选形参）、`类型名.成员`、init 里存储属性的初始化顺序、
+     跨文件使用 `private` / 赋值 `private(set)` 成员、`switch` 是否穷举；
+   - `python -I tools/selftest_checkers.py`、`python -I tools/ct_selftest.py`：检查脚本自身的回归用例。
+2. **协调者验收**：逐任务通读产出文件、跑三个检查脚本、对照真实声明核对成员与参数标签、抽查业务规则、修掉发现的问题、打勾。
+3. **云端编译**：推送到 `BeanJelly/FamilyBills` 的 `main` 后自动触发 `Build IPA`（`xcode-27` 镜像，Xcode 27 / iOS 27 SDK）；
+   首次编译若暴露错误，按日志逐项修复后重跑（本地无法预编译）。
+
+## 5. 执行记录
+
+| 时间 | 事项 |
+| --- | --- |
+| 2026-12-10 | A1–A6 完成并通过协调者验收（逐文件通读 + 两个检查脚本）。 |
+| 2026-12-10 | 额度用尽，按用户要求暂停：A7 只写出 `Demo/DemoData.swift`，B1 无产出。 |
+| 2026-12-10 | 恢复，并发上限由 2 个放宽到 3 个。A7、B1 用 `--retry-of` 续做，B2 新启动。 |
+| 2026-12-10 | A7、B1、B2 交付并验收通过（协调者修了 B2 的 2 处编译错误、补了 B1 的 2 处契约缺口）。 |
+| 2026-12-10 | 检查脚本修掉三类误报（关键字外部标签、尾随闭包、`@MainActor` 类型内的成员函数）；新增 `tools/selftest_checkers.py`。 |
+| 2026-12-10 | 新增 `tools/check_types.py`（词法分析 + 类型索引 + 作用域遍历的轻量类型检查）。全仓首跑即查出 B6 两处真实的参数标签错误（已修）；现全仓 0 问题。 |
+| 2026-12-10 | B3–B11 全部交付。协调者验收中修掉的真实编译错误：B6 两处漏写参数标签；B5 / B8 三处 `async let`（子任务捕获不了主线程隔离的 app，改成 `Task { }.value`）；B9 两处（`ChatSeq.compare` 传了整条消息、`followingLatest` 在别的文件里被赋值）。`check_types.py` 增加实参类型、访问级别（`private` / `private(set)` 跨文件）、`switch` 穷举检查，并把 `async let` / 任务组 / `assumeIsolated` 列为禁用写法。全仓 147 个 Swift 文件：三个脚本均 0 问题。 |
+| 2026-12-10 | C1 全量审查完成：逐文件通读 B3–B11 的全部文件，修 1 处编译错误（ChatStore `through = last` 应为 `last.seq`），其余未发现问题。协调者随后给 `check_types.py` 补上「赋值类型」检查（同一类错误以后能机器查出），全仓 0 问题。`README.md` 完成。**所有任务打勾。** |
+| 2026-12-10 | 全仓审计（应用锁、离线队列、隐私模式、性能等 17 条 + 1 条）并全部修复，详见各契约文档末尾的「修订 · 2026-12-10 审计修复」；新增单元测试目标 `FamilyBillsTests`（4 个套件，尚未在 Xcode 上运行）。全仓 149 个 Swift 文件：三个检查脚本均 0 问题。 |
+| 2026-12-10 | **切到 iOS 27**（用户决定跳过 Xcode 26 首编）：CI 换 `xcode-27` 镜像并删掉选 Xcode 的步骤，`project.yml` 的 `xcodeVersion` 改 `27.0`，部署目标保持 26.0。对照 Apple 文档逐项核对后改了 4 处源码：Chart 内容里的 2 处 `if`（部署目标低于 iOS 27 时有崩溃风险）、2 处 `MagnificationGesture`（iOS 27 起弃用，且原来把取值当 `CGFloat` 用是编译错误）。检查脚本新增两条规则。全仓 149 个 Swift 文件：三个检查脚本均 0 问题。详见 `05-IOS27-READINESS.md`。 |
+
+**工具链现状**：Xcode 27（Swift 6.4、iOS 27 SDK），部署目标 iOS 26.0（iOS 26、27 的设备都能装）。逐项对照在 `docs/05-IOS27-READINESS.md`。
+
+**当前在跑的 worker**：无（Orca Run `run_52b05b9bf239` 的 21 个任务全部完成）。
+
+**全部任务已完成**：M0、A1–A7、B1–B11、C1、C2 都通过协调者验收。149 个 Swift 文件（另加 FamilyBillsTests/ 下 4 个单元测试文件），三个检查脚本对源码均 0 问题。
+
+**下一步（需要你来做）**：把仓库推送到 `BeanJelly/FamilyBills` 的 `main`，触发 `Build IPA` 完成首次真实编译；
+如果编译报错，把工作流里的错误摘要发给我，我按日志修复。
+
+> 代码至今没有在 Xcode 上编译过（本机是 Windows）；首次真实编译要等推送到 GitHub 后跑 `Build IPA`。

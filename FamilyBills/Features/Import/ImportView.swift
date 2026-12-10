@@ -1,0 +1,590 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// 任务 B11 · 导入账单（移植 Web 端 views/settings/ImportView.vue 的流程与 UI；
+// 解析已由 A5 实现为 Core/Utilities/CSVImportParser.swift，此处只做流程与映射）。
+// pick → preview → importing → done 四步；串行逐行 POST /entries，
+// 每行 requestId 由行内容派生（同文件重复导入在服务端命中幂等直接跳过）。
+
+/// 四步状态机
+enum ImportStep: Hashable, Sendable {
+    case pick
+    case preview
+    case importing
+    case done
+}
+
+/// 导入进度计数（纯数据）
+struct ImportProgress: Hashable, Sendable {
+    var done = 0
+    var ok = 0
+    /// DUPLICATE_SUSPECTED 计入「跳过疑似重复」
+    var duplicated = 0
+    var failed = 0
+}
+
+/// 导入失败明细的一行
+struct ImportFailure: Hashable, Sendable, Identifiable {
+    let line: Int
+    let note: String
+    let reason: String
+
+    var id: Int { line }
+}
+
+/// 分类映射结果（matched = false 表示归入了兜底分类）
+struct MatchedCategory: Hashable, Sendable {
+    let id: Int
+    let name: String
+    let matched: Bool
+}
+
+@MainActor
+@Observable
+final class ImportModel {
+    var step: ImportStep = .pick
+    var parseResult: ImportParseResult?
+    var fileName = ""
+    /// 账户选项（预览阶段加载；失败按空）
+    var accounts: [AccountOption] = []
+    var progress = ImportProgress()
+    var failures: [ImportFailure] = []
+    /// 页面离开时置 true：导入循环在下一行前停下（同 Web 端 abortImport）
+    @ObservationIgnored var aborted = false
+
+    var importableRows: [ImportRow] {
+        (parseResult?.rows ?? []).filter { !$0.isSkipped }
+    }
+
+    var previewRows: [ImportRow] {
+        Array(importableRows.prefix(50))
+    }
+
+    /// 净额：支出记负、收入记正（同 Web 端 totalAmount）
+    var netAmount: Decimal {
+        importableRows.reduce(Decimal(0)) { partial, row in
+            guard let amount = Decimal(string: row.amount) else { return partial }
+            return row.type == .expense ? partial - amount : partial + amount
+        }
+    }
+
+    /// 格式名（同 Web 端 formatLabels）
+    var formatLabel: String {
+        let format = parseResult?.format ?? .unknown
+        switch format {
+        case .ledger:
+            return "小家账本导出"
+        case .wechat:
+            return "微信支付账单"
+        case .alipay:
+            return "支付宝账单"
+        case .generic:
+            return "随手记 / 钱迹导出"
+        case .unknown:
+            return "未知格式"
+        }
+    }
+
+    // MARK: - 选文件与解析
+
+    @MainActor func loadFile(_ url: URL, _ app: AppModel) async {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer {
+            if secured {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        // 文件可能有好几 MB、几千行：读取和解析都放到后台，不占主线程
+        guard let data = try? await FileReading.readInBackground(url) else {
+            app.toast.show("文件读取失败，请重新选择")
+            return
+        }
+        let result = await CSVImportParser.parseInBackground(data)
+        if result.format == .unknown {
+            app.toast.show("无法识别这份 CSV：请确认是微信/支付宝/随手记/钱迹导出，或本站导出的账单文件")
+            return
+        }
+        if result.rows.isEmpty {
+            app.toast.show("文件里没有可导入的记录")
+            return
+        }
+        parseResult = result
+        fileName = url.lastPathComponent
+        failures = []
+        progress = ImportProgress()
+        step = .preview
+        // 预览阶段就需要账户列表（匹配列展示）；分类走 session 缓存已就绪
+        if accounts.isEmpty {
+            if let options = try? await app.services.accounts.options() {
+                accounts = options
+            }
+        }
+    }
+
+    /// 「换个文件」/「再导一份」：回到第一步
+    func reset() {
+        parseResult = nil
+        fileName = ""
+        failures = []
+        progress = ImportProgress()
+        step = .pick
+    }
+
+    // MARK: - 字段映射：分类（精确 → 包含 → 「其他 / 其它」→ 首个分类）/ 账户 / 成员
+
+    func matchCategory(_ row: ImportRow, _ app: AppModel) -> MatchedCategory? {
+        let pool = app.session.categories.filter { $0.type == row.type }
+        guard !pool.isEmpty else { return nil }
+        let fallback = pool.first { $0.name == "其他" || $0.name == "其它" }
+        if let categoryName = row.categoryName,
+           let exact = pool.first(where: { $0.name == categoryName }) {
+            return MatchedCategory(id: exact.id, name: exact.name, matched: true)
+        }
+        if let categoryName = row.categoryName, !categoryName.isEmpty {
+            let contains = pool.first {
+                $0.name.contains(categoryName) || categoryName.contains($0.name)
+            }
+            if let contains {
+                return MatchedCategory(id: contains.id, name: contains.name, matched: true)
+            }
+        }
+        if let fallback {
+            return MatchedCategory(id: fallback.id, name: fallback.name, matched: false)
+        }
+        return MatchedCategory(id: pool[0].id, name: pool[0].name, matched: false)
+    }
+
+    /// 精确 → 包含 → 不指定（nil）
+    func matchAccount(_ row: ImportRow) -> Int? {
+        guard let accountName = row.accountName, !accountName.isEmpty else { return nil }
+        if let exact = accounts.first(where: { $0.name == accountName }) {
+            return exact.id
+        }
+        let fuzzy = accounts.first {
+            accountName.contains($0.name) || $0.name.contains(accountName)
+        }
+        return fuzzy?.id
+    }
+
+    /// 成员按昵称精确匹配，否则当前用户
+    private func memberID(for row: ImportRow, fallback: Int, _ app: AppModel) -> Int {
+        guard let memberName = row.memberName, !memberName.isEmpty else { return fallback }
+        if let member = app.session.members.first(where: { $0.nickname == memberName }) {
+            return member.id
+        }
+        return fallback
+    }
+
+    // MARK: - 导入执行（串行逐行 POST：服务端有家庭写锁，串行最稳）
+
+    @MainActor func run(_ app: AppModel) async {
+        guard parseResult != nil, step != .importing else { return }
+        let rows = importableRows
+        guard !rows.isEmpty else { return }
+        if app.session.categories.isEmpty {
+            await app.session.loadCategories()
+        }
+        if let options = try? await app.services.accounts.options() {
+            accounts = options
+        }
+
+        step = .importing
+        progress = ImportProgress()
+        failures = []
+        aborted = false
+        let familySalt = String(app.session.family?.id ?? 0)
+        let selfId = app.session.user?.id ?? 0
+        // 按内容分配出现序号（同内容第几笔）——与行号无关，再次导出范围平移不影响幂等键
+        var counter: [String: Int] = [:]
+
+        for row in rows {
+            if aborted { break }
+            guard let type = row.type else { continue }
+            guard let category = matchCategory(row, app) else {
+                progress.failed += 1
+                failures.append(ImportFailure(line: row.line,
+                                              note: failureNote(row),
+                                              reason: "没有可用分类"))
+                progress.done += 1
+                continue
+            }
+            let occurrenceKey = (row.type?.rawValue ?? "") + row.amount + row.occurredOn
+                + (row.occurredTime ?? "") + row.note + (row.categoryName ?? "")
+                + (row.accountName ?? "") + (row.memberName ?? "")
+            let occurrence = (counter[occurrenceKey] ?? 0) + 1
+            counter[occurrenceKey] = occurrence
+            // HH:mm[:ss] 截到秒；空则省略
+            let time = row.occurredTime.map { String($0.prefix(8)) } ?? ""
+            let input = EntryInput(
+                type: type,
+                amount: row.amount,
+                categoryId: category.id,
+                memberId: memberID(for: row, fallback: selfId, app),
+                beneficiary: nil,
+                accountId: matchAccount(row),
+                occurredOn: row.occurredOn,
+                occurredTime: time.isEmpty ? nil : time,
+                note: String(row.note.prefix(200)),
+                discountAmount: nil,
+                version: nil,
+                requestId: CSVImportParser.stableRequestID(row: row, familySalt: familySalt,
+                                                           occurrence: occurrence),
+                force: true)
+            do {
+                _ = try await app.services.entries.create(input)
+                progress.ok += 1
+            } catch {
+                if (error as? APIError)?.code == "DUPLICATE_SUSPECTED" {
+                    progress.duplicated += 1
+                } else {
+                    progress.failed += 1
+                    failures.append(ImportFailure(line: row.line,
+                                                  note: failureNote(row),
+                                                  reason: APIError.message(error)))
+                }
+            }
+            progress.done += 1
+        }
+        step = .done
+        if progress.ok > 0 {
+            app.usage.track(.csvImport)
+        }
+        app.session.invalidateBudget()
+        app.dataChanged()
+    }
+
+    /// 失败明细的中间段：备注优先，否则金额（同 Web 端 row.note || row.amount）
+    private func failureNote(_ row: ImportRow) -> String {
+        row.note.isEmpty ? row.amount : row.note
+    }
+}
+
+@MainActor
+struct ImportView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = ImportModel()
+    @State private var showPicker = false
+    @State private var showConfirm = false
+
+    var body: some View {
+        List {
+            switch model.step {
+            case .pick:
+                pickSection
+            case .preview:
+                fileSection
+                previewSection
+                previewActions
+            case .importing:
+                fileSection
+                previewSection
+                progressSection
+            case .done:
+                doneSection
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(Route.importCSV.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $showPicker,
+                      allowedContentTypes: [.commaSeparatedText, .plainText, .data],
+                      allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task { await model.loadFile(url, app) }
+            }
+        }
+        .confirmationDialog("导入 \(model.importableRows.count) 条？", isPresented: $showConfirm,
+                            titleVisibility: .visible) {
+            Button("开始导入") {
+                Task { await model.run(app) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将按预览的映射写入账本（付款人默认你自己，可导入后再编辑）。重复导入同一文件不会产生重复账目。")
+        }
+        .onDisappear {
+            model.aborted = true
+        }
+    }
+
+    // MARK: - 第一步：选文件
+
+    private var pickSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("把微信或支付宝的账单 CSV（微信：我 → 服务 → 钱包 → 账单 → 导出；支付宝：账单页右上角 … → 开具交易流水），或随手记 / 钱迹等记账软件的导出 CSV 选择进来。文件在本机解析，不会上传到别处。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    showPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("选择 CSV 文件")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                Text("说明：中性资金流转（零钱通、余额宝转入等）会自动跳过；分类按名称自动匹配，匹配不到归入「其他」，导入后可再编辑。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+        } header: {
+            sectionHeader("导入历史账单", caption: "微信 / 支付宝 / 随手记·钱迹 / 本站导出的 CSV")
+        }
+    }
+
+    // MARK: - 文件摘要行
+
+    private var fileSection: some View {
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: "checkmark")
+                    .font(.footnote)
+                    .accessibilityHidden(true)
+                Text(model.formatLabel + " · " + model.fileName
+                     + " · 共 \(model.parseResult?.totalLines ?? 0) 行，可导入 \(model.importableRows.count) 条，"
+                     + "跳过 \(model.parseResult?.skipped ?? 0) 条，净额 " + Money.signed(model.netAmount))
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(Theme.primary)
+        }
+    }
+
+    // MARK: - 前 50 条预览
+
+    private var previewSection: some View {
+        Section {
+            previewHeaderRow
+            ForEach(model.previewRows) { row in
+                previewRow(row)
+            }
+            if model.importableRows.count > 50 {
+                Text("… 仅预览前 50 条，其余 \(model.importableRows.count - 50) 条格式相同")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var previewHeaderRow: some View {
+        HStack(spacing: 6) {
+            Text("日期")
+                .frame(width: 82, alignment: .leading)
+            Text("类型")
+                .frame(width: 34, alignment: .leading)
+            Text("金额")
+                .frame(width: 70, alignment: .trailing)
+            Text("映射分类")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("账户")
+                .frame(width: 72, alignment: .leading)
+        }
+        .font(.caption2)
+        .foregroundStyle(Theme.textSecondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
+    }
+
+    private func previewRow(_ row: ImportRow) -> some View {
+        HStack(spacing: 6) {
+            Text(row.occurredOn)
+                .monospacedDigit()
+                .frame(width: 82, alignment: .leading)
+                .lineLimit(1)
+            Text(row.type == .expense ? "支出" : "收入")
+                .frame(width: 34, alignment: .leading)
+                .lineLimit(1)
+            MoneyText(Decimal(string: row.amount) ?? 0, showsCurrency: true,
+                      colorized: row.type == .expense, font: .caption2)
+                .frame(width: 70, alignment: .trailing)
+                .lineLimit(1)
+            categoryMappingText(row)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(1)
+            accountMappingText(row)
+                .frame(width: 72, alignment: .leading)
+                .lineLimit(1)
+        }
+        .font(.caption2)
+        .foregroundStyle(Theme.text)
+    }
+
+    /// 映射分类名 +（兜底分类时标注「（默认）」）
+    private func categoryMappingText(_ row: ImportRow) -> some View {
+        let matched = model.matchCategory(row, app)
+        return HStack(spacing: 2) {
+            Text(matched?.name ?? "—")
+                .foregroundStyle(Theme.textSecondary)
+            if let matched, !matched.matched {
+                Text("（默认）")
+                    .foregroundStyle(Theme.textMuted)
+            }
+        }
+    }
+
+    /// 源文件账户名 +（未匹配时标注「（未匹配）」）
+    private func accountMappingText(_ row: ImportRow) -> some View {
+        HStack(spacing: 2) {
+            Text(row.accountName ?? "—")
+                .foregroundStyle(Theme.textSecondary)
+            if row.accountName != nil, model.matchAccount(row) == nil {
+                Text("（未匹配）")
+                    .foregroundStyle(Theme.textMuted)
+            }
+        }
+    }
+
+    // MARK: - 预览操作
+
+    private var previewActions: some View {
+        Section {
+            HStack(alignment: .center, spacing: 12) {
+                Button {
+                    model.reset()
+                } label: {
+                    Text("换个文件")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    showConfirm = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle")
+                        Text("导入 \(model.importableRows.count) 条")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .disabled(model.importableRows.isEmpty)
+            }
+        }
+    }
+
+    // MARK: - 导入进度
+
+    private var progressSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(progressLine)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ProgressBar(progress: progressRatio)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var progressLine: String {
+        var text = "正在导入 \(model.progress.done) / \(model.importableRows.count)"
+        if model.progress.duplicated > 0 {
+            text += " · 已跳过疑似重复 \(model.progress.duplicated)"
+        }
+        return text
+    }
+
+    private var progressRatio: Double {
+        let total = model.importableRows.count
+        guard total > 0 else { return 0 }
+        return Double(model.progress.done) / Double(total)
+    }
+
+    // MARK: - 完成
+
+    private var doneSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(doneTitle)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.textHeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !model.failures.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("失败明细（多为分类缺失或日期非法，可修正源文件后重新导入——已成功的不会重复）：")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 6)
+                        ForEach(model.failures.prefix(20)) { failure in
+                            failureRow(failure)
+                        }
+                    }
+                }
+                HStack(alignment: .center, spacing: 12) {
+                    Button {
+                        model.reset()
+                    } label: {
+                        Text("再导一份")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.glass)
+                    Button {
+                        app.router.goLedger()
+                        app.router.popToRoot(.settings)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark")
+                            Text("去账单看看")
+                                .font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    /// 同 Web 端：导入完成：成功 N 条，跳过疑似重复 k 条，失败 j 条（有才显示对应段）
+    private var doneTitle: String {
+        var text = "导入完成：成功 \(model.progress.ok) 条"
+        if model.progress.duplicated > 0 {
+            text += "，跳过疑似重复 \(model.progress.duplicated) 条"
+        }
+        if model.progress.failed > 0 {
+            text += "，失败 \(model.progress.failed) 条"
+        }
+        return text
+    }
+
+    private func failureRow(_ failure: ImportFailure) -> some View {
+        Text("第 \(failure.line) 行 · \(failure.note) —— \(failure.reason)")
+            .font(.caption2)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 5)
+    }
+
+    // MARK: - 分区标题（标题 + 说明小字）
+
+    private func sectionHeader(_ title: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

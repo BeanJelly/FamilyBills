@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FamilyBills（小家账本 iOS）Swift 源码自检 —— 开发机上没有 Xcode，用它做最低限度的机器检查。
+
+检查项：
+  1. 括号配对（忽略字符串与注释；支持 Swift 字符串插值 \\(...) 与多行字符串）
+  2. 禁用 / 劝阻写法（WKWebView、try!、as!、TODO、fatalError、Timer、DispatchQueue.main、
+     Task.detached、actor、@unchecked Sendable、伪玻璃 Material、iOS 27 起弃用的 MagnificationGesture 等）；
+     Chart 内容闭包里不许有 if / switch（iOS 27 SDK + 部署目标 26 有崩溃风险）
+  3. 契约符号：docs/01*.md、02-DESIGN-SYSTEM.md 约定的类型与成员是否已声明
+
+用法（在仓库根目录）：
+  python -I tools/check_swift.py                 # 全量检查
+  python -I tools/check_swift.py --only Ledger   # 只检查路径包含 "Ledger" 的文件（禁用写法 + 括号）
+  python -I tools/check_swift.py --strict        # 缺失契约符号也算错误（最终验收用）
+
+退出码：有 ERROR → 1，否则 0。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "FamilyBills")
+
+# ---------------------------------------------------------------------------
+# 1. 去掉字符串内容与注释（保留换行，便于报行号）
+# ---------------------------------------------------------------------------
+
+
+def blank_code(src: str) -> str:
+    out = []
+    i, n = 0, len(src)
+    in_string = None          # None / '"' / '"""'
+    saved_strings = []        # 进入插值前的字符串定界符栈
+    interp = []               # 进入插值时的括号深度栈
+    depth = 0
+    escaped = False
+    while i < n:
+        c = src[i]
+        if in_string is None:
+            if src.startswith("//", i):
+                j = src.find("\n", i)
+                j = n if j < 0 else j
+                out.append(" " * (j - i))
+                i = j
+                continue
+            if src.startswith("/*", i):
+                cd = 1
+                j = i + 2
+                while j < n and cd > 0:
+                    if src.startswith("/*", j):
+                        cd += 1
+                        j += 2
+                    elif src.startswith("*/", j):
+                        cd -= 1
+                        j += 2
+                    else:
+                        out.append("\n" if src[j] == "\n" else " ")
+                        j += 1
+                out.append(" " * 2)
+                i = j
+                continue
+            # 字符串整体替换成空字面量 `""`：调用点检查需要知道「这里有一个字符串实参」
+            if src.startswith('"""', i):
+                in_string = '"""'
+                out.append('""')
+                i += 3
+                continue
+            if c == '"':
+                in_string = '"'
+                out.append('""')
+                i += 1
+                continue
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if c == ")" and interp and depth == interp[-1]:
+                    # 字符串插值 \( … ) 结束，回到字符串内部
+                    interp.pop()
+                    in_string = saved_strings.pop()
+                    out.append(" ")
+                    i += 1
+                    continue
+            out.append(c)
+            i += 1
+            continue
+        # —— 字符串内 ——
+        if escaped:
+            escaped = False
+            out.append("\n" if c == "\n" else " ")
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n and src[i + 1] == "(":
+                # 进入插值：把这个 "(" 计入深度，遇到配对的 ")" 时回到字符串
+                saved_strings.append(in_string)
+                interp.append(depth)
+                depth += 1
+                in_string = None
+                out.append("  ")
+                i += 2
+                continue
+            escaped = True
+            out.append(" ")
+            i += 1
+            continue
+        if in_string == '"""' and src.startswith('"""', i):
+            in_string = None
+            out.append("   ")
+            i += 3
+            continue
+        if in_string == '"' and c == '"':
+            in_string = None
+            out.append(" ")
+            i += 1
+            continue
+        out.append("\n" if c == "\n" else " ")
+        i += 1
+    return "".join(out)
+
+
+PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def check_brackets(rel: str, code: str) -> list[str]:
+    errors = []
+    stack = []
+    line = 1
+    for ch in code:
+        if ch == "\n":
+            line += 1
+        elif ch in "([{":
+            stack.append((ch, line))
+        elif ch in ")]}":
+            if not stack:
+                errors.append(f"{rel}:{line}: 多余的 '{ch}'")
+            else:
+                open_ch, open_line = stack.pop()
+                if open_ch != PAIRS[ch]:
+                    errors.append(
+                        f"{rel}:{line}: 括号不匹配 '{ch}'（第 {open_line} 行的 '{open_ch}' 未闭合）"
+                    )
+    for open_ch, open_line in stack:
+        errors.append(f"{rel}:{open_line}: '{open_ch}' 没有闭合")
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# 2. 禁用 / 劝阻写法
+# ---------------------------------------------------------------------------
+
+FORBIDDEN = [
+    (r"WKWebView|SFSafariViewController|import\s+WebKit", "禁止网页套壳"),
+    (r"\btry\s*!|\bas\s*!", "禁止 try! / as!"),
+    (r"\b(TODO|FIXME|XXX)\b", "不允许遗留 TODO / FIXME"),
+    (r"\bfatalError\s*\(", "禁止 fatalError"),
+    (r"\bTimer\b|DispatchQueue\.main|\.asyncAfter\b", "定时任务请用 Task.sleep 循环 / .task"),
+    (r"Task\.detached|@unchecked\s+Sendable|\bactor\s+[A-Z]", "禁止 Task.detached / @unchecked Sendable / actor"),
+    (r"\basync\s+let\b|\bwith(Throwing|Discarding)?TaskGroup\b",
+     "不要用 async let / 任务组：子任务是 @Sendable 非隔离闭包，捕获不了 MainActor 隔离的 app / model；并发请求用 Task { }.value"),
+    (r"assumeIsolated|nonisolated\s*\(\s*unsafe\s*\)|@preconcurrency\s+import", "不要用 assumeIsolated / nonisolated(unsafe) / @preconcurrency import"),
+    (r"\.ultraThinMaterial\b|\.thinMaterial\b|\.regularMaterial\b|\.thickMaterial\b|\.ultraThickMaterial\b|UIBlurEffect", "不要自绘毛玻璃模拟 Liquid Glass"),
+    (r"\.tabViewBottomAccessory|ToolbarSpacer|Glass\.clear|\.tabViewSidebar", "不要使用未核实 / 不采用的 API"),
+    (r"UIDesignRequiresCompatibility", "Info.plist 不得关闭 Liquid Glass"),
+    (r"\bimport\s+(SwiftUICharts|Alamofire|Kingfisher|Lottie)\b", "禁止引入第三方依赖"),
+    (r"\bMagnificationGesture\b|\bRotationGesture\b",
+     "iOS 27 起弃用：改用 MagnifyGesture / RotateGesture（取值写 value.magnification / value.rotation，不是 CGFloat）"),
+]
+# Chart 内容闭包里不许出现条件 / 循环语句：部署目标低于 iOS 27 时有运行时崩溃风险
+# （iOS 27 Release Notes「Swift Charts」）。可选内容用 ForEach 一个数组来表达。
+CHART_HEAD = re.compile(r"\bChart\s*(?:<[^<>\n]*>)?\s*(?:\([^()\n]*\))?\s*\{")
+CHART_CONTROL = {"if", "guard", "switch", "for", "while", "repeat", "#if", "#available", "#else", "#elseif", "#endif"}
+WARN = [
+    (r"GeometryReader", "尽量不用 GeometryReader 做整页绝对布局"),
+    (r"\.keyboardShortcut", "键盘快捷键暂不实现"),
+    (r"[\w\)\]]\!(?!=)", "疑似强制解包 / 隐式解包，请改为安全写法"),
+]
+
+# 类型声明头：属性可以写在声明上方（跨行），修饰符顺序不限
+TYPE_HEAD = re.compile(
+    r"^[ \t]*(?:(?:@\w+(?:\([^)\n]*\))?\s+)*)"
+    r"(?:(?:public|internal|private|fileprivate|open|final|indirect)\s+)*"
+    r"(?:final\s+)?(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_]\w*)",
+    re.M,
+)
+FUNC_DECL = re.compile(
+    r"^[ \t]*(?:@\w+(?:\([^)\n]*\))?[ \t]+)*"
+    r"(?:(?:private|fileprivate|internal|public|open|static|class|final|override|mutating|nonisolated|dynamic)[ \t]+)*"
+    r"func[ \t]+\w+",
+    re.M,
+)
+ISOLATED_PARAM = re.compile(r"\b(AppModel|SessionStore|Router|SheetCoordinator|ToastCenter|OfflineQueue|ChatStore|\w+Model)\b")
+
+
+def _match_close(text: str, open_pos: int, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    for i in range(open_pos, len(text)):
+        if text[i] == open_ch:
+            depth += 1
+        elif text[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text) - 1
+
+
+def type_intervals(code: str, isolated_types: dict) -> list:
+    """类型体的区间：[(body 起点, body 终点, 是否 @MainActor 隔离, 种类, 名称, 继承列表, 声明行号)]。
+
+    body 起点 / 终点是左右花括号的位置；`extension Foo` 的隔离随 `Foo` 本身的声明（isolated_types）。"""
+    intervals, stack, last = [], [], 0
+    for idx, ch in enumerate(code):
+        if ch == "{":
+            stack.append((idx, code[last:idx]))
+            last = idx + 1
+        elif ch == "}":
+            last = idx + 1
+            if not stack:
+                continue
+            open_pos, header = stack.pop()
+            m = TYPE_HEAD.search(header)
+            if not m:
+                continue
+            kind, name = m.group(1), m.group(2)
+            isolated = "@MainActor" in m.group(0)
+            if kind == "extension" and not isolated:
+                isolated = bool(isolated_types.get(name))
+            intervals.append((open_pos, idx, isolated, kind, name, header[m.end():], code.count("\n", 0, last + m.start()) + 1))
+    return intervals
+
+
+def check_isolation(code: str, rel: str, isolated_types: dict) -> list[str]:
+    """Swift 6（默认 nonisolated）：View 结构体的辅助方法默认 nonisolated，访问 @State / 环境会编译失败，
+    所以 View 结构体一律声明为 @MainActor；带 AppModel / Model 参数的函数必须处在 @MainActor 隔离里
+    （自己标了 @MainActor，或位于 @MainActor 类型 / 其 extension 内）。"""
+    problems = []
+    intervals = type_intervals(code, isolated_types)
+
+    for _start, _end, isolated, kind, _name, inherits, line in intervals:
+        if kind != "struct" or isolated:
+            continue
+        if ":" in inherits and re.search(r"\bView\b", inherits):
+            problems.append(
+                f"{rel}:{line}: [ERROR] View 结构体必须写成 `@MainActor struct …: View`"
+                f"（Swift 6 严格并发下辅助方法默认 nonisolated）"
+            )
+
+    for fm in FUNC_DECL.finditer(code):
+        if "@MainActor" in fm.group(0):
+            continue
+        pos = fm.start()
+        enclosing = None
+        for start, end, isolated, _kind, _name, _inherits, _line in intervals:
+            if start < pos < end and (enclosing is None or start > enclosing[0]):
+                enclosing = (start, isolated)
+        if enclosing is not None and enclosing[1]:
+            continue  # 位于 @MainActor 类型（或其 extension）内：成员自动继承主线程隔离
+        open_pos = code.find("(", fm.end())
+        params = code[open_pos + 1: _match_close(code, open_pos, "(", ")")] if open_pos >= 0 else ""
+        if ISOLATED_PARAM.search(params):
+            problems.append(f"{rel}:{code.count(chr(10), 0, pos) + 1}: [WARN] 访问 AppModel / Model 的函数请标 @MainActor")
+    return problems
+
+
+def _callee_of_close(text: str, close_pos: int) -> str:
+    """text[close_pos] 是 ')'：返回与它配对的 '(' 之前的调用名（ForEach、.annotation……），找不到返回空串。"""
+    depth = 0
+    k = close_pos
+    while k >= 0:
+        if text[k] == ")":
+            depth += 1
+        elif text[k] == "(":
+            depth -= 1
+            if depth == 0:
+                break
+        k -= 1
+    if k < 0:
+        return ""
+    e = k - 1
+    while e >= 0 and text[e].isspace():
+        e -= 1
+    s = e
+    while s >= 0 and (text[s].isalnum() or text[s] in "_."):
+        s -= 1
+    return text[s + 1:e + 1]
+
+
+def check_chart_content(code: str, rel: str) -> list[str]:
+    """Chart { … } 的内容闭包（含其中 ForEach 的内容闭包）里不能有 if / switch 等控制语句。
+    只走 Chart 内容闭包和 ForEach 的尾随闭包；其它花括号块（例如 .annotation { } 这种 ViewBuilder 闭包）整块跳过。"""
+    problems, reported = [], set()
+    for m in CHART_HEAD.finditer(code):
+        open_pos = m.end() - 1
+        body = code[open_pos + 1: _match_close(code, open_pos, "{", "}")]
+        i, n = 0, len(body)
+        while i < n:
+            c = body[i]
+            if c == "{":
+                j = i - 1
+                while j >= 0 and body[j].isspace():
+                    j -= 1
+                if j >= 0 and body[j] == ")" and _callee_of_close(body, j) == "ForEach":
+                    i += 1  # 进入 ForEach 的内容闭包
+                else:
+                    i = _match_close(body, i, "{", "}") + 1
+                continue
+            if c.isalpha() or c == "#":
+                j = i + 1
+                while j < n and (body[j].isalnum() or body[j] == "_"):
+                    j += 1
+                word = body[i:j]
+                if word in CHART_CONTROL:
+                    line = code.count("\n", 0, open_pos + 1 + i) + 1
+                    if line not in reported:
+                        reported.add(line)
+                        problems.append(
+                            f"{rel}:{line}: [ERROR] Chart 内容闭包里不要写 `{word}`：部署目标低于 iOS 27 时有运行时崩溃风险"
+                            f"（iOS 27 Release Notes「Swift Charts」）；可选内容改成 ForEach 一个数组，"
+                            f"或把条件写进修饰符的三元表达式"
+                        )
+                i = j
+                continue
+            i += 1
+    return problems
+
+
+def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]:
+    problems = []
+    for pattern, why in FORBIDDEN:
+        if re.search(pattern, raw):
+            problems.append(f"{rel}: [ERROR] {why}（匹配 /{pattern}/）")
+    for pattern, why in WARN:
+        hits = [m.start() for m in re.finditer(pattern, raw)]
+        if hits:
+            line = raw.count("\n", 0, hits[0]) + 1
+            problems.append(f"{rel}:{line}: [WARN] {why}（共 {len(hits)} 处）")
+    if raw.count("```") or re.search(r"^\s*#{1,6}\s", raw, re.M):
+        problems.append(f"{rel}: [ERROR] 文件里疑似混入了 Markdown")
+    code = blank_code(raw)
+    problems.extend(check_brackets(rel, code))
+    problems.extend(check_isolation(code, rel, isolated_types))
+    problems.extend(check_chart_content(code, rel))
+    return problems, code
+
+
+# ---------------------------------------------------------------------------
+# 3. 契约符号
+# ---------------------------------------------------------------------------
+
+ENUM_TYPES = {
+    "EntryType", "AccountType", "EntrySort", "BusinessKind", "RecoveryOrigin", "APIConstants",
+    "HTTPMethod", "EntrySort", "EntryExportFormat", "ImportFormat", "UsageFeature", "QueueError",
+    "QueuedKind", "RecurringStatus", "BeneficiaryTone", "NoteSegment", "PendingStatus", "ChatSeq",
+    "ToastStyle", "SessionPhase", "AppearanceSetting", "AppTab", "Route", "EditorMode",
+    "ReceivableEditorContext", "AppSheet", "ChatConnection", "MoneySign", "AsyncStateView", "Kind",
+}
+
+REQUIRED_TYPES = {
+    # ---- Models ----
+    "Models": [
+        "EntryType", "AccountType", "EntrySort", "BusinessKind", "APIConstants",
+        "SessionUser", "Member", "Family", "Session", "LoginRequest", "RegisterRequest", "JoinRequest",
+        "JoinExistingRequest", "ProfileUpdateRequest", "PasswordChangeRequest", "FamilyRenameRequest",
+        "InvitationPreview", "CreatedInvitation", "PasskeyCredential", "TokenRow", "TokenCreation",
+        "Category", "Entry", "TrashEntry", "TrashPage", "Totals", "DayTotal", "EntriesPage", "EntryInput",
+        "HistoryChange", "HistoryActor", "HistoryItem", "HistoryPage", "VersionedID", "BatchFailure",
+        "BatchResult", "EmptyTrashResult", "RestoreResult", "RecognizedItem", "RecognitionResponse",
+        "EntryAttachment", "TagOption",
+        "ConsumptionSummary", "ConsumptionCategory", "ConsumptionMember", "ConsumptionBeneficiary",
+        "ConsumptionMonth", "ConsumptionView", "CategoryTotal", "MemberTotal", "MonthTotal",
+        "BeneficiaryTotal", "Statistics", "CategoryTrend", "CategoryTrends", "HeatmapDay", "HeatmapResponse",
+        "FundFlowLink", "FundFlowResponse",
+        "Account", "AccountOption", "AccountInput", "CreditBill", "Transfer", "TransferPage", "TransferInput",
+        "NetWorthAccount", "NetWorthMonth", "NetWorth",
+        "RefundSummary", "ReceiptSummary", "ReceivableBrief", "SettlementView", "CommandResult",
+        "ReceivableSource", "ReceivableView", "ReceivableListItem", "ReceivableTotals", "ReceivableList",
+        "ReceivableCommandResult", "ReceivableHistoryItem", "ReceivableHistoryPage", "LinkCandidatePage",
+        "RefundRequest", "RecoveryActionRequest", "LinkIncomeRequest", "MarkReceivableRequest",
+        "EditReceivableRequest", "ReceiptRequest", "ReceivableActionRequest", "RecoveryOrigin",
+        "StatementTotals", "StatementCategory", "StatementMember", "StatementReceivables", "StatementChanges",
+        "ReopenDiff", "StatementSnapshot", "StatementRow", "StatementDetailMember", "StatementEvent",
+        "StatementDetail", "StatementGenerateRequest", "StatementEventRequest",
+        "CategoryBudget", "BudgetOverview", "CategoryBudgetInput", "BudgetSaveRequest", "BudgetYearlyMonth",
+        "BudgetYearly", "BudgetYearlySaveRequest", "YearCompareCategory", "YearCompareMonth", "YearCompare",
+        "SubscriptionItem", "SubscriptionsOverview", "BackupImportResult",
+        "Recurring", "RecurringInput", "SavingsContribution", "SavingsGoal", "GoalInput",
+        "GoalVersionRequest", "ContributionInput", "GoalBrief",
+        "WeightItem", "BodyProfile", "WeightResponse", "WeightRecordRequest", "BodyProfileRequest",
+        "ChatPeer", "ChatState", "ChatAttachment", "ChatMessage", "ChatPage", "ChatSendRequest",
+        "ChatReadRequest", "ChatAttachmentConfig", "PendingStatus", "PendingMessage", "ChatSeq",
+        "ReviewData", "HealthReport", "ReportData",
+        "AdminSettings", "AdminSettingsUpdate", "AdminInviteCodeClear", "InviteCodeResult", "RestoreDrill",
+        "UsageOverview", "AutomationTasksResponse", "AutomationTask", "FeatureUsageRow",
+    ],
+    # ---- Utilities / Networking ----
+    "Core": [
+        "Money", "LedgerDate", "KeyValueStore", "ArithmeticEvaluator", "RecurringMath", "FileReading",
+        "RecurringProgress", "RecurringPlanEntry", "RecurringPlan", "Hashtags", "QuickTags", "Beneficiary",
+        "BeneficiaryOption", "CSVImportParser", "ImportRow", "ImportFormat", "ImportParseResult",
+        "ImageCompression", "APIError", "HTTPMethod", "DownloadedFile", "APIClient", "APIJSON",
+        "MultipartBody", "UploadProgressDelegate", "EntryListQuery", "TrashQuery", "EntryExportFormat",
+        "StatisticsQuery",
+    ],
+    # ---- Services / Stores ----
+    "Services": [
+        "Services", "AuthService", "EntryService", "AccountService", "SettlementService",
+        "StatementService", "StatisticsService", "RecurringService", "SavingsService", "WeightService",
+        "BudgetService", "BackupService", "TokenService", "ChatService", "AdminService",
+        "FeaturesStore", "UsageTracker", "UsageFeature",
+    ],
+    "Stores": [
+        "SessionStore", "SessionPhase", "OfflineCache", "CachedEnvelope", "OfflineQueue", "QueuedWrite",
+        "QueuedKind", "QueueError", "QueuedFailure", "ReplayResult", "QuickEntryStore", "RecentTemplate",
+        "ToastCenter", "Toast", "ToastStyle", "ConnectivityMonitor",
+    ],
+    # ---- App ----
+    "App": [
+        "AppConfig", "AppearanceSetting", "AppSettings", "AppTab", "Route", "Router", "LedgerFilterRequest", "EntrySeed",
+        "TransferSeed", "ReceivableMarkSource", "EditorMode", "ReceivableEditorContext", "AppSheet",
+        "EditorState", "SheetCoordinator", "AppModel", "FamilyBillsApp", "RootView", "BootView",
+        "ConnectionGateView", "MainTabView", "FloatingControls", "RouteDestinationView", "AppSheetView",
+        "PrivacyShield", "ShieldCoverView", "ParkedDraft",
+    ],
+    # ---- DesignSystem ----
+    "DesignSystem": [
+        "Theme", "CategorySymbols", "CategoryIconView", "MoneySign", "MoneyText", "AnimatedMoneyText",
+        "SummaryCards", "BudgetBar", "AvatarView", "TaggedNoteText", "PanelCard", "ProgressBar",
+        "StatusChip", "AsyncStateView", "ErrorBanner", "SkeletonListView", "MonthPicker", "MemberPicker",
+        "AccountPicker", "AmountField", "DateField", "TimeField", "AuthenticatedImage", "ToastOverlay",
+        "AmbientBackground",
+    ],
+    # ---- Chat ----
+    "Chat": ["ChatStore", "ChatConnection", "ChatSheet"],
+    # ---- Features（路由目的地与根级 Sheet）----
+    "Features": [
+        "AuthFlowView", "SettingsHomeView", "HelpView", "DemoLedgerView", "DemoStatsView",
+        "LedgerView", "StatisticsView", "ReviewView", "ReportView", "NetWorthView", "AccountFlowView",
+        "FamilySettingsView", "CategorySettingsView", "TagsSettingsView", "BudgetSettingsView",
+        "SubscriptionsView", "RecurringSettingsView", "AccountsSettingsView", "GoalSettingsView",
+        "ReceivablesView", "TrashView", "ImportView", "WeightSettingsView", "SecuritySettingsView",
+        "SystemSettingsView", "EntryEditorSheet", "RecoveryEditorSheet", "ReceivableEditorSheet",
+        "EntryDetailSheet", "TransferManagerSheet", "StatementSheet", "AppLockView", "LoginView",
+    ],
+}
+
+REQUIRED_MEMBERS: dict[str, list[str]] = {
+    "AppModel": [
+        "settings", "api", "services", "router", "sheets", "toast", "connectivity", "offlineCache",
+        "session", "features", "editor", "offlineQueue", "quickEntry", "usage", "chat", "revision",
+        "recentEntry", "resumeTick", "demo", "bootstrap", "didBecomeActive", "didEnterBackground",
+        "dataChanged", "handleUnauthorized", "signOut", "enterDemo", "exitDemo",
+        "handleURL", "updateServerURL", "currentMemberID", "didSignIn", "replayPending",
+        "identityChanged", "isLocked", "lockIfNeeded", "unlock",
+    ],
+    "Router": [
+        "selectedTab", "paths", "binding", "open", "popToRoot", "goLedger", "showLedgerStatement",
+        "requestLedgerSearchFocus", "requestLedgerFilter", "consumeStatementRequest", "consumeFilterRequest",
+        "ledgerStatementMonth", "ledgerSearchFocusTick", "ledgerFilterRequest", "pendingJoinToken",
+    ],
+    "LedgerFilterRequest": ["type", "beneficiary", "memberID", "start", "end", "sort", "keyword", "allDates"],
+    "SheetCoordinator": ["current", "present", "replace", "dismiss", "dismissAll", "handleDismissed"],
+    "EditorState": ["isDirty", "isBusy", "ownerUserID", "pendingScreenshot", "parkedDraft", "parksDraftOnSignOut"],
+    "AppSettings": [
+        "serverURLString", "appearance", "privacyOn", "biometricLockEnabled", "onboardingSkipped",
+        "baseURL", "colorScheme",
+    ],
+    "AppConfig": ["defaultServerURLString", "loginDevice", "clientProtocol", "appVersion"],
+    "Route": [
+        "review", "report", "netWorth", "family", "categories", "tags", "budget", "subscriptions",
+        "recurring", "accounts", "goals", "receivables", "trash", "importCSV", "weight", "security",
+        "system", "help", "accountFlow", "tab", "title",
+    ],
+    "AppSheet": ["editor", "recovery", "receivableEditor", "entryDetail", "transfers", "statement", "chat", "join", "id"],
+    "EditorMode": ["newEntry", "editEntry", "copyEntry", "newTransfer", "editTransfer"],
+    "Services": [
+        "auth", "entries", "accounts", "settlement", "statements", "statistics", "recurring", "savings",
+        "weights", "budgets", "backup", "tokens", "chat", "admin",
+    ],
+    "SessionStore": [
+        "current", "categories", "budgetTotal", "budgetCarry", "budgetCategories", "initialized",
+        "checking", "connectionError", "phase", "user", "family", "members", "isOwner", "scope",
+        "initialize", "refresh", "loadCategories", "loadBudget", "invalidateBudget", "setCategories",
+        "setSession", "clear", "member", "memberIndex",
+    ],
+    "OfflineQueue": [
+        "items", "failures", "pendingCount", "pendingTotal", "isReplaying", "enqueue", "belongsToCurrent",
+        "dismissFailure", "replay", "clear",
+    ],
+    "OfflineCache": ["save", "load", "clear", "clearAll"],
+    "QuickEntryStore": [
+        "bumpCategory", "topCategory", "pushRecent", "recentTemplates", "allTemplates",
+        "togglePinTemplate", "removeTemplate",
+    ],
+    "ToastCenter": ["current", "show", "success", "error", "dismiss"],
+    "ConnectivityMonitor": ["isOnline", "start", "stop"],
+    "FeaturesStore": ["current", "get", "invalidate"],
+    "UsageTracker": ["track"],
+    "Money": [
+        "format", "signed", "plain", "compact", "isValidAmount", "isDecimalText", "parse", "minusSign",
+    ],
+    "LedgerDate": [
+        "today", "nowTime", "currentMonth", "currentYear", "monthRange", "shiftMonth", "shiftDays",
+        "daysInMonth", "year", "monthNumber", "isValidMonth", "isValidDate", "dayLabel", "weekdayLabel",
+        "monthLabel", "timeLabel", "normalizeTime", "clockTime", "timestamp", "parse", "string",
+    ],
+    "KeyValueStore": ["save", "load", "remove", "removeAll"],
+    "ArithmeticEvaluator": ["evaluate"],
+    "RecurringMath": [
+        "nextDue", "status", "progress", "remainingDuration", "plan", "daysUntilNextDue", "frequencyLabel",
+    ],
+    "Hashtags": ["segments", "tags"],
+    "QuickTags": ["tags"],
+    "Beneficiary": ["options", "label", "tone"],
+    "CSVImportParser": ["decodeText", "parse", "parseInBackground", "stableRequestID"],
+    "FileReading": ["readInBackground"],
+    "ImageCompression": ["compress", "base64", "isImage", "compressInBackground", "prepareAttachmentInBackground",
+                        "jpegDataInBackground", "decodeInBackground"],
+    "APIError": [
+        "status", "code", "message", "existing", "isNetworkError", "isCancelled", "isUnauthorized",
+        "network", "cancelled", "message",
+    ],
+    "APIClient": [
+        "session", "baseURL", "onUnauthorized", "url", "request", "requestEmpty", "encode", "download",
+        "data", "upload", "eventStream",
+    ],
+    "MultipartBody": ["build"],
+    "AuthService": [
+        "login", "register", "logout", "updateProfile", "changePassword", "invitationPreview",
+        "join", "joinExisting", "createInvitation", "renameFamily", "listPasskeys", "deletePasskey",
+    ],
+    "EntryService": [
+        "list", "entry", "create", "update", "delete", "recognize", "history", "batchDelete",
+        "batchChangeCategory", "linkCandidates", "linkIncome", "attachments", "uploadAttachment",
+        "deleteAttachment", "attachmentContent", "export", "trash", "trashEntry", "restoreEntry",
+        "purgeEntry", "emptyTrash", "categories", "createCategory", "updateCategory", "deleteCategory",
+        "tags", "renameTag", "deleteTag", "subscriptionsOverview",
+    ],
+    "AccountService": [
+        "list", "options", "creditBills", "create", "update", "delete", "restore", "reconcile",
+        "transfers", "createTransfer", "transfer", "updateTransfer", "deleteTransfer", "netWorth",
+    ],
+    "SettlementService": [
+        "settlement", "createRefund", "cancelRecovery", "restoreRecovery", "unlinkRecovery", "receivables",
+        "receivable", "markReceivable", "editReceivable", "addReceipt", "cancelReceivable",
+        "restoreReceivable", "receivableHistory",
+    ],
+    "StatementService": ["list", "detail", "generate", "event"],
+    "StatisticsService": [
+        "statistics", "categoryTrends", "heatmap", "fundFlow", "yearCompare", "report", "review",
+        "healthCheck",
+    ],
+    "RecurringService": ["list", "create", "update", "disable", "skip", "generateNow"],
+    "SavingsService": [
+        "list", "create", "update", "archive", "restore", "delete", "contribute", "removeContribution",
+    ],
+    "WeightService": ["list", "record", "delete", "saveProfile"],
+    "BudgetService": ["overview", "save", "yearly", "saveYearly"],
+    "BackupService": ["downloadBackup", "importBackup"],
+    "TokenService": ["list", "create", "revoke"],
+    "ChatService": [
+        "state", "page", "send", "markRead", "attachmentConfig", "uploadAttachment", "downloadAttachment",
+        "attachmentContent", "eventStream",
+    ],
+    "AdminService": [
+        "settings", "updateSettings", "clearInviteCode", "generateInviteCode", "overview",
+        "automationTasks", "runAutomationTask", "featureUsage",
+    ],
+    "ChatStore": ["unread", "connection", "start", "stop", "resume", "pause"],
+    "Theme": [
+        "primary", "primaryDark", "primarySoft", "text", "textSecondary", "textMuted", "textFaint",
+        "textHeading", "onPrimary", "income", "danger", "dangerBackground", "warning",
+        "pageBackground", "panel", "subtleBackground", "insetBackground", "warmBackground", "border",
+        "borderLight", "borderStrong", "memberOwner", "memberPartner", "creditTag", "creditTagBackground",
+        "beneficiaryChild", "categoryColor", "spacing", "cardRadius", "chipRadius",
+    ],
+    "CategorySymbols": ["symbol"],
+    "UsageFeature": [
+        "entryCreate", "transferCreate", "entryRecognize", "chatMessage", "chatAttachment",
+        "offlineEnqueue", "offlineReplay", "backupExport", "backupImport", "tagManage", "exportFile",
+        "recurringAdvance", "statementGenerate", "csvImport",
+    ],
+    "ChatSeq": ["compare", "max", "zero"],
+    "RecentTemplate": ["type", "amount", "categoryID", "note", "at", "pinned", "key"],
+    "QueuedWrite": [
+        "kind", "queuedAt", "enqueuerId", "path", "body", "requestId", "entryType", "amount", "note",
+    ],
+    "ReplayResult": ["synced", "failures"],
+}
+
+
+def collect_blocks(codes: dict[str, str]) -> dict[str, list[str]]:
+    """类型名 → 声明块（含 extension）的源码片段列表"""
+    blocks: dict[str, list[str]] = {}
+    decl = re.compile(r"\b(?:final\s+class|class|struct|enum|protocol|actor)\s+([A-Za-z_]\w*)")
+    ext = re.compile(r"\bextension\s+([A-Za-z_]\w*)")
+    for code in codes.values():
+        for rx in (decl, ext):
+            for m in rx.finditer(code):
+                name = m.group(1)
+                brace = code.find("{", m.end())
+                semi = code.find("\n", m.end())
+                if brace < 0 or (0 <= semi < brace and ";" in code[m.end():semi]):
+                    blocks.setdefault(name, []).append("")
+                    continue
+                depth = 0
+                j = brace
+                while j < len(code):
+                    if code[j] == "{":
+                        depth += 1
+                    elif code[j] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                blocks.setdefault(name, []).append(code[brace:j + 1])
+    return blocks
+
+
+def check_contract(codes: dict[str, str], strict: bool) -> tuple[list[str], list[str]]:
+    errors, missing = [], []
+    blocks = collect_blocks(codes)
+    for group, names in REQUIRED_TYPES.items():
+        for name in names:
+            if name not in blocks:
+                missing.append(f"[MISS] 类型未声明：{name}（{group}）")
+    for name, members in REQUIRED_MEMBERS.items():
+        parts = blocks.get(name)
+        if parts is None:
+            continue
+        body = "\n".join(parts)
+        is_enum = name in ENUM_TYPES
+        for member in members:
+            if is_enum:
+                ok = re.search(r"\b" + re.escape(member) + r"\b", body) is not None
+            else:
+                ok = re.search(r"\b(?:func|var|let)\s+" + re.escape(member) + r"\b", body) is not None
+            if not ok:
+                missing.append(f"[MISS] 成员未声明：{name}.{member}")
+    if strict:
+        errors.extend(missing)
+        missing = []
+    return errors, missing
+
+
+# ---------------------------------------------------------------------------
+
+
+def main() -> int:
+    # Windows 控制台默认不是 UTF-8，统一输出编码，避免中文乱码
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    parser = argparse.ArgumentParser(description="FamilyBills Swift 自检")
+    parser.add_argument("--only", default="", help="只检查路径包含该子串的文件")
+    parser.add_argument("--strict", action="store_true", help="缺失契约符号视为错误")
+    args = parser.parse_args()
+
+    files = []
+    for base, _dirs, names in os.walk(SRC):
+        for nm in names:
+            if nm.endswith(".swift"):
+                files.append(os.path.join(base, nm))
+    files.sort()
+
+    # 先读全部文件（不受 --only 影响），得到「类型名 → 是否 @MainActor」，供 extension 的隔离判断使用
+    isolated_types: dict[str, bool] = {}
+    all_codes: dict[str, str] = {}
+    for path in files:
+        rel_all = os.path.relpath(path, ROOT).replace("\\", "/")
+        with open(path, "r", encoding="utf-8") as fh:
+            all_codes[rel_all] = blank_code(fh.read())
+        for _s, _e, isolated, kind, name, _inh, _line in type_intervals(all_codes[rel_all], {}):
+            if kind != "extension":
+                isolated_types[name] = isolated_types.get(name, False) or isolated
+
+    errors: list[str] = []
+    codes: dict[str, str] = {}
+    for path in files:
+        rel = os.path.relpath(path, ROOT).replace("\\", "/")
+        if args.only and args.only not in rel:
+            continue
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+        problems, code = scan_file(rel, raw, isolated_types)
+        errors.extend(problems)
+        codes[rel] = code
+
+    # 契约符号按全仓统计（--only 只缩小语法 / 禁用写法的检查范围），这样 MISS 列表始终反映全局缺什么
+    contract_errors, missing = check_contract(all_codes, args.strict)
+    errors.extend(contract_errors)
+
+    for line in errors:
+        print(line)
+    for line in missing:
+        print(line)
+    real_errors = [e for e in errors if "[WARN]" not in e]
+    print(
+        f"\n检查了 {len(codes)} 个 Swift 文件：ERROR {len(real_errors)}，"
+        f"WARN {len(errors) - len(real_errors)}，MISS {len(missing)}"
+    )
+    return 1 if real_errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

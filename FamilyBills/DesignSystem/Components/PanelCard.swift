@@ -1,0 +1,117 @@
+import SwiftUI
+
+// 任务 A4 · 实底卡面容器 + 进度条 + 状态小胶囊（docs/02-DESIGN-SYSTEM.md §6.7）
+
+/// 实底卡面 + 可选头部（图标 / 标题 / 说明 / 右侧操作）；横向页边距 16 由调用方给
+@MainActor struct PanelCard<Content: View>: View {
+    private let title: String?
+    private let caption: String?
+    private let systemImage: String?
+    private let actionView: AnyView?
+    private let content: Content
+
+    init(title: String? = nil, caption: String? = nil, systemImage: String? = nil,
+         action: (any View)? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.caption = caption
+        self.systemImage = systemImage
+        self.actionView = action.map { AnyView($0) }
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if title != nil || caption != nil || actionView != nil {
+                header
+            }
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .cardSurface()
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .foregroundColor(Theme.primary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                if let title {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundColor(Theme.textHeading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let caption {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            if let actionView {
+                actionView
+            }
+        }
+    }
+}
+
+/// 细进度条：progress 0…1（超出会被截断）；进度以横向缩放表达（与 Web 端 scaleX 一致）
+@MainActor struct ProgressBar: View {
+    private let progress: Double
+    private let tint: Color
+    private let height: CGFloat
+
+    init(progress: Double, tint: Color = Theme.primary, height: CGFloat = 8) {
+        self.progress = progress
+        self.tint = tint
+        self.height = height
+    }
+
+    var body: some View {
+        let clamped = min(max(progress, 0), 1)
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Theme.borderLight)
+            Capsule()
+                .fill(tint)
+                .scaleEffect(x: clamped, y: 1, anchor: .leading)
+        }
+        .frame(height: height)
+        .animation(.snappy, value: clamped)
+        .accessibilityElement()
+        .accessibilityLabel("进度")
+        .accessibilityValue("\(Int((clamped * 100).rounded()))%")
+    }
+}
+
+/// 行内小标签：小胶囊（.caption，chipRadius）
+@MainActor struct StatusChip: View {
+    private let text: String
+    private let background: Color
+    private let foreground: Color
+
+    init(_ text: String, background: Color = Theme.subtleBackground,
+         foreground: Color = Theme.textSecondary) {
+        self.text = text
+        self.background = background
+        self.foreground = foreground
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundColor(foreground)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(background)
+            )
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}

@@ -1,0 +1,112 @@
+import Foundation
+
+/// 资金账户 / 信用卡账单 / 内部转账 / 净资产（契约 01b §3.3）
+@MainActor
+final class AccountService {
+    private let api: APIClient
+
+    init(api: APIClient) { self.api = api }
+
+    // MARK: - 请求体（形状与 Web 端 accountPayload 一致）
+
+    /// 期初余额以数字传输；信用卡属性仅在 type == .credit 时提交
+    private struct AccountPayload: Encodable {
+        let name: String
+        let icon: String
+        let initialBalance: Double
+        let type: AccountType
+        let statementDay: Int?
+        let dueDay: Int?
+
+        init(_ input: AccountInput) {
+            self.name = input.name
+            self.icon = input.icon
+            self.initialBalance = Double(input.initialBalance) ?? 0
+            self.type = input.type
+            if input.type == .credit {
+                self.statementDay = input.statementDay
+                self.dueDay = input.dueDay
+            } else {
+                self.statementDay = nil
+                self.dueDay = nil
+            }
+        }
+    }
+
+    /// 一键对账：当前真实余额按数字传输
+    private struct ReconcileBody: Encodable {
+        let currentBalance: Double
+    }
+
+    // MARK: - 账户
+
+    func list() async throws -> [Account] {
+        try await api.request(.get, "accounts")
+    }
+
+    func options() async throws -> [AccountOption] {
+        try await api.request(.get, "accounts/options")
+    }
+
+    func creditBills() async throws -> [CreditBill] {
+        try await api.request(.get, "accounts/credit-bills")
+    }
+
+    func create(_ input: AccountInput) async throws {
+        try await api.requestEmpty(.post, "accounts", body: try api.encode(AccountPayload(input)))
+    }
+
+    func update(id: Int, input: AccountInput) async throws {
+        try await api.requestEmpty(.put, "accounts/\(id)", body: try api.encode(AccountPayload(input)))
+    }
+
+    func delete(id: Int) async throws {
+        try await api.requestEmpty(.delete, "accounts/\(id)")
+    }
+
+    func restore(id: Int) async throws -> Account {
+        try await api.request(.post, "accounts/\(id)/restore")
+    }
+
+    /// 一键对账：按当前真实余额校准期初差额（不产生流水，不影响收支统计）
+    func reconcile(id: Int, currentBalance: String) async throws -> Account {
+        try await api.request(.post, "accounts/\(id)/reconcile",
+                              body: try api.encode(ReconcileBody(currentBalance: Double(currentBalance) ?? 0)))
+    }
+
+    // MARK: - 内部转账
+
+    func transfers(start: String, end: String, accountID: Int? = nil, page: Int? = nil,
+                   size: Int? = nil) async throws -> TransferPage {
+        let params: APIClient.Query = [
+            "start": start,
+            "end": end,
+            "accountId": accountID.map(String.init),
+            "page": page.map(String.init),
+            "size": size.map(String.init),
+        ]
+        return try await api.request(.get, "transfers", query: params)
+    }
+
+    func createTransfer(_ input: TransferInput) async throws -> Transfer {
+        try await api.request(.post, "transfers", body: try api.encode(input))
+    }
+
+    func transfer(id: Int) async throws -> Transfer {
+        try await api.request(.get, "transfers/\(id)")
+    }
+
+    func updateTransfer(id: Int, input: TransferInput) async throws -> Transfer {
+        try await api.request(.put, "transfers/\(id)", body: try api.encode(input))
+    }
+
+    func deleteTransfer(id: Int, version: Int) async throws {
+        try await api.requestEmpty(.delete, "transfers/\(id)", query: ["version": String(version)])
+    }
+
+    // MARK: - 净资产
+
+    func netWorth() async throws -> NetWorth {
+        try await api.request(.get, "networth")
+    }
+}

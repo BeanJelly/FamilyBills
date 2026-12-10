@@ -1,0 +1,147 @@
+# =============================================================================
+# FamilyBills（小家账本 iOS）— XcodeGen 工程定义
+# -----------------------------------------------------------------------------
+# 用法：
+#   brew install xcodegen        # 或 mint install yonaskolb/xcodegen
+#   xcodegen generate            # 生成 FamilyBills.xcodeproj（已 gitignore，请勿手改）
+#   open FamilyBills.xcodeproj
+#
+# 约定：
+#   * 工程文件由本 YAML 生成，禁止手写 / 提交 .xcodeproj/project.pbxproj。
+#   * 新增 Swift 文件只需放进 FamilyBills/ 目录树后重新 `xcodegen generate`。
+#   * Info.plist 是手写文件（FamilyBills/Support/Info.plist），通过 INFOPLIST_FILE
+#     引用；本文件不使用 `info:` 段，避免 XcodeGen 覆盖它。
+#   * 用 Xcode 27 / iOS 27 SDK 编译（Liquid Glass），部署目标 iOS 26.0。Info.plist 中【不要】写入
+#     UIDesignRequiresCompatibility，否则系统会退回 iOS 18 外观、关闭液态玻璃。
+# =============================================================================
+
+name: FamilyBills
+
+options:
+  # Bundle ID 前缀：net.wangmazi.<target>。换正式签名时改这里与下方 PRODUCT_BUNDLE_IDENTIFIER。
+  bundleIdPrefix: net.wangmazi
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+  # 与云端编译用的工具链一致：Xcode 27（Swift 6.4、iOS 27 SDK）。
+  xcodeVersion: "27.0"
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    # ---- 语言与并发 ----
+    SWIFT_VERSION: "6"
+    # 保持经典隔离语义（类型默认 nonisolated，由代码显式 @MainActor）。
+    # Xcode 26 起新建工程默认 MainActor，这里显式钉住，避免 @Observable/Codable 行为漂移。
+    SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    SWIFT_APPROACHABLE_CONCURRENCY: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_EMIT_LOC_STRINGS: NO
+    LOCALIZATION_PREFERS_STRING_CATALOGS: NO
+    STRING_CATALOG_GENERATE_SYMBOLS: NO
+
+    # ---- 版本 ----
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+    # ---- 工程 ----
+    ALWAYS_SEARCH_USER_PATHS: NO
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    GCC_NO_COMMON_BLOCKS: YES
+    COPY_PHASE_STRIP: NO
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      SWIFT_COMPILATION_MODE: singlefile
+      ENABLE_TESTABILITY: YES
+      ONLY_ACTIVE_ARCH: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      SWIFT_COMPILATION_MODE: wholemodule
+      ENABLE_NS_ASSERTIONS: NO
+      VALIDATE_PRODUCT: YES
+
+targets:
+  FamilyBills:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+
+    sources:
+      - path: FamilyBills
+        # Info.plist 由 INFOPLIST_FILE 引用，不作为资源参与编译 / 拷贝
+        excludes:
+          - "Support/Info.plist"
+
+    settings:
+      base:
+        PRODUCT_NAME: FamilyBills
+        PRODUCT_BUNDLE_IDENTIFIER: net.wangmazi.familybills
+
+        # ---- Info.plist（手写文件，见文件头说明）----
+        INFOPLIST_FILE: FamilyBills/Support/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+
+        # ---- 资源 ----
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+        # ---- 设备 ----
+        TARGETED_DEVICE_FAMILY: "1"          # iPhone（Web 端主力设备；iPad 布局后续再开）
+        SUPPORTS_MACCATALYST: NO
+
+        # ---- 签名（默认：不签名）----
+        # GitHub Actions 的云端打包在命令行追加 CODE_SIGNING_ALLOWED=NO，
+        # 这里保持空的身份与 Manual 风格，保证本地 `xcodebuild` 不会被自动签名打断。
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+        PROVISIONING_PROFILE_SPECIFIER: ""
+
+    scheme:
+      configure: true
+      build:
+        targets:
+          FamilyBills: all
+          FamilyBillsTests: [test]
+      run:
+        config: Debug
+      test:
+        config: Debug
+        gatherCoverageData: false
+        targets:
+          - FamilyBillsTests
+      profile:
+        config: Release
+      analyze:
+        config: Debug
+      archive:
+        config: Release
+
+  # 单元测试（Swift Testing）：金额 / 日期解析 / 离线写队列 / 聊天窗口这些纯逻辑。
+  # 跑法：xcodebuild test -project FamilyBills.xcodeproj -scheme FamilyBills -destination 'platform=iOS Simulator,name=<模拟器名>'
+  FamilyBillsTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+
+    sources:
+      - path: FamilyBillsTests
+
+    dependencies:
+      - target: FamilyBills
+
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.wangmazi.familybills.tests
+        GENERATE_INFOPLIST_FILE: YES

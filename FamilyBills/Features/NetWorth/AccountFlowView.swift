@@ -1,0 +1,385 @@
+import SwiftUI
+
+// 任务 B5 · 账户流水明细（移植 Web 端 views/AccountFlowView.vue）
+// 月视图合并展示该账户的收支账目与转入转出——余额 = 期初 + 收入 − 支出 + 转入 − 转出。
+// 只读信息页：行点击不展开（账目详情在账单页）；收支 / 转账各取前 100 条，超出给截断提示。
+
+/// 流水合并行（收支 + 转账）
+struct FlowRow: Identifiable, Hashable {
+    let key: String
+    let date: String
+    let time: String
+    let label: String
+    let sub: String
+    /// 收支行 = 分类图标键；转支行 = nil
+    let icon: String?
+    let amount: Decimal
+    let positive: Bool
+    let isTransfer: Bool
+
+    var id: String { key }
+}
+
+/// 按日分组（日期倒序）
+struct FlowDayGroup: Identifiable {
+    let date: String
+    let rows: [FlowRow]
+
+    var id: String { date }
+}
+
+@MainActor
+@Observable
+final class AccountFlowModel {
+    let accountID: Int
+    var month: String
+    private(set) var account: Account?
+    private(set) var dayGroups: [FlowDayGroup] = []
+    /// 服务端按账户过滤的收支合计（不受 100 条截断影响）
+    private(set) var entryTotals: Totals?
+    private(set) var transferIn: Decimal = 0
+    private(set) var transferOut: Decimal = 0
+    private(set) var isTruncated = false
+    private(set) var isLoading = false
+    private(set) var loadError = ""
+
+    @ObservationIgnored private var generation = 0
+
+    init(accountID: Int) {
+        self.accountID = accountID
+        self.month = LedgerDate.currentMonth()
+    }
+
+    var title: String {
+        "流水 · " + (account?.name ?? "账户")
+    }
+
+    var balanceLabel: String {
+        guard let account else { return "" }
+        return (account.balance < 0 ? "当前欠款" : "当前余额") + " ¥" + Money.format(account.balance.absolute)
+    }
+
+    func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
+        isLoading = true
+        loadError = ""
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
+        do {
+            if account == nil {
+                let list = try await app.services.accounts.list()
+                account = list.first { $0.id == accountID }
+                if account == nil {
+                    loadError = "账户不存在或已被删除"
+                    return
+                }
+            }
+            let range = LedgerDate.monthRange(month)
+            // 两个请求并发。不用 Swift 的并发绑定（async-let）：它的子任务是 @Sendable 非隔离闭包，捕获不了 MainActor 隔离的 app；
+            // Task { } 继承当前的主线程隔离，请求挂起在网络 await 上，两个请求仍是并行的。
+            let entryTask = Task {
+                try await app.services.entries.list(
+                    EntryListQuery(start: range.start, end: range.end, accountId: accountID, size: 100)
+                )
+            }
+            let transferTask = Task {
+                try await app.services.accounts.transfers(
+                    start: range.start, end: range.end, accountID: accountID, size: 100
+                )
+            }
+            let entries = try await entryTask.value
+            let transfers = try await transferTask.value
+            guard request == generation else { return }
+            apply(entries: entries, transfers: transfers)
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            loadError = APIError.message(error)
+        }
+    }
+
+    private func apply(entries: EntriesPage, transfers: TransferPage) {
+        entryTotals = entries.totals
+        // 转账方向按本账户视角：转入 +、转出 −（转出实际扣减 = amount + fee）
+        transferIn = transfers.items
+            .filter { $0.inAccountId == accountID }
+            .reduce(0) { $0 + $1.amount }
+        transferOut = transfers.items
+            .filter { $0.outAccountId == accountID }
+            .reduce(0) { $0 + $1.amount + ($1.feeAmount ?? 0) }
+        isTruncated = entries.total > entries.items.count || transfers.total > transfers.items.count
+
+        var rows: [FlowRow] = entries.items.map { entry in
+            let joined = [entry.note, entry.memberNickname]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            return FlowRow(
+                key: "e\(entry.id)",
+                date: entry.occurredOn,
+                time: entry.occurredTime ?? "",
+                label: entry.categoryName,
+                sub: joined.isEmpty ? (entry.type == .expense ? "日常支出" : "一份收入") : joined,
+                icon: entry.categoryIcon,
+                amount: entry.amount,
+                positive: entry.type == .income,
+                isTransfer: false
+            )
+        }
+        rows.append(contentsOf: transfers.items.map { transfer in
+            let isOut = transfer.outAccountId == accountID
+            let joined = [transfer.note, transfer.memberNickname]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            let fallback = (isOut && transfer.feeAmount != nil) ? "含手续费" : "账户间转账"
+            return FlowRow(
+                key: "t\(transfer.id)",
+                date: transfer.occurredOn,
+                time: transfer.occurredTime ?? "",
+                label: isOut ? "转至 " + transfer.inAccountName : "来自 " + transfer.outAccountName,
+                sub: joined.isEmpty ? fallback : joined,
+                icon: nil,
+                amount: isOut ? transfer.amount + (transfer.feeAmount ?? 0) : transfer.amount,
+                positive: transfer.inAccountId == accountID,
+                isTransfer: true
+            )
+        })
+        // 日期倒序、同日按时刻倒序
+        rows.sort { lhs, rhs in
+            if lhs.date != rhs.date {
+                return lhs.date > rhs.date
+            }
+            return lhs.time > rhs.time
+        }
+        var groups: [FlowDayGroup] = []
+        for row in rows {
+            if let last = groups.last, last.date == row.date {
+                groups[groups.count - 1] = FlowDayGroup(date: last.date, rows: last.rows + [row])
+            } else {
+                groups.append(FlowDayGroup(date: row.date, rows: [row]))
+            }
+        }
+        dayGroups = groups
+    }
+}
+
+@MainActor
+struct AccountFlowView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model: AccountFlowModel
+
+    init(accountID: Int) {
+        _model = State(initialValue: AccountFlowModel(accountID: accountID))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
+                headerCard
+                if !model.loadError.isEmpty {
+                    AsyncStateView(kind: .error, title: "流水还没加载出来", message: model.loadError,
+                                   actionTitle: "重新加载",
+                                   action: { Task { await model.load(app) } })
+                } else if model.isLoading && model.dayGroups.isEmpty {
+                    AsyncStateView(kind: .loading, title: "正在加载流水")
+                } else if model.dayGroups.isEmpty {
+                    AsyncStateView(title: "这个月该账户没有流水", message: "收入、支出和转账都会出现在这里。")
+                } else {
+                    flowList
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+        }
+        .background(Theme.pageBackground)
+        .navigationTitle(model.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: model.month) {
+            await model.load(app)
+        }
+        .floatingControlsInset()
+    }
+
+    // MARK: - 头部卡
+
+    private var headerCard: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                if let account = model.account {
+                    CategoryIconView(name: account.icon, size: 22)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(model.account?.name ?? "…")
+                            .font(.body.weight(.semibold))
+                            .foregroundColor(Theme.textHeading)
+                            .lineLimit(1)
+                        if model.account?.type == .credit {
+                            StatusChip("信用卡", background: Theme.creditTagBackground, foreground: Theme.creditTag)
+                        }
+                        if model.account?.archived == true {
+                            // 显式写出默认色（subtleBackground / textSecondary），与真实声明的默认值一致
+                            StatusChip("已归档", background: Theme.subtleBackground, foreground: Theme.textSecondary)
+                        }
+                    }
+                    if !model.balanceLabel.isEmpty {
+                        Text(model.balanceLabel)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                }
+                Spacer(minLength: 8)
+            }
+            .privacyRedacted()
+            HStack {
+                Spacer(minLength: 0)
+                MonthPicker(month: $model.month, allowFuture: false)
+            }
+            summaryGrid
+        }
+        .padding(16)
+        .cardSurface()
+    }
+
+    /// 四格：本月支出 / 本月收入 / 本月转入 / 本月转出
+    private var summaryGrid: some View {
+        let cells: [(String, String)] = [
+            ("本月支出", "¥" + Money.format(model.entryTotals?.expense ?? 0)),
+            ("本月收入", "¥" + Money.format(model.entryTotals?.income ?? 0)),
+            ("本月转入", "+¥" + Money.format(model.transferIn)),
+            ("本月转出", "−¥" + Money.format(model.transferOut)),
+        ]
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(cells.indices, id: \.self) { index in
+                    summaryCell(cells[index].0, value: cells[index].1)
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    summaryCell(cells[0].0, value: cells[0].1)
+                    summaryCell(cells[1].0, value: cells[1].1)
+                }
+                HStack(alignment: .top, spacing: 8) {
+                    summaryCell(cells[2].0, value: cells[2].1)
+                    summaryCell(cells[3].0, value: cells[3].1)
+                }
+            }
+        }
+        .privacyRedacted()
+    }
+
+    private func summaryCell(_ label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+            Text(value)
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.insetBackground)
+        )
+    }
+
+    // MARK: - 流水列表
+
+    private var flowList: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(model.dayGroups) { group in
+                dayGroupView(group)
+            }
+            if model.isTruncated {
+                Text("本月流水较多，仅展示最近 100 条收支与 100 条转账；完整列表可用账单页的账户筛选查看。")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .cardSurface()
+    }
+
+    private func dayGroupView(_ group: FlowDayGroup) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(LedgerDate.dayLabel(group.date))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                Text(group.date)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textFaint)
+            }
+            .padding(.vertical, 6)
+            ForEach(group.rows) { row in
+                flowRowView(row)
+            }
+        }
+    }
+
+    private func flowRowView(_ row: FlowRow) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            flowIcon(row)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Theme.textHeading)
+                    .lineLimit(1)
+                Text(rowSub(row))
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Text((row.positive ? "+" : "−") + Money.format(row.amount))
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(row.positive ? Theme.income : Theme.text)
+        }
+        .padding(.vertical, 9)
+        .privacyRedacted()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 收支行 = 分类图标；转支行 = 中性底双向箭头
+    private func flowIcon(_ row: FlowRow) -> some View {
+        Group {
+            if let icon = row.icon {
+                CategoryIconView(name: icon, size: 18)
+            } else {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.textSecondary)
+                    .frame(width: 18 * 1.7, height: 18 * 1.7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18 * 0.32)
+                            .fill(Theme.subtleBackground)
+                    )
+            }
+        }
+    }
+
+    private func rowSub(_ row: FlowRow) -> String {
+        if row.time.isEmpty {
+            return row.sub
+        }
+        return row.sub + " · " + LedgerDate.timeLabel(row.time)
+    }
+}

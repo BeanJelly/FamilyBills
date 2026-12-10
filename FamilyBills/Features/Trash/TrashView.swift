@@ -1,0 +1,780 @@
+import SwiftUI
+
+// 任务 B3 · 回收站（移植 views/TrashView.vue，Route.trash 目的地）。
+// 类型 / 收付款人 / 删除人筛选 + 游标分页；恢复按普通 / 特殊回款分流：
+// 普通 = restoreEntry（DUPLICATE_SUSPECTED 确认后同 requestId + force 重试，按账目缓存命令），
+// 特殊回款 = settlement(sourceEntryId) → restoreRecovery。彻底删除 / 清空均需确认。
+
+/// 普通恢复的命令缓存：同一 requestId 贯穿 DUPLICATE_SUSPECTED 的 force 重试
+private struct RestoreCommand {
+    let version: Int
+    let requestID: String
+    var force: Bool
+}
+
+@MainActor
+@Observable
+final class TrashModel {
+    // 筛选（0 = 全部）
+    var typeSentinel = 0
+    var memberFilter = 0
+    var deleterFilter = 0
+
+    private(set) var result: TrashPage?
+    private(set) var items: [TrashEntry] = []
+    private(set) var isLoading = false
+    private(set) var isLoadingMore = false
+    private(set) var error = ""
+    /// 详情 Sheet 的条目（fetch trashEntry 后的最新数据）
+    private(set) var selected: TrashEntry?
+    private(set) var restoringID: Int?
+    private(set) var purgingID: Int?
+    private(set) var emptying = false
+    /// DUPLICATE_SUSPECTED 待确认的恢复目标
+    var duplicateTarget: TrashEntry?
+
+    @ObservationIgnored private var commands: [Int: RestoreCommand] = [:]
+    @ObservationIgnored private var generation = 0
+
+    var total: Int { result?.total ?? 0 }
+    var hasMore: Bool { result?.hasMore ?? false }
+
+    var typeFilter: EntryType? {
+        switch typeSentinel {
+        case 1: return .expense
+        case 2: return .income
+        default: return nil
+        }
+    }
+
+    // MARK: - 列表
+
+    @MainActor func load(_ app: AppModel, more: Bool = false) async {
+        if more {
+            guard !isLoading, !isLoadingMore, result?.hasMore == true else { return }
+        }
+        generation += 1
+        let request = generation
+        if more {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            isLoadingMore = false
+        }
+        error = ""
+        defer {
+            if request == generation {
+                isLoading = false
+                isLoadingMore = false
+            }
+        }
+        do {
+            let page = try await app.services.entries.trash(TrashQuery(
+                type: typeFilter,
+                memberId: memberFilter > 0 ? memberFilter : nil,
+                deletedBy: deleterFilter > 0 ? deleterFilter : nil,
+                cursor: more ? result?.nextCursor : nil,
+                size: 20))
+            guard request == generation else { return }
+            result = page
+            // 按 id 去重合并，保持出现顺序
+            var order: [Int] = []
+            var byID: [Int: TrashEntry] = [:]
+            if more {
+                for item in items where byID[item.id] == nil {
+                    order.append(item.id)
+                    byID[item.id] = item
+                }
+            }
+            for item in page.items where byID[item.id] == nil {
+                order.append(item.id)
+                byID[item.id] = item
+            }
+            items = order.compactMap { byID[$0] }
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            self.error = APIError.message(error)
+        }
+    }
+
+    /// 点击行：拉最新详情后打开弹层
+    @MainActor func openDetail(_ app: AppModel, entry: TrashEntry) async {
+        do {
+            selected = try await app.services.entries.trashEntry(id: entry.id)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    func closeDetail() {
+        selected = nil
+    }
+
+    // MARK: - 恢复
+
+    /// 确认弹层之后执行；普通 / 特殊回款分流（同 TrashView.vue 的 restore）
+    @MainActor func restore(_ app: AppModel, entry: TrashEntry) async {
+        guard restoringID == nil else { return }
+        let special = entry.businessKind != .normal
+        restoringID = entry.id
+        defer { restoringID = nil }
+        if special {
+            guard let sourceID = entry.sourceEntryId else {
+                app.toast.error("账目信息不完整，请刷新后再试")
+                return
+            }
+            do {
+                let settlement = try await app.services.settlement.settlement(entryID: sourceID)
+                let response = try await app.services.settlement.restoreRecovery(
+                    recoveryID: entry.id,
+                    recoveryVersion: entry.version,
+                    sourceVersion: settlement.sourceVersion)
+                selected = nil
+                app.toast.success(response.replayed ? "已确认恢复状态" : "退款已恢复")
+                app.dataChanged()
+                await load(app)
+            } catch {
+                if (error as? APIError)?.isCancelled == true { return }
+                app.toast.error(APIError.message(error))
+            }
+            return
+        }
+        var command = commands[entry.id]
+        if command == nil || command?.version != entry.version {
+            command = RestoreCommand(
+                version: entry.version,
+                requestID: UUID().uuidString.lowercased(),
+                force: false)
+            commands[entry.id] = command
+        }
+        guard let command else { return }
+        await runRestore(app, entry: entry, command: command)
+    }
+
+    /// 「已有相似账目」确认后：同一 requestId + force 重试
+    @MainActor func confirmDuplicateRestore(_ app: AppModel) async {
+        guard let entry = duplicateTarget else { return }
+        duplicateTarget = nil
+        guard var command = commands[entry.id] else { return }
+        guard restoringID == nil else { return }
+        command.force = true
+        commands[entry.id] = command
+        restoringID = entry.id
+        defer { restoringID = nil }
+        await runRestore(app, entry: entry, command: command)
+    }
+
+    @MainActor private func runRestore(_ app: AppModel, entry: TrashEntry,
+                                       command: RestoreCommand) async {
+        do {
+            let response = try await app.services.entries.restoreEntry(
+                id: entry.id,
+                version: command.version,
+                requestId: command.requestID,
+                force: command.force)
+            commands.removeValue(forKey: entry.id)
+            selected = nil
+            if response.currentState == "ACTIVE" {
+                app.toast.success(response.replayed ? "已确认这笔账处于有效状态" : "已恢复")
+                items.removeAll { $0.id == entry.id }
+                if let page = result {
+                    result = TrashPage(
+                        items: page.items,
+                        total: max(0, page.total - 1),
+                        nextCursor: page.nextCursor,
+                        hasMore: page.hasMore)
+                }
+            } else {
+                app.toast.show("上次恢复已完成，但这笔账后来又被删除；已刷新当前状态")
+            }
+            app.dataChanged()
+            await load(app)
+        } catch {
+            let api = error as? APIError
+            if api?.isCancelled == true { return }
+            if api?.code == "DUPLICATE_SUSPECTED" {
+                // 疑似重复：弹确认（同一 requestId 缓存不动），确认后 force 重试
+                duplicateTarget = entry
+                return
+            }
+            app.toast.error(APIError.message(error))
+            if let api, api.status == 409, api.code != "OPERATION_BUSY" {
+                commands.removeValue(forKey: entry.id)
+                selected = nil
+                await load(app)
+            }
+        }
+    }
+
+    // MARK: - 彻底删除 / 清空
+
+    @MainActor func purge(_ app: AppModel, entry: TrashEntry) async {
+        guard purgingID == nil else { return }
+        purgingID = entry.id
+        defer { purgingID = nil }
+        do {
+            try await app.services.entries.purgeEntry(id: entry.id)
+            selected = nil
+            items.removeAll { $0.id == entry.id }
+            if let page = result {
+                result = TrashPage(
+                    items: page.items,
+                    total: max(0, page.total - 1),
+                    nextCursor: page.nextCursor,
+                    hasMore: page.hasMore)
+            }
+            app.toast.success("已彻底删除")
+            app.dataChanged()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    @MainActor func emptyAll(_ app: AppModel) async {
+        guard !emptying, !items.isEmpty else { return }
+        emptying = true
+        defer { emptying = false }
+        do {
+            let outcome = try await app.services.entries.emptyTrash()
+            selected = nil
+            if outcome.skipped > 0 {
+                app.toast.success("已删除 " + String(outcome.purged) + " 笔，"
+                    + String(outcome.skipped) + " 笔被引用跳过")
+            } else {
+                app.toast.success("已清空 " + String(outcome.purged) + " 笔")
+            }
+            app.dataChanged()
+            await load(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+        }
+    }
+}
+
+// MARK: - 视图
+
+@MainActor struct TrashView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = TrashModel()
+    @State private var showEmptyConfirm = false
+
+    var body: some View {
+        List {
+            subtitleRow
+            filterRows
+            countRow
+            contentRows
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Theme.pageBackground)
+        .navigationTitle("回收站")
+        .floatingControlsInset()
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.load(app)
+        }
+        .onChange(of: model.typeSentinel) { _, _ in
+            Task { await model.load(app) }
+        }
+        .onChange(of: model.memberFilter) { _, _ in
+            Task { await model.load(app) }
+        }
+        .onChange(of: model.deleterFilter) { _, _ in
+            Task { await model.load(app) }
+        }
+        .sheet(item: Binding(
+            get: { model.selected },
+            set: { if $0 == nil { model.closeDetail() } }
+        )) { entry in
+            TrashDetailSheet(model: model, entry: entry)
+                .presentationDetents([.medium, .large])
+        }
+        .confirmationDialog("清空回收站？", isPresented: $showEmptyConfirm, titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                Task { await model.emptyAll(app) }
+            }
+            Button("再看看", role: .cancel) {}
+        } message: {
+            Text(emptyDialogMessage)
+        }
+    }
+
+    // MARK: - 头部与筛选
+
+    private var subtitleRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("误删的账目可随时恢复。")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textMuted)
+            }
+            Spacer(minLength: 12)
+            Image(systemName: "trash")
+                .font(.system(size: 22))
+                .foregroundColor(Theme.textFaint)
+                .accessibilityHidden(true)
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    private var filterRows: some View {
+        Group {
+            pickerRow("收支类型") {
+                Picker("收支类型", selection: Binding(
+                    get: { model.typeSentinel },
+                    set: { model.typeSentinel = $0 }
+                )) {
+                    Text("全部类型").tag(0)
+                    Text("支出").tag(1)
+                    Text("收入").tag(2)
+                }
+                .pickerStyle(.menu)
+            }
+            pickerRow("收付款人") {
+                Picker("收付款人", selection: Binding(
+                    get: { model.memberFilter },
+                    set: { model.memberFilter = $0 }
+                )) {
+                    Text("全部成员").tag(0)
+                    ForEach(app.session.members) { member in
+                        Text(member.nickname).tag(member.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            pickerRow("删除人") {
+                Picker("删除人", selection: Binding(
+                    get: { model.deleterFilter },
+                    set: { model.deleterFilter = $0 }
+                )) {
+                    Text("全部成员").tag(0)
+                    ForEach(app.session.members) { member in
+                        Text(member.nickname).tag(member.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+    }
+
+    private func pickerRow(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            picker()
+        }
+        .frame(minHeight: 40)
+    }
+
+    // MARK: - 计数行
+
+    @ViewBuilder
+    private var countRow: some View {
+        if model.result != nil {
+            HStack(alignment: .center, spacing: 10) {
+                Text("共 " + String(model.total) + " 笔已删除的账目")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                Spacer(minLength: 12)
+                if !model.items.isEmpty {
+                    Button(model.emptying ? "清空中…" : "清空回收站") {
+                        showEmptyConfirm = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.danger)
+                    .disabled(model.emptying)
+                }
+            }
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+        }
+    }
+
+    // MARK: - 列表主体 / 状态三件套
+
+    @ViewBuilder
+    private var contentRows: some View {
+        if !model.error.isEmpty && model.items.isEmpty {
+            AsyncStateView(
+                kind: .error,
+                title: "回收站还没加载出来",
+                message: model.error,
+                actionTitle: "重新加载",
+                action: {
+                    Task { await model.load(app) }
+                }
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } else if model.isLoading && model.items.isEmpty {
+            SkeletonListView()
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } else if model.items.isEmpty {
+            AsyncStateView(
+                kind: .empty,
+                title: "回收站是空的",
+                message: "删除的账目会在这里等你恢复。"
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } else {
+            ForEach(model.items) { entry in
+                Button {
+                    Task { await model.openDetail(app, entry: entry) }
+                } label: {
+                    TrashRow(entry: entry)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(Theme.text)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            }
+            if model.hasMore {
+                Button {
+                    Task { await model.load(app, more: true) }
+                } label: {
+                    Text(model.isLoadingMore ? "正在加载…" : "查看更多")
+                        .font(.footnote)
+                        .foregroundColor(Theme.primary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isLoadingMore)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
+            }
+        }
+    }
+
+    // MARK: - 清空确认文案
+
+    private var emptyDialogMessage: String {
+        "共 " + String(model.total) + " 笔将被永久删除（被退款/报销/对账单引用的自动跳过），不可恢复。"
+    }
+}
+
+// MARK: - 列表行
+
+@MainActor struct TrashRow: View {
+    let entry: TrashEntry
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            CategoryIconView(name: entry.categoryIcon, color: entry.categoryColor, size: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(entry.categoryName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textHeading)
+                        .lineLimit(1)
+                    if entry.businessKind != .normal {
+                        StatusChip(entry.businessKind.label,
+                                   background: Theme.primarySoft,
+                                   foreground: Theme.primary)
+                    }
+                }
+                Text(entry.occurredOn + " " + entry.timeText + " · " + (entry.noteText.isEmpty ? "无备注" : entry.noteText))
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                Text(metaLine)
+                    .font(.caption2)
+                    .foregroundColor(Theme.textFaint)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            MoneyText(entry.amount,
+                      sign: entry.type == .expense ? .expense : .income,
+                      colorized: true,
+                      font: .subheadline.weight(.semibold))
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundColor(Theme.textFaint)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    private var metaLine: String {
+        var text = entry.memberNickname + " · " + (entry.deletedByNickname ?? "") + "删除于 "
+        if let deletedAt = entry.deletedAt {
+            text += LedgerDate.timestamp(deletedAt)
+        }
+        return text
+    }
+}
+
+// MARK: - 已删除账目详情弹层
+
+@MainActor struct TrashDetailSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let model: TrashModel
+    let entry: TrashEntry
+    @State private var showRestoreConfirm = false
+    @State private var showPurgeConfirm = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.spacing) {
+                    hero
+                    fieldsCard
+                    EntryHistoryView(entryID: entry.id, active: true)
+                    actionsFooter
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .background(Theme.pageBackground)
+            .navigationTitle("已删除的账目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        model.closeDetail()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .disabled(model.restoringID != nil)
+                    .accessibilityLabel("关闭")
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.restoringID != nil)
+        .confirmationDialog(
+            entry.businessKind != .normal ? "恢复这笔退款？" : "恢复这笔账？",
+            isPresented: $showRestoreConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("恢复") {
+                Task { await model.restore(app, entry: entry) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(restoreDialogMessage)
+        }
+        .confirmationDialog("彻底删除？不可恢复", isPresented: $showPurgeConfirm, titleVisibility: .visible) {
+            Button("彻底删除", role: .destructive) {
+                Task { await model.purge(app, entry: entry) }
+            }
+            Button("保留", role: .cancel) {}
+        } message: {
+            Text(purgeDialogMessage)
+        }
+        .confirmationDialog("已有相似账目", isPresented: duplicateBinding, titleVisibility: .visible) {
+            Button("仍要恢复") {
+                Task { await model.confirmDuplicateRestore(app) }
+            }
+            Button("再看看", role: .cancel) {}
+        } message: {
+            Text("已存在金额、分类、付款人和日期都相同的账目。仍要恢复这笔吗？")
+        }
+    }
+
+    private var duplicateBinding: Binding<Bool> {
+        Binding(
+            get: { model.duplicateTarget != nil },
+            set: { if !$0 { model.duplicateTarget = nil } }
+        )
+    }
+
+    // MARK: - 恢复 / 彻底删除确认文案（普通与特殊回款不同）
+
+    private var restoreDialogMessage: String {
+        let amount = "¥" + Money.format(entry.amount)
+        if entry.businessKind != .normal {
+            return entry.businessKind.label + " " + amount + "（" + entry.occurredOn
+                + "）将重新占用可退额度，并计入到账期间的消费统计。"
+        }
+        return entry.categoryName + " " + amount + "（" + entry.occurredOn
+            + "）将恢复并计入发生日期所在期间的统计。"
+    }
+
+    private var purgeDialogMessage: String {
+        return entry.categoryName + " ¥" + Money.format(entry.amount) + "（" + entry.occurredOn
+            + "）及其操作历史将被永久删除，无法再恢复。"
+    }
+
+    // MARK: - Hero
+
+    private var hero: some View {
+        HStack(alignment: .center, spacing: 14) {
+            CategoryIconView(name: entry.categoryIcon, color: entry.categoryColor, size: 26)
+            VStack(alignment: .leading, spacing: 4) {
+                MoneyText(
+                    entry.amount,
+                    sign: entry.type == .expense ? .expense : .income,
+                    showsCurrency: true,
+                    colorized: true,
+                    font: .title.bold()
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                Text(heroCaption)
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var heroCaption: String {
+        var text = entry.categoryName + " · " + entry.type.label
+        if entry.businessKind != .normal {
+            text += " · " + entry.businessKind.label
+        }
+        return text
+    }
+
+    // MARK: - 字段区
+
+    private var fieldColumns: [GridItem] {
+        dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: 12)]
+            : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    }
+
+    private var fieldsCard: some View {
+        LazyVGrid(columns: fieldColumns, alignment: .leading, spacing: 14) {
+            fieldCell(
+                entry.type == .expense ? "支出人" : "收款人",
+                value: entry.memberNickname)
+            if let discount = entry.discountAmount {
+                fieldCellMoney("优惠券", value: discount)
+            }
+            if let sourceID = entry.sourceEntryId {
+                fieldCell("关联支出", value: "#" + String(sourceID))
+            }
+            fieldCell("发生时间", value: entry.occurredOn + " " + entry.timeText)
+            fieldCell(
+                "删除",
+                value: (entry.deletedByNickname ?? "") + " · " + deletedAtText)
+            fieldCell("录入", value: entry.createdByNickname)
+            if !entry.noteText.isEmpty {
+                fieldCell("备注", value: entry.noteText)
+                    .gridCellColumns(fieldColumns.count)
+            }
+        }
+        .padding(14)
+        .cardSurface()
+    }
+
+    private var deletedAtText: String {
+        if let deletedAt = entry.deletedAt {
+            return LedgerDate.timestamp(deletedAt)
+        }
+        return ""
+    }
+
+    private func fieldCell(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+            Text(value)
+                .font(.subheadline)
+                .foregroundColor(Theme.textHeading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func fieldCellMoney(_ title: String, value: Decimal) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+            MoneyText(value, showsCurrency: true, font: .subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 操作区
+
+    @ViewBuilder
+    private var actionsFooter: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                purgeButton
+                restoreButton
+            }
+        } else {
+            HStack(spacing: 10) {
+                purgeButton
+                restoreButton
+            }
+        }
+    }
+
+    private var purgeButton: some View {
+        Button {
+            showPurgeConfirm = true
+        } label: {
+            HStack(spacing: 6) {
+                if model.purgingID == entry.id {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "trash")
+                        .font(.footnote)
+                }
+                Text(model.purgingID == entry.id ? "删除中…" : "彻底删除")
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
+        .foregroundColor(Theme.danger)
+        .disabled(model.purgingID != nil || model.restoringID == entry.id)
+    }
+
+    private var restoreButton: some View {
+        Button {
+            showRestoreConfirm = true
+        } label: {
+            HStack(spacing: 6) {
+                if model.restoringID == entry.id {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white)
+                } else {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.footnote)
+                }
+                Text(model.restoringID == entry.id ? "恢复中…" : "恢复这笔账")
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.primary)
+        )
+        .foregroundColor(Theme.onPrimary)
+        .disabled(model.restoringID == entry.id || model.purgingID == entry.id)
+    }
+}

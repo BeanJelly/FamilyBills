@@ -1,0 +1,79 @@
+import SwiftUI
+import Foundation
+
+// 任务 A4 · 金额文本（docs/02-DESIGN-SYSTEM.md §6.4）
+// 金额一律走 Money 格式化；自动等宽数字 + 隐私打码。
+
+enum MoneySign: Hashable, Sendable { case none, expense, income }
+
+/// 金额文本：sign 前缀（.expense → "−"、.income → "+"）+（showsCurrency 时 "¥"）+ Money.format
+@MainActor struct MoneyText: View {
+    private let value: Decimal
+    private let sign: MoneySign
+    private let showsCurrency: Bool
+    private let colorized: Bool
+    private let font: Font
+
+    init(_ value: Decimal, sign: MoneySign = .none, showsCurrency: Bool = false,
+         colorized: Bool = false, font: Font = .body) {
+        self.value = value
+        self.sign = sign
+        self.showsCurrency = showsCurrency
+        self.colorized = colorized
+        self.font = font
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if sign == .expense { Text("−") }
+            if sign == .income { Text("+") }
+            if showsCurrency { Text("¥") }
+            Text(Money.format(value))
+        }
+        .font(font)
+        .monospacedDigit()
+        .foregroundColor(colorized ? amountColor : Theme.text)
+        .privacyRedacted()
+    }
+
+    /// Web 端约定（.income-text = 标题色）：账目金额不按收支着色，方向只用 + / − 表达
+    private var amountColor: Color {
+        Theme.textHeading
+    }
+}
+
+/// 数字滚动金额（contentTransition(.numericText())）；nil 显示 "—"；自带隐私打码
+@MainActor struct AnimatedMoneyText: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed: Decimal?
+    private let font: Font
+
+    init(value: Decimal?, font: Font = .largeTitle) {
+        _displayed = State(initialValue: value)
+        self.font = font
+    }
+
+    var body: some View {
+        Group {
+            if let displayed {
+                Text(Money.format(displayed))
+                    .contentTransition(.numericText())
+            } else {
+                Text("—")
+            }
+        }
+        .font(font)
+        .monospacedDigit()
+        .privacyRedacted()
+        .onChange(of: value) { _, newValue in
+            guard newValue != displayed else { return }
+            if reduceMotion {
+                displayed = newValue
+            } else {
+                withAnimation(.easeOut(duration: 0.45)) {
+                    displayed = newValue
+                }
+            }
+        }
+    }
+}

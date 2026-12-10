@@ -1,0 +1,326 @@
+import SwiftUI
+
+// 任务 A7 · 邀请加入页（移植 Web 端 views/JoinView.vue）
+// embedded == true：嵌在 AuthFlowView 的导航栈里（未登录深链进入），系统返回按钮回登录；
+// embedded == false：独立根级 Sheet（已登录时经邀请链接进入），右上角「关闭」。
+
+@MainActor struct JoinView: View {
+    @Environment(AppModel.self) private var app
+    let token: String
+    let embedded: Bool
+
+    @State private var preview: InvitationPreview?
+    @State private var loading = true
+    @State private var busy = false
+    @State private var joiningExisting = false
+    @State private var unavailable = ""
+    @State private var retryable = false
+    @State private var error = ""
+    @State private var existingError = ""
+    @State private var showAltForm = false
+    @State private var nickname = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var confirm = ""
+
+    var body: some View {
+        Group {
+            if embedded {
+                page
+            } else {
+                NavigationStack {
+                    page
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("关闭") {
+                                    app.sheets.dismiss()
+                                }
+                            }
+                        }
+                }
+            }
+        }
+        .task {
+            await loadInvitation()
+        }
+        .onChange(of: nickname) { _, newValue in
+            if newValue.count > 24 {
+                nickname = String(newValue.prefix(24))
+            }
+        }
+        .onChange(of: username) { _, newValue in
+            if newValue.count > 32 {
+                username = String(newValue.prefix(32))
+            }
+        }
+        .onChange(of: password) { _, newValue in
+            if newValue.count > 64 {
+                password = String(newValue.prefix(64))
+            }
+        }
+        .onChange(of: confirm) { _, newValue in
+            if newValue.count > 64 {
+                confirm = String(newValue.prefix(64))
+            }
+        }
+    }
+
+    // MARK: - 页面骨架
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                AuthHeader()
+                card
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+        }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: Theme.spacing) {
+            Circle()
+                .fill(Theme.primarySoft)
+                .frame(width: 52, height: 52)
+                .overlay {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                }
+            content
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if loading {
+            AsyncStateView(kind: .loading, title: "正在查看邀请",
+                           message: "马上就能一起记录生活了。")
+        } else if !unavailable.isEmpty {
+            if retryable {
+                AsyncStateView(kind: .error, title: "这个邀请暂时不能用",
+                               message: unavailable,
+                               actionTitle: "重新加载",
+                               action: {
+                                   Task { await loadInvitation() }
+                               })
+            } else {
+                AsyncStateView(kind: .error, title: "这个邀请暂时不能用",
+                               message: unavailable)
+            }
+        } else if let preview {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("一起记下我们的小日子")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Theme.textHeading)
+                    Text(preview.inviterNickname + " 邀请你加入「" + preview.familyName + "」")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if app.session.current != nil {
+                    joinedSection
+                } else {
+                    newAccountSection
+                }
+            }
+        }
+    }
+
+    // MARK: - 已登录：以当前账号加入，或展开注册表单
+
+    @ViewBuilder
+    private var joinedSection: some View {
+        let nicknameText = app.session.user?.nickname ?? ""
+        let familyText = app.session.family?.name ?? ""
+        Text("你已登录「" + nicknameText + "」（" + familyText + "）。")
+            .font(.footnote)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.subtleBackground)
+            )
+        Button {
+            Task { await joinWithCurrentAccount() }
+        } label: {
+            HStack(spacing: 8) {
+                if joiningExisting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.onPrimary)
+                }
+                Text(joiningExisting ? "正在加入…" : "以 " + nicknameText + " 加入这个家")
+                    .font(.body.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .disabled(joiningExisting || busy)
+        if !existingError.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(existingError)
+                if existingError.contains("已有数据") {
+                    Text("可先去「账单 → 更多 → 导出账单」备份数据，再回来处理。")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.danger)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        DisclosureGroup("改为创建新账号加入", isExpanded: $showAltForm) {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                joinField("昵称", text: $nickname, placeholder: "账本里怎么称呼你")
+                joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                joinField("密码", text: $password, placeholder: "至少 8 位")
+                joinField("确认密码", text: $confirm, placeholder: "再输入一次密码")
+                if !error.isEmpty {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    Task { await join() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if busy {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(busy ? "正在创建…" : "创建新账号并加入")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                .disabled(busy || joiningExisting)
+            }
+            .padding(.top, Theme.spacing)
+        }
+    }
+
+    // MARK: - 未登录：创建账号加入
+
+    @ViewBuilder
+    private var newAccountSection: some View {
+        joinField("昵称", text: $nickname, placeholder: "账本里怎么称呼你")
+        joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        joinField("密码", text: $password, placeholder: "至少 8 位")
+        joinField("确认密码", text: $confirm, placeholder: "再输入一次密码")
+        if !error.isEmpty {
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(Theme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Button {
+            Task { await join() }
+        } label: {
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.onPrimary)
+                }
+                Text(busy ? "正在加入…" : "加入我们的家")
+                    .font(.body.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .disabled(busy)
+    }
+
+    private func joinField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            TextField(placeholder, text: text)
+                .font(.body)
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
+        }
+    }
+
+    // MARK: - 数据
+
+    private func loadInvitation() async {
+        loading = true
+        unavailable = ""
+        do {
+            preview = try await app.services.auth.invitationPreview(token: token)
+        } catch {
+            let apiError = error as? APIError
+            unavailable = APIError.message(error)
+            retryable = apiError?.status != 410
+        }
+        loading = false
+    }
+
+    /// 未登录：创建新账号加入
+    private func join() async {
+        guard !busy else { return }
+        if password != confirm {
+            error = "两次输入的密码不一致"
+            return
+        }
+        busy = true
+        error = ""
+        defer { busy = false }
+        do {
+            let session = try await app.services.auth.join(token: token, input: JoinRequest(
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                nickname: nickname.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: password,
+                device: AppConfig.loginDevice
+            ))
+            finish(with: session)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            self.error = APIError.message(error)
+        }
+    }
+
+    /// 已登录：以当前账号加入（空壳单人家庭时解散自己的空账本）
+    private func joinWithCurrentAccount() async {
+        guard !busy, !joiningExisting else { return }
+        joiningExisting = true
+        existingError = ""
+        defer { joiningExisting = false }
+        do {
+            let session = try await app.services.auth.joinExisting(token: token, device: AppConfig.loginDevice)
+            finish(with: session)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            existingError = APIError.message(error)
+        }
+    }
+
+    private func finish(with session: Session) {
+        app.session.setSession(session)
+        app.router.pendingJoinToken = nil
+        if !embedded {
+            app.sheets.dismiss()
+        }
+        Task { await app.didSignIn() }
+    }
+}

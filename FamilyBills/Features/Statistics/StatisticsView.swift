@@ -1,0 +1,1048 @@
+import SwiftUI
+
+// 任务 B4 · 统计 Tab 首页（移植 StatisticsView.vue）。
+// 导航栏：principal = MonthPicker（月）/ 年份翻页（年）/「自定义区间」；trailing =「…」菜单。
+// 页面：维度卡 + 摘要（优惠券 / 环比同比 / 预算条 / 消费口径明细）+ 趋势 + 年模式附加面板
+// （年预算 / 两年对比 / 热力图 / 资金流向）+ 分类排行 + 成员（谁付的钱 / 钱为谁花）。
+
+@MainActor struct StatisticsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = StatisticsModel()
+
+    var body: some View {
+        @Bindable var model = model
+        scrollContent
+            .background(Theme.pageBackground)
+            .navigationTitle("收支统计")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { principalPicker }
+                ToolbarItem(placement: .topBarTrailing) { overflowMenu }
+            }
+            .task { await model.onAppear(app) }
+            .refreshable { await model.refresh(app) }
+            .onChange(of: model.queryKey) { _, _ in
+                model.queryDidChange()
+                Task { await model.reloadAll(app) }
+            }
+            .onChange(of: app.revision) { _, _ in
+                Task { await model.reloadAll(app) }
+            }
+            .sheet(item: $model.trendSelection) { trend in
+                CategoryTrendSheet(trend: trend, year: model.trendYear)
+            }
+            .sheet(item: $model.beneficiarySelection) { selection in
+                BeneficiaryDetailSheet(
+                    selection: selection,
+                    start: model.activeRange.start,
+                    end: model.activeRange.end,
+                    periodLabel: model.activeRange.label,
+                    memberID: scopeMemberID
+                )
+            }
+            .sensoryFeedback(.selection, trigger: model.mode)
+            .sensoryFeedback(.selection, trigger: model.scope)
+            .sensoryFeedback(.selection, trigger: model.trendView)
+    }
+
+    // MARK: - 页面骨架
+
+    private var scrollContent: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
+                dimensionCard
+                summarySection
+                if model.error != "" && model.current == nil {
+                    AsyncStateView(kind: .error, title: "统计暂时没加载出来", message: model.error,
+                                   actionTitle: "重新加载",
+                                   action: { Task { await model.load(app) } })
+                } else {
+                    noticeBanners
+                    panels
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+        }
+        .floatingControlsInset()
+    }
+
+    // MARK: - 导航栏
+
+    @ViewBuilder
+    private var principalPicker: some View {
+        switch model.mode {
+        case .month:
+            MonthPicker(month: $model.period, allowFuture: false)
+        case .year:
+            yearNavigator
+        case .custom:
+            Text("自定义区间")
+                .font(.subheadline)
+                .foregroundColor(Theme.text)
+        }
+    }
+
+    private var yearNavigator: some View {
+        HStack(spacing: 4) {
+            Button {
+                model.shift(-1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!model.canShift(-1))
+            .accessibilityLabel("上个统计年份")
+
+            Menu {
+                Picker("年份", selection: yearBinding) {
+                    ForEach(model.yearOptions, id: \.self) { year in
+                        Text("\(String(year)) 年").tag(year)
+                    }
+                }
+            } label: {
+                Text("\(String(model.trendYear)) 年")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.text)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .accessibilityLabel("选择年份")
+
+            Button {
+                model.shift(1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!model.canShift(1))
+            .accessibilityLabel("下个统计年份")
+        }
+        .glassCapsule()
+    }
+
+    private var yearBinding: Binding<Int> {
+        Binding(
+            get: { model.trendYear },
+            set: { model.setYear($0) }
+        )
+    }
+
+    private var overflowMenu: some View {
+        Menu {
+            Button {
+                Task { await model.refresh(app) }
+            } label: {
+                Label("刷新统计", systemImage: "arrow.clockwise")
+            }
+            Button {
+                app.router.open(.netWorth)
+            } label: {
+                Label("净资产", systemImage: "landmark")
+            }
+            Button {
+                app.router.open(.review(initialMonth: nil))
+            } label: {
+                Label("月度复盘", systemImage: "file.text.magnifyingglass")
+            }
+            Button {
+                app.router.open(.report(year: model.trendYear))
+            } label: {
+                Label("年度报告", systemImage: "chart.bar.doc.horizontal")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("更多操作")
+    }
+
+    // MARK: - 维度卡
+
+    private var dimensionCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            StatSegmentControl(items: ["按月", "按年", "自定义"], selection: modeIndexBinding)
+            StatSegmentControl(items: scopeLabels, selection: scopeIndexBinding)
+            if model.mode == .custom {
+                DateField("开始", date: customStartBinding, in: customStartRange)
+                DateField("结束", date: customEndBinding, in: customEndRange)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private var scopeLabels: [String] {
+        model.memberTabs(app).map { $0.label }
+    }
+
+    private var modeIndexBinding: Binding<Int> {
+        let all: [StatisticsMode] = [.month, .year, .custom]
+        return Binding(
+            get: { all.firstIndex(of: model.mode) ?? 0 },
+            set: { index in
+                if all.indices.contains(index) {
+                    model.mode = all[index]
+                }
+            }
+        )
+    }
+
+    private var scopeIndexBinding: Binding<Int> {
+        let tabs = model.memberTabs(app)
+        return Binding(
+            get: { tabs.firstIndex { $0.key == model.scope } ?? 0 },
+            set: { index in
+                if tabs.indices.contains(index) {
+                    model.scope = tabs[index].key
+                }
+            }
+        )
+    }
+
+    private var customStartBinding: Binding<Date> {
+        Binding(
+            get: { LedgerDate.parse(model.customStart) ?? Date() },
+            set: { model.customStart = LedgerDate.string(from: $0) }
+        )
+    }
+
+    private var customEndBinding: Binding<Date> {
+        Binding(
+            get: { LedgerDate.parse(model.customEnd) ?? Date() },
+            set: { model.customEnd = LedgerDate.string(from: $0) }
+        )
+    }
+
+    /// 区间下界 1900-01-01；开始不超过结束、结束不超过今天
+    private var customStartRange: ClosedRange<Date>? {
+        guard let lower = LedgerDate.parse("1900-01-01"),
+              let upper = LedgerDate.parse(model.customEnd) else { return nil }
+        return lower...upper
+    }
+
+    private var customEndRange: ClosedRange<Date>? {
+        guard let lower = LedgerDate.parse(model.customStart) else { return nil }
+        let today = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        return lower...max(today, lower)
+    }
+
+    // MARK: - 摘要
+
+    private var summarySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let discount = model.current?.totals.discountTotal, discount > 0 {
+                Text("本期优惠券抵扣 ¥" + Money.format(discount))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.income)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .privacyRedacted()
+            }
+            SummaryCards(
+                totals: model.current?.totals,
+                pending: model.pending,
+                expenseLabel: model.scopeLabel(app) + "支出"
+            )
+            if model.current != nil && !model.pending {
+                metaRow
+            }
+            budgetBar
+            consumptionDetail
+        }
+    }
+
+    @ViewBuilder
+    private var metaRow: some View {
+        HStack(spacing: 14) {
+            deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
+            deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
+            deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
+            if let count = model.current?.totals.count, count > 0 {
+                Text("\(String(count)) 笔")
+            }
+            if let dailyAvg = model.dailyAvg {
+                Text("日均 ¥" + Money.format(dailyAvg)).privacyRedacted()
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundColor(Theme.textMuted)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 2)
+        .privacyRedacted()
+    }
+
+    @ViewBuilder
+    private func deltaText(_ delta: StatDelta?, flatText: String, label: String) -> some View {
+        if let delta {
+            if delta.flat {
+                Text(flatText)
+                    .foregroundColor(Theme.textMuted)
+            } else {
+                let sign = delta.pct > 0 ? "+" : ""
+                Text((delta.up ? "↑ " : "↓ ") + label + " " + sign + String(delta.pct) + "%")
+                    .fontWeight(.semibold)
+                    .foregroundColor(delta.up ? Theme.danger : Theme.income)
+            }
+        }
+    }
+
+    /// 预算条：仅 月 + 家庭 + 当月
+    private var budgetBar: some View {
+        Group {
+            if let current = model.current, app.session.budgetTotal > 0,
+               model.mode == .month, case .family = model.scope,
+               model.period == LedgerDate.currentMonth() {
+                BudgetBar(
+                    budget: app.session.budgetTotal,
+                    spent: budgetSpent(current),
+                    carry: app.session.budgetCarry,
+                    onAdjust: { app.router.open(.budget) }
+                )
+                .padding(.horizontal, 2)
+            }
+        }
+    }
+
+    private func budgetSpent(_ current: Statistics) -> Decimal {
+        let net = current.totals.expense - (current.totals.refundIncome ?? 0)
+        return net < 0 ? 0 : net
+    }
+
+    /// 消费口径抵扣明细（有退款 / 报销抵扣时可展开）
+    @ViewBuilder
+    private var consumptionDetail: some View {
+        if let consumption = model.current?.consumption,
+           consumption.summary.refundReduction > 0 || consumption.summary.reimbursementReduction > 0 {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 24) {
+                        consumptionCell(title: "原始消费",
+                                        value: "¥" + Money.format(consumption.summary.grossExpense))
+                        consumptionCell(title: "退款已抵",
+                                        value: "−¥" + Money.format(consumption.summary.refundReduction))
+                        if consumption.summary.reimbursementReduction > 0 {
+                            consumptionCell(title: "报销已抵",
+                                            value: "−¥" + Money.format(consumption.summary.reimbursementReduction))
+                        }
+                    }
+                    Text("净支出按消费口径计算，退款、报销按到账期间抵扣；上方收支摘要按资金流统计。")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .privacyRedacted()
+            } label: {
+                HStack(spacing: 12) {
+                    Text("净支出 ¥" + Money.format(consumption.summary.netExpense))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                    Text("退款与报销抵扣明细")
+                        .font(.caption)
+                        .foregroundColor(Theme.primary)
+                }
+                .privacyRedacted()
+            }
+            .font(.caption)
+            .padding(.top, 6)
+        }
+    }
+
+    private func consumptionCell(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+            Text(value)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundColor(Theme.textSecondary)
+        }
+    }
+
+    // MARK: - 离线 / 行内错误
+
+    @ViewBuilder
+    private var noticeBanners: some View {
+        if let offlineSince = model.offlineSince, model.current != nil {
+            ErrorBanner(
+                message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
+                actionTitle: "重新加载",
+                action: { Task { await model.load(app) } }
+            )
+        } else if model.error != "" && model.current != nil {
+            ErrorBanner(
+                message: model.error + " 当前展示上次结果。",
+                actionTitle: "重试",
+                action: { Task { await model.load(app) } }
+            )
+        }
+    }
+
+    // MARK: - 面板流
+
+    private var panels: some View {
+        VStack(alignment: .leading, spacing: Theme.spacing) {
+            if model.mode != .custom {
+                trendPanel
+            }
+            if model.mode == .year {
+                yearlyBudgetPanel
+                comparePanel
+                heatmapPanel
+                fundFlowPanel
+            }
+            rankingPanel
+            memberPanel
+        }
+    }
+
+    // MARK: - 趋势面板（月 / 年）
+
+    private var trendPanel: some View {
+        PanelCard(
+            title: "\(String(model.trendYear)) 年收支趋势",
+            caption: model.trendView == .structure ? "净支出 · 分类构成" : "单位：元",
+            action: trendSegment
+        ) {
+            trendPanelContent
+        }
+    }
+
+    private var trendSegment: some View {
+        StatSegmentControl(items: ["总量", "结构"], selection: trendViewIndexBinding)
+    }
+
+    private var trendViewIndexBinding: Binding<Int> {
+        let all: [TrendViewMode] = [.total, .structure]
+        return Binding(
+            get: { all.firstIndex(of: model.trendView) ?? 0 },
+            set: { index in
+                if all.indices.contains(index) {
+                    model.trendView = all[index]
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var trendPanelContent: some View {
+        if model.pending {
+            SkeletonListView(rows: 4)
+        } else if let current = model.current,
+                  current.totals.expense == 0 && current.totals.income == 0 {
+            AsyncStateView(kind: .empty,
+                           title: "这段日子还没有收支",
+                           message: "记录一笔后，这里会出现全年的收支趋势。",
+                           actionTitle: "记一笔",
+                           action: { app.sheets.present(.editor(.newEntry)) })
+        } else if model.trendView == .structure && model.trends.isEmpty {
+            AsyncStateView(kind: .empty,
+                           title: "这一年还没有分类走势数据",
+                           message: "记几笔支出后，这里会显示各分类的净支出构成。",
+                           actionTitle: "记一笔",
+                           action: { app.sheets.present(.editor(.newEntry)) })
+        } else if let current = model.current {
+            if model.trendView == .total {
+                TrendChartView(months: current.months,
+                               highlightMonth: highlightMonthNumber,
+                               selectedMonth: $model.selectedMonth)
+            } else {
+                StructureChartView(series: model.structureSeries,
+                                   highlightMonth: highlightMonthNumber)
+            }
+            monthlyTable(current)
+        }
+    }
+
+    /// 月模式高亮当前查看月（0 = 不高亮）
+    private var highlightMonthNumber: Int {
+        model.mode == .month ? LedgerDate.monthNumber(of: model.period) : 0
+    }
+
+    /// 「查看完整月度数据」表格
+    private func monthlyTable(_ current: Statistics) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    tableCell("月份", alignment: .leading, isHeader: true)
+                    tableCell("收入", alignment: .trailing, isHeader: true)
+                    tableCell("支出", alignment: .trailing, isHeader: true)
+                }
+                .padding(.vertical, 6)
+                ForEach(current.months, id: \.month) { item in
+                    HStack {
+                        tableCell("\(String(item.month)) 月", alignment: .leading, isHeader: false)
+                        tableCell("¥" + Money.format(item.income), alignment: .trailing, isHeader: false)
+                        tableCell("¥" + Money.format(item.expense), alignment: .trailing, isHeader: false)
+                    }
+                    .padding(.vertical, 6)
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(Theme.borderLight)
+                            .frame(height: 1)
+                    }
+                }
+            }
+            .privacyRedacted()
+            .padding(.top, 6)
+        } label: {
+            Text("查看完整月度数据")
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(Theme.textSecondary)
+        }
+        .font(.subheadline)
+    }
+
+    private func tableCell(_ text: String, alignment: HorizontalAlignment, isHeader: Bool) -> some View {
+        Text(text)
+            .font(isHeader ? .caption : .caption)
+            .monospacedDigit()
+            .foregroundColor(isHeader ? Theme.textMuted : Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: alignment)
+    }
+
+    // MARK: - 年预算进度
+
+    @ViewBuilder
+    private var yearlyBudgetPanel: some View {
+        if let yearly = model.yearlyBudget, let total = yearly.total, total > 0 {
+            PanelCard(title: "\(String(model.trendYear)) 年预算进度",
+                      caption: "年初至今净支出 · 消费口径") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(yearlyMeta(yearly, total: total))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                        .privacyRedacted()
+                    ProgressBar(
+                        progress: Double(model.yearPct ?? 0) / 100,
+                        tint: (model.yearPct ?? 0) >= 100 ? Theme.danger : Theme.primary,
+                        height: 10
+                    )
+                    miniMonthBars(yearly)
+                }
+            }
+        }
+    }
+
+    private func yearlyMeta(_ yearly: BudgetYearly, total: Decimal) -> String {
+        var text = "年预算 ¥" + Money.format(total) + " · 已用 ¥" + Money.format(yearly.spentYtd)
+        if let pct = model.yearPct {
+            text += "（\(String(pct))%）"
+        }
+        return text
+    }
+
+    /// 月度迷你柱（纯 SwiftUI）
+    private func miniMonthBars(_ yearly: BudgetYearly) -> some View {
+        let values = (1...12).map { month -> Decimal in
+            yearly.months.first(where: { LedgerDate.monthNumber(of: $0.month) == month })?.netExpense ?? 0
+        }
+        let peak = values.reduce(Decimal(0)) { Swift.max($0, $1) }
+        return HStack(alignment: .bottom, spacing: 4) {
+            ForEach(1...12, id: \.self) { month in
+                let value = values[month - 1]
+                let fraction = peak > 0 ? (value / peak).doubleValue : 0
+                VStack(spacing: 2) {
+                    Spacer(minLength: 0)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(value > 0 ? Theme.primary.opacity(0.6) : Theme.subtleBackground)
+                        .frame(height: max(CGFloat(fraction) * 40, 2))
+                    Text("\(String(month))")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textFaint)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(height: 56)
+    }
+
+    // MARK: - 两年对比
+
+    @ViewBuilder
+    private var comparePanel: some View {
+        if !model.compareVisible.isEmpty {
+            PanelCard(
+                title: "\(String(model.trendYear)) 对比 \(String(model.trendYear - 1))",
+                caption: "分类支出 · 资金流口径",
+                action: compareDeltaChip
+            ) {
+                compareTable
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var compareDeltaChip: some View {
+        if let pct = model.compareTotalPct {
+            Text((pct > 0 ? "↑ +" : "↓ ") + String(pct) + "%")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+        }
+    }
+
+    private var compareTable: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                compareCell("分类", alignment: .leading, color: Theme.textMuted)
+                compareCell(String(model.trendYear - 1), alignment: .trailing, color: Theme.textMuted)
+                compareCell(String(model.trendYear), alignment: .trailing, color: Theme.textMuted)
+                compareCell("增减", alignment: .trailing, color: Theme.textMuted)
+                    .frame(width: 64, alignment: .trailing)
+            }
+            .padding(.vertical, 7)
+            ForEach(model.compareVisible) { category in
+                compareRow(category)
+            }
+        }
+    }
+
+    private func compareRow(_ category: YearCompareCategory) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Theme.categoryColor(category.color))
+                    .frame(width: 8, height: 8)
+                Text(category.name)
+                    .font(.caption)
+                    .foregroundColor(Theme.textHeading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            compareCell("¥" + Money.format(category.lastYear), alignment: .trailing,
+                        color: Theme.textSecondary)
+            compareCell("¥" + Money.format(category.thisYear), alignment: .trailing,
+                        color: Theme.textSecondary)
+            compareDeltaCell(category)
+        }
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+        }
+        .privacyRedacted()
+    }
+
+    @ViewBuilder
+    private func compareDeltaCell(_ category: YearCompareCategory) -> some View {
+        if category.lastYear > 0 {
+            let pct = Int(((category.thisYear - category.lastYear) / category.lastYear * 100)
+                .rounded(toPlaces: 0).doubleValue)
+            let sign = pct > 0 ? "+" : ""
+            Text(sign + String(pct) + "%")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+                .frame(width: 64, alignment: .trailing)
+        } else {
+            Text("新增")
+                .font(.caption2)
+                .foregroundColor(Theme.income)
+                .frame(width: 64, alignment: .trailing)
+        }
+    }
+
+    private func compareCell(_ text: String, alignment: HorizontalAlignment,
+                             color: Color) -> some View {
+        Text(text)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundColor(color)
+            .frame(maxWidth: .infinity, alignment: alignment)
+    }
+
+    // MARK: - 热力图
+
+    private var heatmapPanel: some View {
+        PanelCard(title: "全年记账热力图",
+                  caption: "按日支出深浅 · 全年 ¥" + Money.format(model.heatTotal)) {
+            if model.heatGrid.isEmpty {
+                Text("这一年还没有支出记录。")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textMuted)
+            } else {
+                HeatmapView(grid: model.heatGrid,
+                            max: model.heatMax,
+                            year: model.trendYear,
+                            totalExpense: model.heatTotal)
+            }
+        }
+    }
+
+    // MARK: - 资金流向
+
+    @ViewBuilder
+    private var fundFlowPanel: some View {
+        if let flow = model.flow, !flow.links.isEmpty {
+            PanelCard(title: "资金流向",
+                      caption: "收入分类 → 账户 → 支出分类 · 全年") {
+                FundFlowView(flow: flow, year: model.trendYear)
+            }
+        }
+    }
+
+    // MARK: - 分类排行
+
+    private var rankingPanel: some View {
+        PanelCard(title: "钱花在哪里", caption: rankingCaption) {
+            rankingContent
+        }
+    }
+
+    private var rankingCaption: String? {
+        guard let current = model.current else { return nil }
+        let scopeText = model.consumptionCategories != nil
+            ? "净支出（退款报销已抵）/ 占比"
+            : "支出金额 / 占比"
+        return "\(String(current.categories.count)) 个分类 · " + scopeText
+    }
+
+    @ViewBuilder
+    private var rankingContent: some View {
+        if model.pending {
+            SkeletonListView(rows: 4)
+        } else if let current = model.current, !current.categories.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(model.visibleCategories.enumerated()), id: \.element.id) { index, category in
+                    rankingRow(index, category)
+                }
+                if model.rankedCategories.count > 5 {
+                    toggleCategoriesButton
+                }
+            }
+        } else {
+            AsyncStateView(kind: .empty,
+                           title: "这段日子还没有支出",
+                           message: "记录一笔后，就能看见钱花在哪里。",
+                           actionTitle: "记一笔",
+                           action: { app.sheets.present(.editor(.newEntry)) })
+        }
+    }
+
+    private func rankingRow(_ index: Int, _ category: CategoryTotal) -> some View {
+        Button {
+            if let trend = model.trends.first(where: { $0.categoryId == category.categoryId }) {
+                model.trendSelection = trend
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                CategoryIconView(name: category.icon, color: category.color, size: 17)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(String(index + 1))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textMuted)
+                        Text(category.name)
+                            .font(.subheadline)
+                            .foregroundColor(Theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        rankingDelta(category)
+                        rankingBudgetChip(category)
+                        Spacer(minLength: 8)
+                        MoneyText(model.categoryFigure(category), font: .subheadline.weight(.semibold))
+                    }
+                    ProgressBar(
+                        progress: model.categoryPct(category) / 100,
+                        tint: Theme.categoryColor(category.color),
+                        height: 8
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(String(format: "%.1f", model.categoryPct(category)) + "%")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .frame(width: 40, alignment: .trailing)
+            }
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .privacyRedacted()
+    }
+
+    /// 环比小字：+¥x / −¥x（消费口径，1 月或无数据不显示）
+    @ViewBuilder
+    private func rankingDelta(_ category: CategoryTotal) -> some View {
+        if let delta = model.trendDelta(categoryID: category.categoryId) {
+            Text((delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute)).privacyRedacted()
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(delta.up ? Theme.danger : Theme.income)
+        }
+    }
+
+    /// 预算 chip「已用 n%」；≥100% 用危险色
+    @ViewBuilder
+    private func rankingBudgetChip(_ category: CategoryTotal) -> some View {
+        if let pct = model.categoryBudgetPct(app, categoryID: category.categoryId) {
+            let rounded = Int(pct.rounded())
+            StatusChip(
+                "已用 \(String(rounded))%",
+                background: rounded >= 100 ? Theme.dangerBackground : Theme.subtleBackground,
+                foreground: rounded >= 100 ? Theme.danger : Theme.textMuted
+            )
+        }
+    }
+
+    private var toggleCategoriesButton: some View {
+        Button {
+            withAnimation(.snappy) {
+                model.showAllCategories.toggle()
+            }
+        } label: {
+            Text(model.showAllCategories
+                    ? "收起分类"
+                    : "查看全部 \(String(model.rankedCategories.count)) 个分类")
+                .font(.footnote.weight(.medium))
+                .foregroundColor(Theme.primary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
+    }
+
+    // MARK: - 成员面板
+
+    private var memberPanel: some View {
+        PanelCard(title: "谁付的钱", caption: "按收付款人统计") {
+            memberPanelContent
+        }
+    }
+
+    @ViewBuilder
+    private var memberPanelContent: some View {
+        if model.pending {
+            SkeletonListView(rows: 2)
+        } else if let current = model.current {
+            VStack(alignment: .leading, spacing: 0) {
+                if current.members.isEmpty {
+                    Text("当前范围没有成员收支记录。")
+                        .font(.subheadline)
+                        .foregroundColor(Theme.textMuted)
+                        .padding(.vertical, 16)
+                } else {
+                    ForEach(current.members) { member in
+                        memberRow(member)
+                    }
+                }
+                beneficiarySection
+            }
+        }
+    }
+
+    private func memberRow(_ member: MemberTotal) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            AvatarView(
+                name: member.nickname,
+                tone: app.session.memberIndex(id: member.memberId) == 0 ? .owner : .partner,
+                size: 34
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(member.nickname)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Theme.textHeading)
+                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text("收入")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                    MoneyText(member.income, font: .caption)
+                        .foregroundColor(Theme.textMuted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text("支出")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                MoneyText(member.expense, font: .subheadline.weight(.semibold))
+            }
+        }
+        .padding(.vertical, 13)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+        }
+        .privacyRedacted()
+    }
+
+    // MARK: - 钱为谁花
+
+    @ViewBuilder
+    private var beneficiarySection: some View {
+        if let segments = model.beneficiarySegments(app) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("钱为谁花")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                    Text("点击查看明细")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 14)
+                BeneficiaryTrackView(segments: segments) { segment in
+                    model.beneficiarySelection = segment
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 6)], spacing: 6) {
+                    ForEach(segments) { segment in
+                        beneficiaryLegendItem(segment)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func beneficiaryLegendItem(_ segment: BeneficiarySegment) -> some View {
+        Button {
+            model.beneficiarySelection = segment
+        } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(segment.tone.color)
+                    .frame(width: 9, height: 9)
+                Text(segment.label)
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                MoneyText(segment.amount, font: .caption.weight(.semibold))
+                Text("\(String(Int(segment.pct.rounded())))%")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .frame(minWidth: 30, alignment: .trailing)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(Theme.subtleBackground)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看\(segment.label)支出明细，¥\(Money.format(segment.amount))，占 \(String(Int(segment.pct.rounded())))%")
+        .privacyRedacted()
+    }
+
+    // MARK: - 其他
+
+    private var scopeMemberID: Int? {
+        if case let .member(id) = model.scope { return id }
+        return nil
+    }
+}
+
+// MARK: - 分段控件
+
+/// 统计页分段（周期 / 维度 / 趋势视图）：inset 底 + 选中白底胶囊（同 Web statistics-seg）
+@MainActor struct StatSegmentControl: View {
+    let items: [String]
+    @Binding var selection: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(items.indices, id: \.self) { index in
+                let isSelected = selection == index
+                Button {
+                    selection = index
+                } label: {
+                    Text(items[index])
+                        .font(.caption)
+                        .fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundColor(isSelected ? Theme.textHeading : Theme.textMuted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(isSelected ? Theme.panel : Color.clear)
+                        )
+                        .frame(minHeight: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.insetBackground)
+        )
+    }
+}
+
+// MARK: - 钱为谁花占比条（Canvas 自绘 + 命中测试）
+
+@MainActor struct BeneficiaryTrackView: View {
+    let segments: [BeneficiarySegment]
+    var onSelect: (BeneficiarySegment) -> Void
+
+    /// 渲染时缓存的分段横向区间（命中测试用）
+    private final class HitBox {
+        var bounds: [(start: CGFloat, end: CGFloat, segment: BeneficiarySegment)] = []
+    }
+
+    @State private var hitBox = HitBox()
+
+    var body: some View {
+        Canvas { context, size in
+            var bounds: [(start: CGFloat, end: CGFloat, segment: BeneficiarySegment)] = []
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 6)
+            context.clip(to: track)
+            context.fill(track, with: .color(Theme.subtleBackground))
+            var x: CGFloat = 0
+            for segment in segments {
+                let width = size.width * CGFloat(segment.pct) / 100
+                if width > 0 {
+                    let rect = CGRect(x: x, y: 0, width: width, height: size.height)
+                    context.fill(Path(rect), with: .color(segment.tone.color))
+                }
+                bounds.append((start: x, end: x + width, segment: segment))
+                x += width
+            }
+            hitBox.bounds = bounds
+        }
+        .frame(height: 12)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            SpatialTapGesture().onEnded { value in
+                for bound in hitBox.bounds
+                where value.location.x >= bound.start && value.location.x <= bound.end {
+                    onSelect(bound.segment)
+                    break
+                }
+            }
+        )
+        .accessibilityLabel("钱为谁花占比条")
+    }
+}

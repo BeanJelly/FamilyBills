@@ -1,0 +1,387 @@
+import SwiftUI
+
+// 任务 B6 · 资金账户管理页（移植 Web 端 AccountManager.vue 列表 / 行操作 / 信用卡账单区）。
+// 失败回退缓存 accounts:<familyId>；写操作成功后重载并 app.dataChanged()。
+
+/// 离线缓存结构（键 accounts:<familyId>；仅本文件内使用）
+private struct AccountsCacheFile: Codable {
+    let accounts: [Account]
+    let bills: [CreditBill]
+}
+
+@MainActor
+@Observable
+final class AccountsModel {
+    private(set) var accounts: [Account] = []
+    private(set) var bills: [CreditBill] = []
+    private(set) var isLoading = false
+    /// 离线降级数据的时间；nil = 当前展示在线数据
+    private(set) var offlineSince: Date?
+    var successTick = 0
+    var errorTick = 0
+
+    @ObservationIgnored private var generation = 0
+
+    /// 账户合计（净额）：信用卡欠款为负数自动冲抵
+    var totalBalance: Decimal {
+        accounts.reduce(0) { $0 + $1.balance }
+    }
+
+    @MainActor func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
+        isLoading = true
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
+        let cacheKey = app.session.family?.id.map { "accounts:\($0)" }
+        do {
+            let nextAccounts = try await app.services.accounts.list()
+            guard request == generation else { return }
+            var nextBills: [CreditBill] = []
+            if nextAccounts.contains(where: { $0.type == .credit }) {
+                do {
+                    nextBills = try await app.services.accounts.creditBills()
+                } catch {
+                    // 账单请求失败不整体降级：沿用缓存里的旧账单（同 Web 端 catch）
+                    if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
+                        nextBills = cached.data.bills
+                    }
+                }
+            }
+            guard request == generation else { return }
+            accounts = nextAccounts
+            bills = nextBills
+            offlineSince = nil
+            if let cacheKey {
+                app.offlineCache.save(AccountsCacheFile(accounts: nextAccounts, bills: nextBills), key: cacheKey)
+            }
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
+                accounts = cached.data.accounts
+                bills = cached.data.bills
+                offlineSince = cached.savedAt
+            } else {
+                offlineSince = nil
+                app.toast.show(APIError.message(error))
+            }
+        }
+    }
+
+    /// 删除（无流水物理删除、有流水转归档）/ 恢复；成功后重载 + dataChanged
+    @MainActor func deleteOrRestore(_ app: AppModel, _ account: Account) async {
+        do {
+            if account.archived {
+                _ = try await app.services.accounts.restore(id: account.id)
+            } else {
+                try await app.services.accounts.delete(id: account.id)
+            }
+            await load(app)
+            app.dataChanged()
+            successTick += 1
+            if account.archived {
+                app.toast.success("已恢复")
+            } else if accounts.contains(where: { $0.id == account.id && $0.archived }) {
+                app.toast.success("已归档")
+            } else {
+                app.toast.success("已删除")
+            }
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.show(APIError.message(error))
+            errorTick += 1
+        }
+    }
+}
+
+@MainActor
+struct AccountsSettingsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = AccountsModel()
+    @State private var showForm = false
+    @State private var editingAccount: Account?
+    @State private var reconcileTarget: Account?
+    @State private var deleteTarget: Account?
+
+    var body: some View {
+        List {
+            Section {
+                EmptyView()
+            } header: {
+                Text("微信、支付宝、银行卡…按账户看余额")
+            }
+            if let offlineSince = model.offlineSince {
+                Section {
+                    ErrorBanner(message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
+                                actionTitle: "重新加载",
+                                action: { Task { await model.load(app) } })
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 0, trailing: 16))
+            }
+            if model.isLoading && model.accounts.isEmpty {
+                Section {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                }
+            } else if model.accounts.isEmpty {
+                Section {
+                    Text("还没有资金账户。把常用的微信、支付宝、储蓄卡加进来，记账时可以选择，也能记录账户间转账。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Section {
+                    ForEach(model.accounts) { account in
+                        accountRow(account)
+                    }
+                } footer: {
+                    totalFooter
+                }
+            }
+            if !model.bills.isEmpty {
+                Section("信用卡账单") {
+                    ForEach(model.bills) { bill in
+                        CreditBillCard(bill: bill) {
+                            app.sheets.present(.editor(.newTransfer(TransferSeed(inAccountID: bill.accountId, note: "信用卡还款"))))
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(Route.accounts.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    editingAccount = nil
+                    showForm = true
+                } label: {
+                    Label("添加", systemImage: "plus")
+                }
+            }
+        }
+        .task(id: app.revision) {
+            await model.load(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .sheet(isPresented: $showForm) {
+            AccountFormSheet(account: nil)
+        }
+        .sheet(item: $editingAccount) { account in
+            AccountFormSheet(account: account)
+        }
+        .sheet(item: $reconcileTarget) { account in
+            ReconcileSheet(account: account)
+        }
+        .confirmationDialog(deleteTitle, isPresented: deletePresented, titleVisibility: .visible) {
+            deleteButtons
+        } message: {
+            Text(deleteMessage)
+        }
+    }
+
+    // MARK: - 账户行
+
+    private func accountRow(_ account: Account) -> some View {
+        Button {
+            app.router.open(.accountFlow(accountID: account.id))
+        } label: {
+            HStack(spacing: 12) {
+                CategoryIconView(name: account.icon)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(account.name)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(account.archived ? Theme.textMuted : Theme.text)
+                            .lineLimit(1)
+                        if account.type == .credit {
+                            StatusChip("信用卡", background: Theme.creditTagBackground, foreground: Theme.creditTag)
+                        }
+                        if account.archived {
+                            StatusChip("已归档")
+                        }
+                    }
+                    Text(accountSubtitle(account))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                accountBalance(account)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                app.router.open(.accountFlow(accountID: account.id))
+            } label: {
+                Label("流水", systemImage: "list.bullet.rectangle")
+            }
+            .tint(Theme.primary)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                editingAccount = account
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            .tint(Theme.primary)
+            Button {
+                reconcileTarget = account
+            } label: {
+                Label("对账", systemImage: "scalemass")
+            }
+            .tint(Theme.warning)
+            Button {
+                deleteTarget = account
+            } label: {
+                Label(account.archived ? "恢复" : "删除",
+                      systemImage: account.archived ? "arrow.uturn.backward" : "trash")
+            }
+            .tint(account.archived ? Theme.primary : Theme.danger)
+        }
+        .contextMenu {
+            Button {
+                app.router.open(.accountFlow(accountID: account.id))
+            } label: {
+                Label("流水", systemImage: "list.bullet.rectangle")
+            }
+            Button {
+                reconcileTarget = account
+            } label: {
+                Label("对账", systemImage: "scalemass")
+            }
+            Button {
+                editingAccount = account
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            Button(role: account.archived ? nil : .destructive) {
+                deleteTarget = account
+            } label: {
+                Label(account.archived ? "恢复" : "删除",
+                      systemImage: account.archived ? "arrow.uturn.backward" : "trash")
+            }
+        }
+    }
+
+    /// 「账单日 x 日 · 还款日 y 日」或「期初 ¥…」+「对账 {时间}」
+    private func accountSubtitle(_ account: Account) -> String {
+        var parts: [String] = []
+        if account.type == .credit, let statementDay = account.statementDay {
+            parts.append("账单日 " + String(statementDay) + " 日 · 还款日 " + String(account.dueDay ?? 0) + " 日")
+        } else {
+            parts.append("期初 " + Money.signed(account.initialBalance))
+        }
+        if let reconciledAt = account.lastReconciledAt {
+            parts.append("对账 " + LedgerDate.timestamp(reconciledAt))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 欠款「欠款 ¥…」危险色；归档「归档」；其余「余额」signed
+    private func accountBalance(_ account: Account) -> some View {
+        Group {
+            if account.type == .credit && account.balance < 0 {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("欠款")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.danger)
+                    Text("¥" + Money.format(account.balance.absolute)).privacyRedacted()
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.danger)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(account.archived ? "归档" : "余额")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textMuted)
+                    Text(Money.signed(account.balance))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(account.balance < 0 ? Theme.danger : Theme.textHeading)
+                }
+            }
+        }
+        .privacyRedacted()
+    }
+
+    // MARK: - 合计
+
+    private var totalFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("账户合计（净额）")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                Text(Money.signed(model.totalBalance))
+                    .font(.footnote.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(model.totalBalance < 0 ? Theme.danger : Theme.textHeading)
+            }
+            .privacyRedacted()
+            Text("= 期初 + 收入 − 支出 + 转入 − 转出（信用卡欠款为负数自动冲抵）")
+                .font(.caption2)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: - 删除 / 恢复确认
+
+    private var deletePresented: Binding<Bool> {
+        Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        )
+    }
+
+    private var deleteTitle: String {
+        deleteTarget?.archived == true ? "恢复这个账户？" : "删除这个账户？"
+    }
+
+    private var deleteMessage: String {
+        if deleteTarget?.archived == true {
+            return "「" + (deleteTarget?.name ?? "") + "」恢复后可重新在记账时选择。"
+        }
+        return "没有关联流水的账户会被直接删除；已有流水的账户会转为归档（保留余额历史，记账时不再出现）。"
+    }
+
+    @ViewBuilder
+    private var deleteButtons: some View {
+        if let target = deleteTarget {
+            if target.archived {
+                Button("恢复") {
+                    deleteTarget = nil
+                    Task { await model.deleteOrRestore(app, target) }
+                }
+                Button("取消", role: .cancel) {}
+            } else {
+                Button("删除", role: .destructive) {
+                    deleteTarget = nil
+                    Task { await model.deleteOrRestore(app, target) }
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
+    }
+}

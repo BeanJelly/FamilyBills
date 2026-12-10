@@ -1,0 +1,215 @@
+import SwiftUI
+import Charts
+
+// 任务 B4 · 分类走势抽屉（移植 CategoryTrendDrawer.vue）：
+// 12 个月净支出折线（配方 (b)，当前月点加大）+ 全年累计 / 有账月均 / 峰值摘要 + 逐月明细。
+
+/// 折线图数据点
+private struct TrendPoint: Identifiable {
+    let index: Int
+    let label: String
+    let value: Decimal
+
+    var id: Int { index }
+}
+
+@MainActor struct CategoryTrendSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let trend: CategoryTrend
+    let year: Int
+
+    @State private var detailExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            summary
+            lineChart
+            monthlyDetail
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 20)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    // MARK: - 头部
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(Theme.categoryColor(trend.color))
+                .frame(width: 10, height: 10)
+            Text("\(trend.name) · \(String(year)) 年走势")
+                .font(.headline)
+                .foregroundColor(Theme.textHeading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭分类走势")
+        }
+    }
+
+    // MARK: - 三格摘要
+
+    private var summary: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            summaryCell(title: "全年累计", value: totalValue)
+            summaryCell(title: "有账月均", value: averageValue)
+            summaryCell(title: "最高 \(String(peakMonth)) 月", value: peakValue)
+        }
+    }
+
+    private func summaryCell(title: String, value: Decimal) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            MoneyText(value, font: .subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 折线图（配方 (b)，当前月点加大）
+
+    private var lineChart: some View {
+        Chart(points) { point in
+            AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+                .interpolationMethod(.catmullRom)
+                .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), .clear],
+                                                 startPoint: .top, endPoint: .bottom))
+            LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+                .interpolationMethod(.catmullRom)
+                .lineStyle(StrokeStyle(lineWidth: 2.5))
+                .foregroundStyle(Theme.primary)
+            // 当前月的点加大加深。写成修饰符里的三元而不是 Chart 内容里的 if：
+            // Chart 内容里的条件语句在部署目标低于 iOS 27 时有运行时崩溃风险（iOS 27 Release Notes「Swift Charts」）。
+            let isCurrentMonth = point.index + 1 == currentMonthNumber && year == LedgerDate.currentYear()
+            PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+                .foregroundStyle(isCurrentMonth ? Theme.primaryDark : Theme.primary)
+                .symbolSize(isCurrentMonth ? 60 : 30)
+        }
+        .chartXAxis {
+            AxisMarks(values: stride(from: 0, to: points.count, by: 2).map { Double($0) }) { value in
+                AxisValueLabel {
+                    if let i = value.as(Double.self), points.indices.contains(Int(i)) {
+                        Text(points[Int(i)].label)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks {
+                AxisGridLine().foregroundStyle(Theme.borderLight)
+                AxisValueLabel()
+            }
+        }
+        .frame(height: 190)
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - 逐月明细
+
+    private var monthlyDetail: some View {
+        DisclosureGroup(isExpanded: $detailExpanded) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(points) { point in
+                    row(point)
+                }
+            }
+            .padding(.vertical, 4)
+            Text("净支出按消费口径：退款、报销已抵扣，与分类预算同口径。")
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+        } label: {
+            Text("逐月明细")
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(Theme.textSecondary)
+        }
+        .font(.subheadline)
+        .padding(.top, 4)
+    }
+
+    private func row(_ point: TrendPoint) -> some View {
+        let fraction = peakValue > 0 ? (point.value / peakValue).doubleValue : 0
+        return HStack(alignment: .center, spacing: 12) {
+            Text("\(String(point.index + 1)) 月")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(Theme.textSecondary)
+                .frame(width: 42, alignment: .leading)
+            Capsule()
+                .fill(Theme.subtleBackground)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Theme.categoryColor(trend.color))
+                        .frame(width: max(CGFloat(fraction) * 120, point.value > 0 ? 2 : 0))
+                }
+                .frame(height: 7)
+            Spacer(minLength: 8)
+            Text(point.value > 0 ? "¥" + Money.format(point.value) : "—")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(point.value > 0 ? Theme.text : Theme.textMuted)
+        }
+        .padding(.vertical, 6)
+        .privacyRedacted()
+    }
+
+    // MARK: - 数据
+
+    private var points: [TrendPoint] {
+        trend.monthly.enumerated().map { index, value in
+            TrendPoint(index: index, label: "\(String(index + 1))月", value: value)
+        }
+    }
+
+    private var totalValue: Decimal {
+        trend.monthly.reduce(Decimal(0)) { $0 + $1 }
+    }
+
+    private var activeMonths: Int {
+        trend.monthly.filter { $0 > 0 }.count
+    }
+
+    private var averageValue: Decimal {
+        activeMonths > 0 ? totalValue / Decimal(activeMonths) : 0
+    }
+
+    private var peakIndex: Int {
+        var best = 0
+        for (index, value) in trend.monthly.enumerated() {
+            if value > (trend.monthly.indices.contains(best) ? trend.monthly[best] : 0) {
+                best = index
+            }
+        }
+        return best
+    }
+
+    private var peakMonth: Int { peakIndex + 1 }
+
+    private var peakValue: Decimal {
+        trend.monthly.indices.contains(peakIndex) ? trend.monthly[peakIndex] : 0
+    }
+
+    private var currentMonthNumber: Int {
+        LedgerDate.monthNumber(of: LedgerDate.currentMonth())
+    }
+}

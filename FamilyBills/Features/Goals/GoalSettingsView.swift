@@ -1,0 +1,649 @@
+import SwiftUI
+
+// 任务 B7 · 储蓄目标（移植 Web 端 views/settings/GoalSettingsView.vue）
+// 记录式进度追踪：只记「为这个目标存了多少」，不动资金流水；达成 = 累计存入 ≥ 目标金额。
+
+@MainActor
+@Observable
+final class GoalsModel {
+    var goals: [SavingsGoal] = []
+    var isLoading = false
+    var loadError = ""
+    var busy = false
+    var successTick = 0
+    var errorTick = 0
+
+    var activeGoals: [SavingsGoal] { goals.filter { !$0.archived } }
+    var archivedGoals: [SavingsGoal] { goals.filter { $0.archived } }
+
+    @MainActor func load(_ app: AppModel) async {
+        isLoading = true
+        loadError = ""
+        defer { isLoading = false }
+        do {
+            goals = try await app.services.savings.list()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            loadError = APIError.message(error)
+        }
+    }
+
+    /// 用接口返回的目标替换列表项
+    @MainActor func replaceGoal(_ updated: SavingsGoal) {
+        if let index = goals.firstIndex(where: { $0.id == updated.id }) {
+            goals[index] = updated
+        }
+    }
+
+    /// 存入（日期 ≤ 今天）；校验失败 → false + toast
+    @MainActor func contribute(_ app: AppModel, goal: SavingsGoal,
+                               amount: String, date: Date, note: String) async -> Bool {
+        let trimmed = amount.trimmingCharacters(in: .whitespaces)
+        guard Money.isValidAmount(trimmed) else {
+            app.toast.show("存入金额须为大于 0 的金额，最多两位小数", style: .warning)
+            return false
+        }
+        guard !busy else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            let updated = try await app.services.savings.contribute(
+                goalID: goal.id,
+                ContributionInput(amount: trimmed,
+                                  contributedOn: LedgerDate.string(from: date),
+                                  note: note.trimmingCharacters(in: .whitespacesAndNewlines)))
+            replaceGoal(updated)
+            successTick += 1
+            app.toast.success("已存入，离目标更近一步")
+            return true
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return false }
+            errorTick += 1
+            app.toast.error(APIError.message(error))
+            return false
+        }
+    }
+
+    /// 撤销一笔存入（进度相应减少）
+    @MainActor func removeContribution(_ app: AppModel, goal: SavingsGoal,
+                                       contribution: SavingsContribution) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let updated = try await app.services.savings.removeContribution(
+                goalID: goal.id, contributionID: contribution.id)
+            replaceGoal(updated)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    @MainActor func archive(_ app: AppModel, goal: SavingsGoal) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            replaceGoal(try await app.services.savings.archive(id: goal.id, version: goal.version))
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    @MainActor func restore(_ app: AppModel, goal: SavingsGoal) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            replaceGoal(try await app.services.savings.restore(id: goal.id, version: goal.version))
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.error(APIError.message(error))
+        }
+    }
+
+    /// 彻底删除（仅归档态，不可恢复）
+    @MainActor func delete(_ app: AppModel, goal: SavingsGoal) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await app.services.savings.delete(id: goal.id)
+            goals.removeAll { $0.id == goal.id }
+            successTick += 1
+            app.toast.success("目标已删除")
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            errorTick += 1
+            app.toast.error(APIError.message(error))
+        }
+    }
+}
+
+/// 本地 Sheet 的打开目标（goal 为 nil = 新建）
+struct GoalFormTarget: Identifiable, Hashable {
+    let goal: SavingsGoal?
+
+    var id: String { goal.map { "goal-" + String($0.id) } ?? "new" }
+}
+
+@MainActor
+struct GoalSettingsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = GoalsModel()
+
+    // —— 表单 Sheet（goal 为 nil = 新建）——
+    @State private var formTarget: GoalFormTarget?
+
+    // —— 行内存入表单 ——
+    @State private var contributingID: Int?
+    @State private var contributionAmount = ""
+    @State private var contributionDate = Date()
+    @State private var contributionNote = ""
+
+    // —— 存入历史展开状态 ——
+    @State private var historyOpen: Set<Int> = []
+
+    // —— 确认弹层目标 ——
+    @State private var archiving: SavingsGoal?
+    @State private var deletingGoal: SavingsGoal?
+    @State private var undoing: (goal: SavingsGoal, contribution: SavingsContribution)?
+
+    /// 今天 00:00（Asia/Shanghai 口径）
+    private var todayDate: Date {
+        LedgerDate.parse(LedgerDate.today()) ?? Date()
+    }
+
+    /// 存入日期可选范围：1900-01-01 … 今天
+    private var contributionDateRange: ClosedRange<Date> {
+        let start = LedgerDate.parse("1900-01-01") ?? todayDate
+        return start ... todayDate
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
+                PanelCard(title: "储蓄目标",
+                          caption: "共同存钱的小目标，记进度不动钱",
+                          systemImage: "piggy.bank",
+                          action: newGoalButton) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("只在这里记「为这个目标存了多少」作为进度追踪；真正的资金移动（比如转去储蓄卡）请照常用「转账」记账，两边互不影响。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if model.isLoading && model.goals.isEmpty {
+                            AsyncStateView(kind: .loading, title: "正在加载目标")
+                        } else if !model.loadError.isEmpty && model.goals.isEmpty {
+                            ErrorBanner(message: model.loadError,
+                                        actionTitle: "重试",
+                                        action: { Task { await model.load(app) } })
+                        } else if model.goals.isEmpty {
+                            emptyState
+                        } else {
+                            ForEach(model.activeGoals) { goal in
+                                goalItem(goal)
+                            }
+                            archivedSection()
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+        }
+        .background(Theme.pageBackground)
+        .navigationTitle(Route.goals.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: app.revision) {
+            await model.load(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .sheet(item: $formTarget) { target in
+            GoalFormSheet(goal: target.goal)
+        }
+        .confirmationDialog(
+            archiving.map { "归档「\($0.name)」？" } ?? "归档目标？",
+            isPresented: Binding(
+                get: { archiving != nil },
+                set: { if !$0 { archiving = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("归档") {
+                if let archiving {
+                    Task { await model.archive(app, goal: archiving) }
+                }
+                self.archiving = nil
+            }
+            Button("取消", role: .cancel) { archiving = nil }
+        } message: {
+            Text("归档后从主列表移除，可在「已归档」中查看与恢复。")
+        }
+        .confirmationDialog(
+            deletingGoal.map { "彻底删除「\($0.name)」？" } ?? "彻底删除目标？",
+            isPresented: Binding(
+                get: { deletingGoal != nil },
+                set: { if !$0 { deletingGoal = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("彻底删除", role: .destructive) {
+                if let deletingGoal {
+                    Task { await model.delete(app, goal: deletingGoal) }
+                }
+                self.deletingGoal = nil
+            }
+            Button("取消", role: .cancel) { deletingGoal = nil }
+        } message: {
+            if let goal = deletingGoal {
+                Text(deleteMessage(goal))
+            }
+        }
+        .confirmationDialog("撤销这笔存入？", isPresented: Binding(
+            get: { undoing != nil },
+            set: { if !$0 { undoing = nil } }
+        ), titleVisibility: .visible) {
+            Button("撤销存入", role: .destructive) {
+                if let undoing {
+                    Task { await model.removeContribution(app, goal: undoing.goal,
+                                                          contribution: undoing.contribution) }
+                }
+                self.undoing = nil
+            }
+            Button("取消", role: .cancel) { undoing = nil }
+        } message: {
+            Text("撤销后目标进度会相应减少。")
+        }
+    }
+
+    // MARK: - 头部「新建目标」
+
+    private var newGoalButton: some View {
+        Button {
+            formTarget = GoalFormTarget(goal: nil)
+        } label: {
+            Label("新建目标", systemImage: "plus")
+                .font(.footnote.weight(.semibold))
+        }
+        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+    }
+
+    // MARK: - 空态
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Text("还没有共同目标。旅行、装修、买大件……定一个金额，每次存一点，进度条看得见的踏实。")
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                formTarget = GoalFormTarget(goal: nil)
+            } label: {
+                Label("定第一个目标", systemImage: "plus")
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
+    // MARK: - 目标项
+
+    @ViewBuilder
+    private func goalItem(_ goal: SavingsGoal) -> some View {
+        let achieved = isAchieved(goal)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(goal.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.textHeading)
+                        .lineLimit(1)
+                    if achieved {
+                        StatusChip("已达成", background: Theme.primarySoft, foreground: Theme.primary)
+                    }
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 2) {
+                    Button {
+                        formTarget = GoalFormTarget(goal: goal)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("编辑目标")
+                    Button {
+                        archiving = goal
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(model.busy)
+                    .accessibilityLabel("归档目标")
+                }
+            }
+            ProgressBar(progress: progressPct(goal) / 100,
+                        tint: achieved ? Theme.memberOwner : Theme.primary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    MoneyText(goal.contributedTotal, showsCurrency: true,
+                              font: .subheadline.weight(.semibold))
+                    Text("/")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                    MoneyText(goal.targetAmount, showsCurrency: true, font: .subheadline)
+                    Text("\(Int(progressPct(goal).rounded()))%")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                }
+                if let targetOn = goal.targetOn, let days = daysLeft(targetOn), !achieved {
+                    Text(targetDateLine(targetOn, days: days))
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if achieved {
+                    Text("目标已达成，继续存入也照常累计。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.primary)
+                }
+            }
+            if let note = goal.note, !note.isEmpty {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            foot(goal)
+            if contributingID == goal.id {
+                contributeForm(goal)
+            }
+            if historyOpen.contains(goal.id), let contributions = goal.contributions,
+               !contributions.isEmpty {
+                historyList(goal, contributions: contributions)
+            }
+        }
+        .padding(.vertical, 6)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+                .opacity(model.activeGoals.first?.id == goal.id ? 0 : 1)
+        }
+    }
+
+    // MARK: - 底部操作（记一笔存入 / 存入历史）
+
+    private func foot(_ goal: SavingsGoal) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            if contributingID != goal.id {
+                Button {
+                    openContribute(goal)
+                } label: {
+                    Label("记一笔存入", systemImage: "piggy.bank")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Theme.subtleBackground))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.text)
+                .disabled(model.busy)
+            }
+            if let contributions = goal.contributions, !contributions.isEmpty {
+                Spacer(minLength: 8)
+                Button {
+                    toggleHistory(goal)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("存入历史（\(contributions.count)）")
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
+                            .rotationEffect(.degrees(historyOpen.contains(goal.id) ? 180 : 0))
+                    }
+                    .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textSecondary)
+            }
+        }
+    }
+
+    // MARK: - 行内存入表单
+
+    private func contributeForm(_ goal: SavingsGoal) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AmountField("金额", text: $contributionAmount)
+            DateField("日期", date: $contributionDate, in: contributionDateRange)
+            HStack {
+                Text("备注")
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 12)
+                TextField("选填，如这个月的结余", text: $contributionNote)
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack(spacing: 10) {
+                Spacer(minLength: 8)
+                Button("取消") {
+                    contributingID = nil
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+                Button {
+                    Task {
+                        if await model.contribute(app, goal: goal, amount: contributionAmount,
+                                                  date: contributionDate, note: contributionNote) {
+                            closeContribute()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.busy {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.busy ? "存入中…" : "确认存入")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .disabled(model.busy)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
+    }
+
+    // MARK: - 存入历史
+
+    private func historyList(_ goal: SavingsGoal,
+                             contributions: [SavingsContribution]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(contributions) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(item.contributedOn)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            MoneyText(item.amount, showsCurrency: true, font: .caption)
+                            if let note = item.note, !note.isEmpty {
+                                Text("· " + note)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.textMuted)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Text(item.createdByNickname)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textFaint)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        undoing = (goal: goal, contribution: item)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .disabled(model.busy)
+                    .accessibilityLabel("撤销存入 " + item.contributedOn)
+                }
+                .padding(.vertical, 7)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
+            }
+        }
+    }
+
+    // MARK: - 已归档
+
+    @ViewBuilder
+    private func archivedSection() -> some View {
+        if !model.archivedGoals.isEmpty {
+            Text("已归档（\(model.archivedGoals.count)）")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.textMuted)
+                .padding(.top, 4)
+            ForEach(model.archivedGoals) { goal in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(goal.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.textHeading)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button {
+                            deletingGoal = goal
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .disabled(model.busy)
+                        .accessibilityLabel("删除目标")
+                        Button("恢复") {
+                            Task { await model.restore(app, goal: goal) }
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primary)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 44)
+                        .disabled(model.busy)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        MoneyText(goal.contributedTotal, showsCurrency: true, font: .caption)
+                        Text("/")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textSecondary)
+                        MoneyText(goal.targetAmount, showsCurrency: true, font: .caption)
+                    }
+                    .opacity(0.65)
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    // MARK: - 派生值
+
+    /// 0–100（目标为 0 时按 1 算，避免除零）
+    private func progressPct(_ goal: SavingsGoal) -> Double {
+        let target = goal.targetAmount == 0 ? Decimal(1) : goal.targetAmount
+        let pct = goal.contributedTotal / target * 100
+        return min(pct.doubleValue, 100)
+    }
+
+    private func isAchieved(_ goal: SavingsGoal) -> Bool {
+        goal.contributedTotal >= goal.targetAmount
+    }
+
+    /// 目标日倒计时（按 Asia/Shanghai 的日历日）
+    private func daysLeft(_ targetOn: String) -> Int? {
+        guard let target = LedgerDate.parse(targetOn),
+              let today = LedgerDate.parse(LedgerDate.today()) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = LedgerDate.shanghai
+        return calendar.dateComponents([.day], from: today, to: target).day
+    }
+
+    /// 「目标日期 12 月 31 日 · 还有 n 天 / · 已到期」
+    private func targetDateLine(_ targetOn: String, days: Int) -> String {
+        let parts = targetOn.split(separator: "-")
+        let dateText: String
+        if parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) {
+            dateText = "目标日期 \(month) 月 \(day) 日"
+        } else {
+            dateText = "目标日期 " + targetOn
+        }
+        if days >= 0 {
+            return dateText + " · 还有 \(days) 天"
+        }
+        return dateText + " · 已到期"
+    }
+
+    /// 「目标与其 全部存入记录（共 ¥x） / 记录 将一起删除，不可恢复。」
+    private func deleteMessage(_ goal: SavingsGoal) -> String {
+        let detail = goal.contributedTotal > 0
+            ? "全部存入记录（共 ¥" + Money.format(goal.contributedTotal) + "）"
+            : "记录"
+        return "目标与其 " + detail + "将一起删除，不可恢复。"
+    }
+
+    // MARK: - 行内表单开关
+
+    private func openContribute(_ goal: SavingsGoal) {
+        contributingID = goal.id
+        contributionAmount = ""
+        contributionDate = todayDate
+        contributionNote = ""
+    }
+
+    private func closeContribute() {
+        contributingID = nil
+        contributionAmount = ""
+        contributionNote = ""
+    }
+
+    private func toggleHistory(_ goal: SavingsGoal) {
+        if historyOpen.contains(goal.id) {
+            historyOpen.remove(goal.id)
+        } else {
+            historyOpen.insert(goal.id)
+        }
+    }
+}

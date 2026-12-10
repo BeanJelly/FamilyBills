@@ -1,0 +1,503 @@
+import SwiftUI
+
+// 任务 B8 · 订阅与财务日历（移植 views/SubscriptionsView.vue，Route.subscriptions 目的地）。
+// 上半页 = 周期规则聚合（固定成本总览 / 即将扣款，后端实时算）；
+// 下半页 = 财务日历（周一起始；周期扣款 / 信用卡账单日与还款日 / 储蓄目标日；不可翻到未来月）。
+
+// MARK: - 页面模型
+
+@MainActor
+@Observable
+final class SubscriptionsModel {
+    private(set) var overview: SubscriptionsOverview?
+    private(set) var rules: [Recurring] = []
+    private(set) var accounts: [Account] = []
+    private(set) var goals: [GoalBrief] = []
+    private(set) var isLoading = false
+    private(set) var error = ""
+    /// 财务日历当前月份（yyyy-MM，不可晚于当月）
+    var calendarMonth = LedgerDate.currentMonth()
+
+    @ObservationIgnored private var generation = 0
+
+    /// 即将扣款：daysUntil >= 0 的前 8 条（服务端已按倒计时排序）
+    var upcoming: [SubscriptionItem] {
+        Array((overview?.items ?? []).filter { $0.daysUntil >= 0 }.prefix(8))
+    }
+
+    /// 并发加载：订阅总览（失败 = 整页错误）+ 周期规则 / 账户 / 储蓄目标（失败按空数组）
+    @MainActor func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
+        isLoading = true
+        error = ""
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
+        do {
+            // 并发发起四个请求。不用 Swift 的并发绑定（async-let）：它的子任务是 @Sendable 非隔离闭包，捕获不了 MainActor 隔离的 app；
+            // Task { } 会继承当前的主线程隔离，请求真正挂起在网络 await 上，四个请求仍是并行的。
+            let subsTask = Task { try await app.services.entries.subscriptionsOverview() }
+            let ruleTask = Task { try await app.services.recurring.list() }
+            let accountTask = Task { try await app.services.accounts.list() }
+            let goalTask = Task { try await app.services.savings.list() }
+            let overviewValue = try await subsTask.value
+            let rulesValue = (try? await ruleTask.value) ?? []
+            let accountsValue = (try? await accountTask.value) ?? []
+            let goalsValue = (try? await goalTask.value) ?? []
+            guard request == generation else { return }
+            overview = overviewValue
+            rules = rulesValue
+            accounts = accountsValue
+            goals = goalsValue.map { goal in
+                GoalBrief(id: goal.id, name: goal.name, targetOn: goal.targetOn)
+            }
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            self.error = APIError.message(error)
+        }
+    }
+
+    /// 月份切换；不可早于 1900-01、不可晚于当月
+    @MainActor func shiftCalendar(_ offset: Int) {
+        let next = LedgerDate.shiftMonth(calendarMonth, offset)
+        if next >= "1900-01" && next <= LedgerDate.currentMonth() {
+            calendarMonth = next
+        }
+    }
+
+    // MARK: - 财务日历事件
+
+    /// 生效中周期规则的当月扣款日 + 未归档信用卡的账单日 / 还款日 + 落在当月的储蓄目标日
+    @MainActor func calendarEvents() -> [FinanceCalendarEvent] {
+        var events: [FinanceCalendarEvent] = []
+        let month = calendarMonth
+        for rule in rules where rule.active {
+            guard let plan = RecurringMath.plan(rule) else { continue }
+            for entry in plan.upcoming where entry.due.hasPrefix(month) {
+                var label = rule.categoryName
+                if !rule.noteText.isEmpty {
+                    label += " · " + rule.noteText
+                }
+                label += " ¥" + Money.format(rule.amount)
+                events.append(FinanceCalendarEvent(
+                    date: entry.due, kind: "recurring", label: label, colorHex: rule.categoryColor))
+            }
+        }
+        let days = LedgerDate.daysInMonth(month)
+        for account in accounts where !account.archived && account.type == .credit {
+            if let statementDay = account.statementDay, statementDay >= 1 {
+                events.append(FinanceCalendarEvent(
+                    date: month + "-" + paddedDay(min(statementDay, days)),
+                    kind: "statement", label: account.name + " 账单日", colorHex: nil))
+            }
+            if let dueDay = account.dueDay, dueDay >= 1 {
+                events.append(FinanceCalendarEvent(
+                    date: month + "-" + paddedDay(min(dueDay, days)),
+                    kind: "due", label: account.name + " 还款日", colorHex: nil))
+            }
+        }
+        for goal in goals {
+            if let targetOn = goal.targetOn, targetOn.hasPrefix(month) {
+                events.append(FinanceCalendarEvent(
+                    date: targetOn, kind: "goal",
+                    label: "目标「" + goal.name + "」到期", colorHex: nil))
+            }
+        }
+        return events.sorted { $0.date < $1.date }
+    }
+
+    /// 本月事件列表（按 label 去重，保持出现顺序）
+    @MainActor func calendarEventList() -> [FinanceCalendarEvent] {
+        var seen: Set<String> = []
+        var result: [FinanceCalendarEvent] = []
+        for event in calendarEvents() where seen.insert(event.label).inserted {
+            result.append(event)
+        }
+        return result
+    }
+}
+
+// MARK: - 日历事件（纯数据）
+
+/// kind：recurring 周期扣款 / statement 账单日 / due 还款日 / goal 储蓄目标日
+struct FinanceCalendarEvent: Hashable {
+    let date: String
+    let kind: String
+    let label: String
+    let colorHex: String?
+}
+
+/// 两位日期（1 → "01"）
+private func paddedDay(_ day: Int) -> String {
+    day >= 10 ? String(day) : "0" + String(max(day, 0))
+}
+
+// MARK: - 页面
+
+@MainActor struct SubscriptionsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = SubscriptionsModel()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                if !model.error.isEmpty {
+                    ErrorBanner(message: model.error, actionTitle: "重试", action: {
+                        Task { await model.load(app) }
+                    })
+                }
+                if let overview = model.overview {
+                    overviewPanel(overview)
+                    upcomingPanel
+                    FinanceCalendar(model: model)
+                } else if model.isLoading {
+                    SkeletonListView(rows: 4)
+                } else if model.error.isEmpty {
+                    AsyncStateView(
+                        kind: .empty,
+                        title: "还没有固定支出数据",
+                        message: "去「周期账单」添加房租/订阅等固定支出后，这里会给出总览与日历。"
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .background(Theme.pageBackground)
+        .navigationTitle(Route.subscriptions.title)
+        .floatingControlsInset(single: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.load(app)
+        }
+    }
+
+    // MARK: - 固定成本总览
+
+    private func overviewPanel(_ overview: SubscriptionsOverview) -> some View {
+        PanelCard(title: "固定成本总览", caption: "周期账单实时聚合 · 月化为近似口径") {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("每月固定支出")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                    Text("¥" + Money.format(overview.monthlyExpense))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundColor(Theme.primaryDark)
+                        .privacyRedacted()
+                    Text("年合计 ¥" + Money.format(overview.yearlyExpense))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                        .privacyRedacted()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("周期收入")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                    Text("¥" + Money.format(overview.monthlyIncome))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textHeading)
+                        .privacyRedacted()
+                    Text("月化等价")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("生效规则")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                    Text(String(overview.activeCount))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textHeading)
+                    Text("条周期账单")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: - 即将扣款
+
+    private var upcomingPanel: some View {
+        PanelCard(title: "即将扣款",
+                  caption: "按倒计时排序 · 共 " + String(model.upcoming.count) + " 条",
+                  systemImage: "repeat") {
+            if model.upcoming.isEmpty {
+                Text("还没有生效的周期账单。去「周期账单」添加房租/订阅等固定支出。")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(model.upcoming) { item in
+                        upcomingRow(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func upcomingRow(_ item: SubscriptionItem) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(String(item.categoryName.prefix(1)))
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(Theme.categoryColor(item.categoryColor))
+                .frame(width: 36, height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Theme.categoryColor(item.categoryColor).opacity(0.16))
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(item.categoryName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textHeading)
+                    if let note = item.note, !note.isEmpty {
+                        Text(" · " + note)
+                            .font(.caption)
+                            .foregroundColor(Theme.textMuted)
+                    }
+                }
+                .lineLimit(1)
+                Text((item.nextDue ?? "") + " · " + frequencyLabel(item))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("¥" + Money.format(item.amount))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textHeading)
+                    .privacyRedacted()
+                Text(countdownLabel(item.daysUntil))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(item.daysUntil <= 3 ? Theme.danger : Theme.textMuted)
+            }
+        }
+        .privacyRedacted()
+    }
+
+    // MARK: - 频率 / 倒计时文案
+
+    /// 每月 / 每周 / 每年 / 每 N 天
+    private func frequencyLabel(_ item: SubscriptionItem) -> String {
+        if item.frequency == APIConstants.frequencyWeekly { return "每周" }
+        if item.frequency == APIConstants.frequencyYearly { return "每年" }
+        if item.frequency == APIConstants.frequencyInterval {
+            return "每 " + (item.intervalDays.map(String.init) ?? "?") + " 天"
+        }
+        return "每月"
+    }
+
+    private func countdownLabel(_ days: Int) -> String {
+        if days == 0 { return "今天" }
+        if days == 1 { return "明天" }
+        return String(days) + " 天后"
+    }
+}
+
+// MARK: - 财务日历（文件内私有视图）
+
+@MainActor
+private struct FinanceCalendar: View {
+    let model: SubscriptionsModel
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+    }
+
+    var body: some View {
+        PanelCard(title: "财务日历", caption: "扣款 · 账单/还款 · 目标日",
+                  systemImage: "calendar", action: switcher) {
+            VStack(alignment: .leading, spacing: 8) {
+                weekHeader
+                grid
+                legend
+                eventList
+            }
+        }
+    }
+
+    // MARK: - 月份切换
+
+    private var switcher: some View {
+        HStack(alignment: .center, spacing: 2) {
+            Button {
+                model.shiftCalendar(-1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(Theme.textSecondary)
+            Text(model.calendarMonth)
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+                .frame(minWidth: 64)
+            Button {
+                model.shiftCalendar(1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(Theme.textSecondary)
+            .disabled(model.calendarMonth >= LedgerDate.currentMonth())
+        }
+    }
+
+    // MARK: - 网格
+
+    private var weekHeader: some View {
+        LazyVGrid(columns: columns, spacing: 4) {
+            ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { name in
+                Text(name)
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var grid: some View {
+        let month = model.calendarMonth
+        let lead = weekdayIndex(month + "-01")
+        let days = LedgerDate.daysInMonth(month)
+        var byDate: [String: [FinanceCalendarEvent]] = [:]
+        for event in model.calendarEvents() {
+            byDate[event.date, default: []].append(event)
+        }
+        let today = LedgerDate.today()
+        return LazyVGrid(columns: columns, spacing: 4) {
+            ForEach(0..<(lead + days), id: \.self) { index in
+                cell(index, month: month, lead: lead, byDate: byDate, today: today)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(_ index: Int, month: String, lead: Int,
+                      byDate: [String: [FinanceCalendarEvent]], today: String) -> some View {
+        if index < lead {
+            Text("")
+                .font(.caption2)
+                .frame(maxWidth: .infinity, minHeight: 40)
+        } else {
+            let day = index - lead + 1
+            let date = month + "-" + paddedDay(day)
+            let dayEvents = byDate[date] ?? []
+            VStack(alignment: .leading, spacing: 3) {
+                Text(String(day))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textSecondary)
+                HStack(alignment: .center, spacing: 4) {
+                    ForEach(Array(dayEvents.prefix(4).enumerated()), id: \.offset) { _, event in
+                        Circle()
+                            .fill(dotColor(event))
+                            .frame(width: 7, height: 7)
+                    }
+                }
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(date == today ? Theme.primary.opacity(0.1) : Theme.insetBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(date == today ? Theme.primary : Color.clear, lineWidth: 1.5)
+            )
+        }
+    }
+
+    /// 周一 = 0 … 周日 = 6
+    private func weekdayIndex(_ date: String) -> Int {
+        let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        return names.firstIndex(of: LedgerDate.weekdayLabel(date)) ?? 0
+    }
+
+    /// 周期扣款 = 分类色（缺省主色）；目标日 = 收入色；账单日 / 还款日 = 危险色
+    private func dotColor(_ event: FinanceCalendarEvent) -> Color {
+        switch event.kind {
+        case "recurring": return Theme.categoryColor(event.colorHex)
+        case "goal": return Theme.income
+        default: return Theme.danger
+        }
+    }
+
+    // MARK: - 图例与本月事件
+
+    private var legend: some View {
+        HStack(alignment: .center, spacing: 12) {
+            legendItem(color: Theme.primary, label: "周期扣款")
+            legendItem(color: Theme.danger, label: "信用卡")
+            legendItem(color: Theme.income, label: "储蓄目标")
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
+    }
+
+    private func legendItem(color: Color, label: String) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+        }
+    }
+
+    private var eventList: some View {
+        let events = model.calendarEventList()
+        return Group {
+            if !events.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider()
+                    ForEach(events, id: \.self) { event in
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(dayLabel(event.date))
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundColor(Theme.textMuted)
+                                .frame(width: 36, alignment: .leading)
+                            Text(event.label)
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// "2026-12-05" → "5 日"
+    private func dayLabel(_ date: String) -> String {
+        let day = Int(date.suffix(2)) ?? 0
+        return String(day) + " 日"
+    }
+}

@@ -1,0 +1,200 @@
+# 04 · 开发者约定（每个 worker 必读、必守）
+
+> 你在一个**没有 Xcode 的 Windows 机器**上写 Swift，**无法编译**。所以：
+> **只用你有 100% 把握存在的 API；拿不准就换更基础的写法，或去读仓库里已有的同类实现。**
+
+## 0. 开工前的固定动作
+
+1. 通读本文件与 `02-DESIGN-SYSTEM.md`（设计系统、API 速查）。
+2. 读你的任务规格（`docs/specs/<任务号>-*.md`）指定的契约文档章节与 Web 源文件。
+3. **先看再写**：同一仓库里别人负责的类型，一律先 `Grep` / `Read` 真实声明再调用（签名以源码为准，文档与源码不一致时在汇报里指出）。
+
+## 1. 硬性规则
+
+| # | 规则 |
+| --- | --- |
+| 1 | 只创建 / 修改规格里「你负责的文件」。**不要动** `docs/`、`project.yml`、`.github/`、`tools/`、`FamilyBills/Support/`、`FamilyBills/Resources/`，也不要动别的任务的文件。 |
+| 2 | 不运行任何 `git` 命令；不生成 `.xcodeproj`；不创建规格之外的文件。 |
+| 3 | 不引入第三方依赖；不 `import WebKit`；不用 `UIViewRepresentable` 包网页。允许的 import：`SwiftUI` `Foundation` `Charts` `PhotosUI` `UIKit` `LocalAuthentication` `Network` `CryptoKit` `ImageIO` `AVKit` `UniformTypeIdentifiers` `CoreGraphics` `AuthenticationServices`（仅 B10 明确允许时）。 |
+| 4 | 所有 `@Observable` 类、Service、`XxxModel` 标 `@MainActor`；DTO 用契约里的现成类型，不重复定义。 |
+| 5 | UI 文案**逐字沿用** Web 端中文（去对应的 `.vue` / `.ts` 里抄）。 |
+| 6 | 组件只用 `02-DESIGN-SYSTEM.md` §6 列出的；颜色只用 `Theme.*`；不写字面量颜色（白色 `Color.white` / `.clear` / 渐变两端除外）。 |
+| 7 | API 调用只走 `app.services.xxx`（契约 `01b §3`）。需要契约外的接口 → 在**自己的文件**里写 `extension XxxService { func … }`，并在汇报里列出。 |
+| 8 | 禁止：`try!`、`as!`、`fatalError`、`Timer`、`DispatchQueue.main`、`Task.detached`、`actor`、`@unchecked Sendable`、`TODO/FIXME`、强制解包 `!`（除 `@FocusState` 的 `Bool?` 等语言要求的写法）、`async let` / 任务组（`withTaskGroup` 等：子任务是 `@Sendable` 非隔离闭包，捕获不了 MainActor 隔离的 `app` / model；需要并发请求时写成 `let t = Task { try await app.services.xxx() }` 再 `try await t.value`）、`assumeIsolated`、`nonisolated(unsafe)`、`@preconcurrency import`。 |
+| 9 | 每个 `@Observable` 类里「不需要驱动 UI 的成员」（任务句柄、代数计数器）加 `@ObservationIgnored`。 |
+| 10 | 修改已有文件只用「整文件重写」或精确的小范围替换，不要把文件截断。 |
+| 11 | **所有 View 结构体一律写成 `@MainActor struct XxxView: View`**（含 `@MainActor private struct …`）。原因：工程是 `SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated`，Swift 6 下只有 `body` 是主线程隔离的，结构体里其它方法（如 `private func load() async`、`func displayName(_:)`）默认 nonisolated，一旦访问 `@State` / `@Environment` / Model / AppModel 就编译失败。标了 `@MainActor` 后全部成员都是主线程隔离。`UIViewRepresentable` / `UIViewControllerRepresentable` 的包装结构体除外（不要给它们加 `@MainActor`，其 Coordinator 也不要）。 |
+| 12 | **耗时的同步工作不放主线程**：读文件、JSON / CSV 解析、图片解码 / 压缩 / 转 JPEG、大数组排序分组。写法：放进一个**非隔离的 `static func xxxInBackground(…) async`**（返回值必须 `Sendable`），调用处 `await`。本工程是默认 nonisolated，这类函数会自动到后台执行；不要用 `Task.detached`。现成的：`FileReading.readInBackground`、`ImageCompression.*InBackground`、`CSVImportParser.parseInBackground`。 |
+| 13 | **隐私模式**：凡是手拼的金额文本（`Text("¥" + Money.format(…))`、`Text(… + Money.signed(…))` 等）都要在 `Text` 上紧跟 `.privacyRedacted()`（`Text` 与 `Text` 用 `+` 拼接时加在整句外面）。`MoneyText` 自带打码，不用再加。由 `ImageRenderer` 渲染的视图（环境里没有 AppModel）不能加。 |
+| 14 | **新写 Tab 级页面**（不是弹层）时，最外层的 `List` / `ScrollView` 要加 `.floatingControlsInset()`（右下角有聊天 + 「记一笔」两个悬浮按钮）或 `.floatingControlsInset(single: true)`（只有聊天按钮），否则滚到底时最后一行会被悬浮按钮挡住。 |
+| 15 | **盖住一切的层（应用锁、隐私遮罩）不能放在根视图的 overlay 上**：`.sheet` / `.fullScreenCover` / 系统分享面板都显示在它之上。统一走 `App/PrivacyShield.swift` 的顶层窗口。 |
+| 16 | **`Chart { … }` 的内容里（含 `ForEach` 的内容闭包）不写 `if` / `switch`**：工程用 iOS 27 SDK 编译、部署目标是 26.0，iOS 27 Release Notes 说这种写法在部署目标低于 27.0 时有运行时崩溃风险。「可选的一个图元」用 `ForEach(一个数组)` 表达；「同一个图元按条件变样」把条件写进修饰符的三元表达式。照抄 `02-DESIGN-SYSTEM.md` §5 的配方 (a)(b)。 |
+| 17 | 双指缩放用 `MagnifyGesture()`，倍率写 `value.magnification`；旋转用 `RotateGesture()`，角度写 `value.rotation`。手势的取值是结构体，不能直接当 `CGFloat` 用；`MagnificationGesture` / `RotationGesture` 在 iOS 27 起弃用，不要用。 |
+| 18 | **自定义 `init` 里给 `@State` 赋初值**：声明处不写初值，`init` 里写 `_x = State(initialValue: …)`（仓库里现有 15 处都是这个写法，在 Xcode 27 的 `@State` 宏下可以编译）。声明处已经带初值的 `@State`，不要在 `init` 里再赋值（Xcode 27 下部分写法不再编译）；`@State` 不和别的属性包装器 / 宏写在同一个声明上；初值表达式要能一眼看出类型（不要写 `.constant(…)`、不带类型标注的 `[]` 这类靠推断的写法）。 |
+
+## 2. Swift 6 写法要点（照抄即可，不要发挥）
+
+```swift
+// ✅ 页面模型：依赖通过方法参数传入（@State 初始化时拿不到环境）
+@MainActor
+@Observable
+final class BudgetModel {
+    var total = ""
+    var isLoading = false
+    var loadError = ""
+    var successTick = 0
+    var errorTick = 0
+    @ObservationIgnored private var loadedOnce = false
+
+    func load(_ app: AppModel) async { … }
+    func save(_ app: AppModel) async { … }
+}
+
+// ✅ 页面（View 结构体必须 @MainActor）
+@MainActor
+struct BudgetSettingsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var model = BudgetModel()
+
+    var body: some View {
+        Form { /* … */ }
+            .navigationTitle(Route.budget.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await model.load(app) }
+            .onChange(of: app.revision) { _, _ in
+                Task { await model.reloadIfLoaded(app) }
+            }
+            .sensoryFeedback(.success, trigger: model.successTick)
+            .sensoryFeedback(.error, trigger: model.errorTick)
+    }
+}
+
+// ✅ 调接口 + 错误处理
+func save(_ app: AppModel) async {
+    formError = ""
+    isSaving = true
+    defer { isSaving = false }
+    do {
+        try await app.services.budgets.save(month: scope, request)
+        app.session.invalidateBudget()
+        await app.session.loadBudget(force: true)
+        successTick += 1
+        app.toast.success("默认预算已保存")
+    } catch {
+        if (error as? APIError)?.isCancelled == true { return }
+        errorTick += 1
+        formError = APIError.message(error)
+    }
+}
+
+// ✅ 确认弹层
+.confirmationDialog("删除这笔账目？", isPresented: $confirmDelete, titleVisibility: .visible) {
+    Button("确认删除", role: .destructive) { Task { await model.remove(app, entry) } }
+    Button("保留账目", role: .cancel) {}
+} message: {
+    Text("\(entry.categoryName) ¥\(Money.format(entry.amount))，删除后不再计入收支统计。")
+}
+
+// ✅ 状态三件套
+if model.isLoading && model.items.isEmpty {
+    SkeletonListView()
+} else if let error = model.loadError, model.items.isEmpty {
+    AsyncStateView(kind: .error, title: "账单还没加载出来", message: error,
+                   actionTitle: "重新加载", action: { Task { await model.load(app) } })
+} else if model.items.isEmpty {
+    AsyncStateView(kind: .empty, title: "这个范围里还没有记录", message: "换个日期、分类或成员再看看。",
+                   actionTitle: "清除筛选", action: { model.resetFilters() })
+} else {
+    /* 列表 */
+}
+
+// ✅ 分页：最后一行出现时加载下一页
+List {
+    ForEach(model.items) { item in row(item) }
+    if model.hasNext {
+        Color.clear.frame(height: 1)
+            .task { await model.loadMore(app) }
+    }
+}
+.listStyle(.plain)
+.floatingControlsInset()
+
+// ✅ 打开 / 关闭根级 Sheet
+Button("记一笔") { app.sheets.present(.editor(.newEntry)) }
+Button { app.sheets.replace(with: .editor(.editEntry(entry))) } label: { Text("编辑") }
+Button { app.sheets.dismiss() } label: { Image(systemName: "xmark") }   // 根级 Sheet 的关闭按钮
+
+// ✅ 本地 Sheet（某个页面自己弹出的）
+@State private var showForm = false
+.sheet(isPresented: $showForm) { AccountFormSheet(account: nil) }      // 内部用 @Environment(\.dismiss)
+
+// ✅ 循环等待（轮询）：放在 .task { } 里，视图消失时自动取消；不要用 Timer
+while !Task.isCancelled {
+    try? await Task.sleep(for: .seconds(30))
+    await sync(app)
+}
+```
+
+**易错点**
+
+* `Decimal`：比较 `<` `==`、加减乘都可直接用；转 `Double` 用 `doubleValue`；**不要** `Decimal(someDouble)`。
+* `String` 拼接里有可选项：先 `?? ""`。`Int` → `String(n)`。
+* `onChange(of:) { oldValue, newValue in }`（两个参数）；`.task(id:)` 首次出现也会执行——需要「仅变化时刷新」用 `onChange`。
+* `List` 里不要嵌套 `ScrollView`；长表单用 `Form` + `Section`。
+* **View 结构体里的辅助方法**（`private func` / `private var …: some View`）：所在结构体已标 `@MainActor` 即可；文件级的自由函数若访问 `AppModel` / Model，必须标 `@MainActor func`。
+* 纯数据的辅助类型（`struct ChartPoint`、`enum SortMode` 等）不加 `@MainActor`（它们要能被随意构造与比较）。
+* **异步闭包**类型的属性 / 参数必须写成 `@MainActor (…) async throws -> Void`（在主线程上下文创建的闭包转成非隔离的 async 函数类型会「loses global actor」编译失败）；同步闭包 `(() -> Void)?` 不用标。
+* `Picker` 的 `selection` 类型必须与每个 `Tag` 一致（可选值用 0 之类的哨兵再映射）。
+* 闭包里调用模型方法：`Task { await model.load(app) }`（主线程继承，不需要再写 `@MainActor in`）。
+* 枚举 `switch` 必须穷举（加 `default` 或逐个 case 并 `return`）。
+* 不用 `switch` 表达式、`if` 表达式等新语法糖；不用宏；不用 `Regex` 字面量（需要正则用 `NSRegularExpression` 或 `range(of:options:.regularExpression)`）。
+* 日期 ↔ 字符串只走 `LedgerDate`；金额格式化只走 `Money`。
+
+## 3. 根级 Sheet 的返回约定
+
+| 你要做的 | 写法 |
+| --- | --- |
+| 关闭当前根级 Sheet | `app.sheets.dismiss()` |
+| 关闭当前并打开另一个根级 Sheet | `app.sheets.replace(with: …)` |
+| 关闭并跳到某页面 | `app.sheets.dismissAll(); app.router.open(.receivables)` |
+| 写操作成功 | `app.dataChanged(entry?)`（列表 / 统计会自动重载） |
+
+## 4. 完成前自检（逐项执行，结果写进汇报）
+
+1. 在仓库根目录运行 `python -I tools/check_swift.py --only <你的目录名>`（可多次换关键字），**ERROR 必须清零**；`[MISS]` 里属于你负责的类型也必须为 0。
+2. 逐个文件**从头到尾通读一遍**：括号配对、`var/let` 拼写、参数标签、`return` 路径。
+3. 对你用到的每个契约符号，`Grep` 真实源码确认名称与参数标签一致（`app.`、`Theme.`、`Money.`、`LedgerDate.`、组件 init）。
+4. 在仓库根目录运行 `python -I tools/check_usage.py --only <你的目录名>`：核对你对 `app.*`、`Theme.*`、枚举 case、组件构造调用的写法与真实声明一致，**问题数必须为 0**（属于别人文件里的问题可忽略）。
+5. 对照 `03-MIGRATION-MAP.md` §3 里你负责的小节逐条核对业务规则；无法实现的写明原因。
+6. 确认没有创建规格之外的文件、没有改动别人的文件（`Glob` 你的目录）。
+7. **检查脚本只是辅助**：它报的问题先对照真实声明判断。确认是脚本误报（不是代码问题）就写进汇报的「不确定的 API」，
+   **不要为了过检查换掉设计系统组件或改写调用方式**（例如把 `DateField` 换成裸 `DatePicker`）。`[WARN]` 若确认是误报可保留并在汇报里说明。
+8. 在仓库根目录运行 `python -I tools/check_types.py --only <你的目录名>`：它给局部变量、参数、闭包参数做类型推断，
+   核对成员是否存在、方法调用的参数标签、`类型名.成员`、init 里存储属性的初始化顺序，**问题数必须为 0**。
+   典型它能抓到的错误：`transfer.noteText`（`Transfer` 只有 `note`）、漏写外部参数标签
+   （如 `remainingDuration(item, remainingPeriods: n)` 的 `remainingPeriods:`）、`init` 在属性赋初值前调用实例方法。
+
+## 5. 汇报格式（最终回复必须包含）
+
+```text
+## 完成情况
+- 创建/修改的文件：<相对路径>（<行数> 行）…
+
+## 对外类型（供其它任务引用）
+- LedgerModel：init()；func load(_ app: AppModel) async …
+- …
+
+## 契约偏差（应为空；有则逐条说明）
+- …
+
+## 业务规则自检（03 §3.x）
+- [x] …   [ ] 未做：<原因>
+
+## 不确定的 API（请协调者复核）
+- …
+
+## 自检结果
+- tools/check_swift.py：ERROR 0 / WARN n（列出）/ MISS（仅列出属于本任务的）
+- tools/check_usage.py --only <目录>：问题 0
+- tools/check_types.py --only <目录>：问题 0
+```

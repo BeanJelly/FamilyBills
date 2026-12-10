@@ -1,0 +1,25 @@
+# ---- XcodeGen 生成的工程（始终由 project.yml 生成，不入库）----
+*.xcodeproj/
+*.xcworkspace/
+*.xcscheme
+
+# ---- 构建产物 ----
+build/
+DerivedData/
+dist/
+*.ipa
+*.app
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+*.log
+.swiftlint-cache
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# ---- 允许入库的工程元数据（仅 project.yml、Info.plist、源码与资源）----

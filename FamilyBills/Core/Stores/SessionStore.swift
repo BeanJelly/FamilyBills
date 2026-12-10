@@ -1,0 +1,334 @@
+import Foundation
+
+/// 会话阶段：booting = 未初始化；signedIn = 有会话；unreachable = 无会话且连不上；其余 signedOut
+enum SessionPhase: Hashable, Sendable { case booting, signedOut, signedIn, unreachable }
+
+/// 会话落盘用的 Codable 包装（私有于文件内）
+private struct SessionFile: Codable {
+    let session: Session
+}
+
+private struct CategoriesFile: Codable {
+    let familyId: Int
+    let categories: [Category]
+}
+
+/// 会话与分类仓库（移植 stores/session.ts）：
+/// 读缓存会话（立即可渲染）→ GET /auth/me；分类按家庭缓存到磁盘，预算 60 秒去重，失败保留旧值。
+@MainActor
+@Observable
+final class SessionStore {
+    private(set) var current: Session?
+    private(set) var categories: [Category] = []
+    private(set) var budgetTotal: Decimal = 0
+    /// 上月结转（逐月预算）；可用 = budgetTotal + budgetCarry
+    private(set) var budgetCarry: Decimal = 0
+    /// 分类子预算（统计页占比条用）
+    private(set) var budgetCategories: [CategoryBudget] = []
+    private(set) var initialized = false
+    private(set) var checking = false
+    private(set) var connectionError = ""
+
+    @ObservationIgnored private let api: APIClient
+    @ObservationIgnored private let cache: OfflineCache
+    /// 换账号后丢弃过期响应
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var categoriesAt: Date?
+    @ObservationIgnored private var budgetAt: Date?
+    @ObservationIgnored private var categoryInFlight: Task<Void, Never>?
+    @ObservationIgnored private var budgetInFlight: Task<Void, Never>?
+    @ObservationIgnored private var initInFlight: Task<Void, Never>?
+    /// invalidateBudget 后，旧预算响应不得再应用
+    @ObservationIgnored private var budgetGeneration = 0
+    @ObservationIgnored private var categoryToken = 0
+    @ObservationIgnored private var budgetToken = 0
+
+    init(api: APIClient, cache: OfflineCache) {
+        self.api = api
+        self.cache = cache
+    }
+
+    var phase: SessionPhase {
+        if !initialized { return .booting }
+        if current != nil { return .signedIn }
+        if !connectionError.isEmpty { return .unreachable }
+        return .signedOut
+    }
+
+    var user: SessionUser? { current?.user }
+    var family: Family? { current?.family }
+    var members: [Member] { current?.family.members ?? [] }
+
+    /// 当前用户是否家庭创建者
+    var isOwner: Bool {
+        guard let current else { return false }
+        return current.user.id == current.family.ownerId
+    }
+
+    /// 本地数据隔离作用域 "familyId:userId"（未登录为空串）
+    var scope: String {
+        guard let current else { return "" }
+        return String(current.family.id) + ":" + String(current.user.id)
+    }
+
+    // MARK: - 初始化
+
+    /// 读缓存会话（立即可渲染）→ GET /auth/me。有缓存会话时不等待网络。
+    func initialize(force: Bool = false) async {
+        if initialized && !force { return }
+        if let pending = initInFlight {
+            await pending.value
+            return
+        }
+        if current == nil && !force {
+            // 校验形状：user.id 为数字、family.members 含本人（Codable 保证类型，这里查归属）
+            if let stored = loadCachedSession() {
+                useIdentity(stored)
+            }
+        }
+        let task = Task {
+            do {
+                try await self.refresh()
+            } catch {
+                // 刷新失败不算致命：无缓存会话时由 phase 呈现 unreachable
+            }
+            self.initialized = true
+            self.initInFlight = nil
+        }
+        initInFlight = task
+        // 缓存的登录态可以立即渲染；缺登录态时只等连接结果
+        if current != nil && !force {
+            initialized = true
+            return
+        }
+        await task.value
+    }
+
+    func refresh() async throws {
+        let requestRevision = revision
+        checking = true
+        defer {
+            if requestRevision == revision {
+                checking = false
+            }
+        }
+        do {
+            let next: Session = try await api.request(.get, "auth/me")
+            if requestRevision != revision { return }
+            useIdentity(next)
+            connectionError = ""
+            persistSession()
+        } catch {
+            if requestRevision == revision && (error as? APIError)?.isUnauthorized != true {
+                connectionError = APIError.message(error)
+            }
+            throw error
+        }
+    }
+
+    // MARK: - 分类
+
+    /// 60 秒去重 + 并发合并；按家庭缓存分类
+    func loadCategories(force: Bool = false) async {
+        guard current != nil else { return }
+        if !force, let categoriesAt, Date().timeIntervalSince(categoriesAt) < 60 { return }
+        if let pending = categoryInFlight {
+            await pending.value
+            return
+        }
+        let requestRevision = revision
+        let familyId = current?.family.id ?? 0
+        categoryToken += 1
+        let token = categoryToken
+        let task = Task {
+            do {
+                let next: [Category] = try await self.api.request(.get, "categories")
+                if requestRevision == self.revision && self.current?.family.id == familyId {
+                    self.setCategories(next)
+                }
+            } catch {
+                // 失败静默：保留现有分类，下次加载可重试
+            }
+            if self.categoryToken == token {
+                self.categoryInFlight = nil
+            }
+        }
+        categoryInFlight = task
+        await task.value
+    }
+
+    func setCategories(_ next: [Category]) {
+        categories = next
+        categoriesAt = Date()
+        if let current {
+            write(CategoriesFile(familyId: current.family.id, categories: next),
+                  to: categoriesFileURL(familyId: current.family.id))
+        }
+    }
+
+    // MARK: - 预算
+
+    /// 60 秒去重；失败保留上次预算
+    func loadBudget(force: Bool = false) async {
+        guard current != nil else { return }
+        if !force, let budgetAt, Date().timeIntervalSince(budgetAt) < 60 { return }
+        if let pending = budgetInFlight {
+            await pending.value
+            return
+        }
+        let requestRevision = revision
+        let generation = budgetGeneration
+        let familyId = current?.family.id ?? 0
+        budgetToken += 1
+        let token = budgetToken
+        let task = Task {
+            do {
+                let data: BudgetOverview = try await self.api.request(.get, "budget")
+                if requestRevision != self.revision || generation != self.budgetGeneration
+                    || self.current?.family.id != familyId { return }
+                self.budgetTotal = data.total ?? 0
+                self.budgetCarry = data.carryIn ?? 0
+                self.budgetCategories = data.categories ?? []
+                self.budgetAt = Date()
+            } catch {
+                // 保留同一家庭上次预算，下次加载可重试
+            }
+            if self.budgetToken == token {
+                self.budgetInFlight = nil
+            }
+        }
+        budgetInFlight = task
+        await task.value
+    }
+
+    /// 预算保存成功后调用：代数 +1 并清零，旧响应作废
+    func invalidateBudget() {
+        budgetGeneration += 1
+        budgetTotal = 0
+        budgetCarry = 0
+        budgetCategories = []
+        budgetAt = nil
+        budgetInFlight = nil
+    }
+
+    // MARK: - 会话写入 / 清除
+
+    /// 登录 / 注册 / 改昵称后写入并持久化
+    func setSession(_ next: Session) {
+        revision += 1
+        invalidateBudget()
+        categoryInFlight = nil
+        categoriesAt = nil
+        useIdentity(next)
+        initialized = true
+        checking = false
+        connectionError = ""
+        persistSession()
+    }
+
+    /// 登出 / 401：清会话、分类、预算、离线缓存与搜索历史
+    func clear() {
+        revision += 1
+        invalidateBudget()
+        let familyId = current?.family.id
+        categoryInFlight = nil
+        categoriesAt = nil
+        current = nil
+        categories = []
+        initialized = true
+        checking = false
+        connectionError = ""
+        // 离线快照与搜索历史含金额/备注——共享设备登出后必须一并清除
+        try? FileManager.default.removeItem(at: sessionFileURL)
+        if let familyId {
+            try? FileManager.default.removeItem(at: categoriesFileURL(familyId: familyId))
+        }
+        cache.clearAll()
+        KeyValueStore.removeAll(withPrefix: "jz-search-history:")
+    }
+
+    // MARK: - 查询
+
+    func categories(of type: EntryType) -> [Category] {
+        categories.filter { $0.type == type }
+    }
+
+    func category(id: Int) -> Category? {
+        categories.first { $0.id == id }
+    }
+
+    func member(id: Int) -> Member? {
+        current?.family.members.first { $0.id == id }
+    }
+
+    /// 成员在 family.members 中的下标（账单行金 / 玫配色依据）
+    func memberIndex(id: Int) -> Int? {
+        current?.family.members.firstIndex { $0.id == id }
+    }
+
+    // MARK: - 内部实现
+
+    /// 家庭变化 → 清分类与预算、丢弃在途请求；分类为空时读该家庭的磁盘缓存
+    private func useIdentity(_ next: Session) {
+        if current?.family.id != next.family.id {
+            categories = []
+            categoriesAt = nil
+            categoryInFlight = nil
+            invalidateBudget()
+        }
+        current = next
+        if categories.isEmpty {
+            categories = loadCachedCategories(familyId: next.family.id)
+        }
+    }
+
+    private func persistSession() {
+        guard let current else { return }
+        write(SessionFile(session: current), to: sessionFileURL)
+    }
+
+    /// 磁盘缓存会话校验形状：members 必须含本人（id 类型由 Codable 保证）
+    private func loadCachedSession() -> Session? {
+        guard let file = read(SessionFile.self, from: sessionFileURL) else { return nil }
+        let stored = file.session
+        guard stored.family.members.contains(where: { $0.id == stored.user.id }) else { return nil }
+        return stored
+    }
+
+    private func loadCachedCategories(familyId: Int) -> [Category] {
+        guard let file = read(CategoriesFile.self, from: categoriesFileURL(familyId: familyId)) else { return [] }
+        return file.categories.filter { $0.familyId == nil || $0.familyId == familyId }
+    }
+
+    // MARK: - 磁盘
+
+    private var sessionFileURL: URL {
+        supportDirectory.appendingPathComponent("session.json")
+    }
+
+    private func categoriesFileURL(familyId: Int) -> URL {
+        supportDirectory.appendingPathComponent("categories-\(familyId).json")
+    }
+
+    private var supportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("FamilyBills", isDirectory: true)
+    }
+
+    private func write<T: Encodable>(_ value: T, to url: URL) {
+        guard let data = try? APIJSON.encoder.encode(value) else { return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // 存储不可用（隐私模式/配额）时静默放弃
+        }
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? APIJSON.decoder.decode(T.self, from: data)
+    }
+}

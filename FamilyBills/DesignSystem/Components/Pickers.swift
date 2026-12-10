@@ -1,0 +1,192 @@
+import SwiftUI
+
+// 任务 A4 · 表单行控件（docs/02-DESIGN-SYSTEM.md §6.9）
+// 一行布局（左标题右值），供 Form 的 Section 与普通 VStack 两处使用。
+
+/// 成员选择；自己那一位显示「（我）」
+@MainActor struct MemberPicker: View {
+    @Environment(AppModel.self) private var app
+    private let title: String
+    private let selection: Binding<Int>
+    private let members: [Member]
+
+    init(title: String, selection: Binding<Int>, members: [Member]) {
+        self.title = title
+        self.selection = selection
+        self.members = members
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            Picker(title, selection: selection) {
+                ForEach(members) { member in
+                    Text(displayName(member)).tag(member.id)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    private func displayName(_ member: Member) -> String {
+        member.id == app.session.user?.id ? member.nickname + "（我）" : member.nickname
+    }
+}
+
+/// 账户选择；allowNone = true 时首项「不指定」（nil 选择用哨兵 tag 0 再映射）；
+/// 已归档账户仅在 includeArchivedIDs 中出现，并带「（已归档）」后缀
+@MainActor struct AccountPicker: View {
+    private let title: String
+    private let selection: Binding<Int?>
+    private let accounts: [AccountOption]
+    private let allowNone: Bool
+    private let includeArchivedIDs: Set<Int>
+
+    init(title: String, selection: Binding<Int?>, accounts: [AccountOption],
+         allowNone: Bool = true, includeArchivedIDs: Set<Int> = []) {
+        self.title = title
+        self.selection = selection
+        self.accounts = accounts
+        self.allowNone = allowNone
+        self.includeArchivedIDs = includeArchivedIDs
+    }
+
+    private var visibleAccounts: [AccountOption] {
+        accounts.filter { !$0.archived || includeArchivedIDs.contains($0.id) }
+    }
+
+    /// nil ↔ 哨兵 0
+    private var sentinelSelection: Binding<Int> {
+        Binding(
+            get: { selection.wrappedValue ?? 0 },
+            set: { selection.wrappedValue = $0 == 0 ? nil : $0 }
+        )
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            Picker(title, selection: sentinelSelection) {
+                if allowNone {
+                    Text("不指定").tag(0)
+                }
+                ForEach(visibleAccounts) { option in
+                    Text(displayName(option)).tag(option.id)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    private func displayName(_ option: AccountOption) -> String {
+        var text = option.name
+        if option.type == .credit { text += "（信用卡）" }
+        if option.archived { text += "（已归档）" }
+        return text
+    }
+}
+
+/// 金额输入行：标题（左）+ 右对齐、等宽数字、decimalPad 的输入框
+@MainActor struct AmountField: View {
+    private let title: String
+    private let text: Binding<String>
+    private let placeholder: String
+
+    init(_ title: String, text: Binding<String>, placeholder: String = "0.00") {
+        self.title = title
+        self.text = text
+        self.placeholder = placeholder
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            TextField(placeholder, text: text)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .keyboardType(.decimalPad)
+        }
+    }
+}
+
+/// 日期行（紧凑 DatePicker；range 限制可选范围）
+@MainActor struct DateField: View {
+    private let title: String
+    private let date: Binding<Date>
+    private let range: ClosedRange<Date>?
+
+    init(_ title: String, date: Binding<Date>, in range: ClosedRange<Date>? = nil) {
+        self.title = title
+        self.date = date
+        self.range = range
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            if let range {
+                DatePicker(title, selection: date, in: range,
+                           displayedComponents: .date)
+                    .labelsHidden()
+            } else {
+                DatePicker(title, selection: date, displayedComponents: .date)
+                    .labelsHidden()
+            }
+        }
+    }
+}
+
+/// 时刻行（时:分）；绑定值为 "HH:mm"（日期部分固定今天）
+@MainActor struct TimeField: View {
+    private let title: String
+    private let time: Binding<String>
+    @State private var date = Date()
+
+    init(_ title: String, time: Binding<String>) {
+        self.title = title
+        self.time = time
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Theme.text)
+            Spacer(minLength: 12)
+            DatePicker("", selection: $date, displayedComponents: .hourAndMinute)
+                .labelsHidden()
+        }
+        .onAppear { date = toDate(time.wrappedValue) }
+        .onChange(of: date) { _, newValue in
+            let text = LedgerDate.clockTime(newValue)
+            if text != time.wrappedValue {
+                time.wrappedValue = text
+            }
+        }
+        .onChange(of: time.wrappedValue) { _, newTime in
+            let converted = toDate(newTime)
+            if converted != date {
+                date = converted
+            }
+        }
+    }
+
+    /// "HH:mm" → 今天该时刻（本地时区）；解析失败 → 今天 00:00
+    private func toDate(_ value: String) -> Date {
+        let calendar = Calendar.current
+        var components = calendar.dateComponents([.year, .month, .day], from: Date())
+        let parts = value.split(separator: ":")
+        let hour = parts.first.flatMap { Int($0) } ?? 0
+        let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+        components.hour = min(max(hour, 0), 23)
+        components.minute = min(max(minute, 0), 59)
+        return calendar.date(from: components) ?? Date()
+    }
+}

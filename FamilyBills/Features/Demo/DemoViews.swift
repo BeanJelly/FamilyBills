@@ -1,0 +1,375 @@
+import SwiftUI
+
+// 任务 A7 · 示例模式（移植 Web 端 components/DemoLedger.vue / DemoStats.vue / lib/demoData.ts）
+// 只读渲染 DemoData 的静态示例：不发任何网络请求，不触发任何写路径。
+// DemoLedgerView / DemoStatsView 由 MainTabView 在 app.demo 时替换真实 Tab 内容。
+
+/// 按天分组的示例账目
+private struct DemoDayGroup: Identifiable {
+    let date: String
+    let items: [DemoEntry]
+    var id: String { date }
+}
+
+/// 「示例模式 · 点击退出」浮动胶囊（两个示例页共用）
+@MainActor struct DemoExitPill: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Button {
+            app.exitDemo()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 14))
+                Text("示例模式 · 点击退出")
+                    .font(.footnote.weight(.medium))
+            }
+            .foregroundStyle(Theme.text)
+        }
+        .buttonStyle(.plain)
+        .glassCapsule()
+        .accessibilityLabel("退出示例模式")
+    }
+}
+
+/// 示例账单页：汇总（本月支出 / 收入 / 结余 / 预算提示）+ 按天分组的只读列表
+@MainActor struct DemoLedgerView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                summaryCard
+                listCard
+                Text("示例数据只在这里存在——退出示例，这些都会消失，你的真实账本不受影响。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textFaint)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 50)
+            .padding(.bottom, 24)
+        }
+        .navigationTitle("示例账本")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .top) {
+            DemoExitPill()
+                .padding(.top, 6)
+        }
+    }
+
+    // MARK: - 汇总卡
+
+    private var summaryCard: some View {
+        let totals = DemoData.totals
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("本月支出")
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+            MoneyText(totals.expense, font: .system(size: 32, weight: .semibold))
+                .foregroundStyle(Theme.textHeading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            HStack(alignment: .center, spacing: 26) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("收入")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textMuted)
+                    MoneyText(totals.income, font: .body.weight(.semibold))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("结余")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textMuted)
+                    MoneyText(totals.surplus, font: .body.weight(.semibold))
+                }
+            }
+            budgetLine
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private var budgetLine: some View {
+        let over = DemoData.totals.expense > DemoData.budgetTotal
+        return VStack(alignment: .leading, spacing: 11) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "piggy.bank")
+                    .font(.system(size: 13))
+                    .foregroundStyle(over ? Theme.danger : Theme.textSecondary)
+                Text("本月预算 " + Money.format(DemoData.budgetTotal) + "，已用 " + String(DemoData.budgetSpentPercent)
+                    + "%" + (over ? "，超支了——真实账本会在这里提醒你" : "")).privacyRedacted()
+                    .font(.caption)
+                    .foregroundStyle(over ? Theme.danger : Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - 按天分组列表
+
+    private var dayGroups: [DemoDayGroup] {
+        var dates: [String] = []
+        var byDate: [String: [DemoEntry]] = [:]
+        for item in DemoData.entries {
+            if byDate[item.date] == nil {
+                dates.append(item.date)
+                byDate[item.date] = []
+            }
+            byDate[item.date]?.append(item)
+        }
+        return dates.map { date in
+            DemoDayGroup(date: date, items: byDate[date] ?? [])
+        }
+    }
+
+    private var listCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(dayGroups) { group in
+                Text(LedgerDate.dayLabel(group.date))
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .padding(.top, 9)
+                    .padding(.bottom, 4)
+                ForEach(group.items) { item in
+                    entryRow(item)
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private func entryRow(_ item: DemoEntry) -> some View {
+        HStack(spacing: 11) {
+            CategoryIconView(name: item.icon, color: nil, size: 15)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(item.categoryName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                    if let kind = item.kind {
+                        StatusChip(kind, background: Theme.primarySoft, foreground: Theme.income)
+                    }
+                }
+                Text(item.note + " · " + item.payer + "付的 · " + item.time)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(item.isRefund ? "+" : "−")
+                Text(Money.format(item.amount))
+            }
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(item.isRefund ? Theme.income : Theme.text)
+            .privacyRedacted()
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// 示例统计页：近 12 个月收支双柱（自绘）+ TOP 分类 + 谁付的钱
+@MainActor struct DemoStatsView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                trendCard
+                categoryCard
+                memberCard
+                Text("示例数据只在这里存在——退出示例，这些都会消失，你的真实账本不受影响。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textFaint)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 50)
+            .padding(.bottom, 24)
+        }
+        .navigationTitle("示例统计")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .top) {
+            DemoExitPill()
+                .padding(.top, 6)
+        }
+    }
+
+    // MARK: - 收支趋势（双柱自绘）
+
+    private var trendCard: some View {
+        PanelCard(title: String(LedgerDate.currentYear()) + " 年收支趋势",
+                  caption: "单位：元 · 双柱为当月收入与支出", content: {
+                VStack(alignment: .leading, spacing: 10) {
+                    bars
+                    legend
+                }
+        })
+    }
+
+    private var bars: some View {
+        let months = DemoData.months
+        let top = months.map { item in
+            max(item.income, item.expense)
+        }.max() ?? 0
+        return HStack(alignment: .bottom, spacing: 5) {
+            ForEach(months, id: \.label) { month in
+                VStack(spacing: 5) {
+                    HStack(alignment: .bottom, spacing: 2) {
+                        bar(color: Theme.income.opacity(0.8), value: month.income, top: top, outlined: false)
+                        bar(color: Theme.primary, value: month.expense, top: top, outlined: month.isCurrent)
+                    }
+                    .frame(height: 130, alignment: .bottom)
+                    Text(month.label)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textFaint)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func bar(color: Color, value: Decimal, top: Decimal, outlined: Bool) -> some View {
+        let percent = top > 0 ? (value / top * 100).doubleValue : 0
+        let height = CGFloat(max(6, percent.rounded()) / 100 * 130)
+        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        return shape
+            .fill(color)
+            .frame(width: 9, height: height)
+            .overlay {
+                if outlined {
+                    shape.stroke(Theme.textSecondary, lineWidth: 1)
+                }
+            }
+    }
+
+    private var legend: some View {
+        HStack(alignment: .center, spacing: 14) {
+            legendDot(color: Theme.income, label: "收入")
+            legendDot(color: Theme.primary, label: "支出")
+            Spacer(minLength: 12)
+            Text("描边月为选中月")
+                .font(.caption2)
+                .foregroundStyle(Theme.textFaint)
+        }
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(color)
+                .frame(width: 8, height: 8)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.textMuted)
+        }
+    }
+
+    // MARK: - 钱花在哪里（TOP 分类）
+
+    private var categoryCard: some View {
+        PanelCard(title: "钱花在哪里", caption: "本月 TOP 分类 · 支出金额 / 占比", content: {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(DemoData.categories.indices, id: \.self) { index in
+                        categoryRow(DemoData.categories[index], index: index)
+                    }
+                }
+        })
+    }
+
+    private func categoryRow(_ item: DemoCategoryRank, index: Int) -> some View {
+        let expense = DemoData.totals.expense
+        let percent = expense > 0 ? Int((item.amount / expense * 100).doubleValue.rounded()) : 0
+        let top = DemoData.categories[0].amount
+        let fraction = top > 0 ? max((item.amount / top).doubleValue, 0) : 0
+        return HStack(spacing: 10) {
+            CategoryIconView(name: item.icon, color: item.color, size: 17)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(String(index + 1))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textFaint)
+                    Text(item.name)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if item.delta != 0 {
+                        Text((item.delta > 0 ? "+" : "-") + String(abs(item.delta)))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(item.delta > 0 ? Theme.danger : Theme.income)
+                    }
+                    if index == 0 {
+                        StatusChip("已用 108%", background: Theme.dangerBackground, foreground: Theme.danger)
+                    }
+                    Spacer(minLength: 8)
+                    Text(Money.format(item.amount)).privacyRedacted()
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.text)
+                }
+                ProgressBar(progress: fraction, tint: Theme.categoryColor(item.color), height: 8)
+            }
+            Text(String(percent) + "%")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .padding(.vertical, 9)
+    }
+
+    // MARK: - 谁付的钱
+
+    private var memberCard: some View {
+        let totals = DemoData.totals
+        return PanelCard(title: "谁付的钱", caption: "按收付款人统计", content: {
+                VStack(alignment: .leading, spacing: 0) {
+                    memberRow(name: "小林", tone: .owner, income: "收入 ¥9,059.00", expense: "支出 ¥422.90")
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(Theme.borderLight)
+                                .frame(height: 1)
+                        }
+                    memberRow(name: "小夏", tone: .partner, income: "收入 ¥0.00", expense: "支出 ¥476.50")
+                    Text("支出 " + Money.format(totals.expense) + " · " + String(totals.count)
+                        + " 笔——每一笔都能在示例账本里翻到。").privacyRedacted()
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 11)
+                }
+        })
+    }
+
+    private func memberRow(name: String, tone: BeneficiaryTone, income: String, expense: String) -> some View {
+        HStack(spacing: 11) {
+            AvatarView(name: name, tone: tone, size: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                Text(income)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Spacer(minLength: 8)
+            Text(expense)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.text)
+        }
+        .padding(.vertical, 11)
+    }
+}

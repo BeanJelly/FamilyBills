@@ -1,0 +1,420 @@
+import SwiftUI
+
+// 任务 B1 · 转账管理根级 Sheet（移植 components/TransferManager.vue）。
+// 按账单页当前范围分页列出内部转账（不计入收支）；编辑 → replace 编辑器；删除需确认。
+
+@MainActor
+@Observable
+final class TransferManagerModel {
+    let month: String
+    let start: String
+    let end: String
+
+    private(set) var transfers: [Transfer] = []
+    private(set) var totalAmount: Decimal = 0
+    private(set) var total = 0
+    private(set) var page = 0
+    private(set) var isLoading = false
+    private(set) var isLoadingMore = false
+    private(set) var error = ""
+    private(set) var accountError = ""
+    /// 未归档账户数（nil = 还没查到）
+    private(set) var activeAccountCount: Int?
+    private(set) var deletingTransferID: Int?
+
+    @ObservationIgnored private var generation = 0
+
+    init(month: String, start: String, end: String) {
+        self.month = month
+        self.start = start
+        self.end = end
+    }
+
+    /// 账单页传入的区间优先；缺失时回退整月
+    var range: (start: String, end: String) {
+        if !start.isEmpty && !end.isEmpty {
+            return (start, end)
+        }
+        let full = LedgerDate.monthRange(month)
+        return (full.start, full.end)
+    }
+
+    @MainActor func load(_ app: AppModel, more: Bool = false) async {
+        if more {
+            guard !isLoading, !isLoadingMore, transfers.count < total else { return }
+        }
+        generation += 1
+        let request = generation
+        var nextPage = 1
+        if more {
+            isLoadingMore = true
+            nextPage = page + 1
+        } else {
+            isLoading = true
+            isLoadingMore = false
+        }
+        error = ""
+        defer {
+            if request == generation {
+                isLoading = false
+                isLoadingMore = false
+            }
+        }
+        do {
+            let data = try await app.services.accounts.transfers(
+                start: range.start, end: range.end, page: nextPage, size: 20)
+            guard request == generation else { return }
+            // 按 id 去重合并，保持出现顺序
+            let previous = more ? transfers : []
+            var order: [Int] = []
+            var byID: [Int: Transfer] = [:]
+            for item in previous {
+                if byID[item.id] == nil { order.append(item.id) }
+                byID[item.id] = item
+            }
+            for item in data.items {
+                if byID[item.id] == nil { order.append(item.id) }
+                byID[item.id] = item
+            }
+            transfers = order.compactMap { byID[$0] }
+            totalAmount = data.totalAmount
+            total = data.total
+            page = data.page
+        } catch {
+            guard request == generation else { return }
+            if (error as? APIError)?.isCancelled == true { return }
+            error = APIError.message(error)
+        }
+    }
+
+    @MainActor func checkAccounts(_ app: AppModel) async {
+        accountError = ""
+        do {
+            let options = try await app.services.accounts.options()
+            activeAccountCount = options.filter { !$0.archived }.count
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            accountError = APIError.message(error)
+        }
+    }
+
+    /// 删除（乐观锁 version；成功后两个账户余额相应回退）
+    @MainActor func remove(_ app: AppModel, transfer: Transfer) async {
+        guard deletingTransferID == nil else { return }
+        deletingTransferID = transfer.id
+        defer { deletingTransferID = nil }
+        do {
+            try await app.services.accounts.deleteTransfer(id: transfer.id, version: transfer.version)
+            app.toast.success("已删除")
+            app.dataChanged()
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            app.toast.error(APIError.message(error))
+            await load(app)
+        }
+    }
+}
+
+@MainActor struct TransferManagerSheet: View {
+    @Environment(AppModel.self) private var app
+    @State private var model: TransferManagerModel
+    @State private var pendingDelete: Transfer?
+
+    init(month: String, start: String, end: String) {
+        _model = State(initialValue: TransferManagerModel(month: month, start: start, end: end))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                headerRow
+                if !model.accountError.isEmpty {
+                    errorRow(model.accountError, retryLabel: "重试加载账户") {
+                        Task { await model.checkAccounts(app) }
+                    }
+                }
+                if !model.error.isEmpty {
+                    errorRow(model.error, retryLabel: "重试") {
+                        Task { await model.load(app) }
+                    }
+                }
+                if model.isLoading && model.transfers.isEmpty {
+                    loadingRow
+                } else if model.transfers.isEmpty {
+                    emptyRows
+                } else {
+                    ForEach(model.transfers) { transfer in
+                        transferRow(transfer)
+                    }
+                    footerRows
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Theme.pageBackground)
+            .navigationTitle("内部转账")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        app.sheets.dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭转账管理")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        app.sheets.replace(with: .editor(.newTransfer(nil)))
+                    } label: {
+                        Label("转账", systemImage: "plus")
+                    }
+                    .disabled(model.isLoading || (model.activeAccountCount ?? 0) < 2)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .task(id: app.revision) {
+            await model.load(app)
+            await model.checkAccounts(app)
+        }
+        .confirmationDialog("删除这笔转账？", isPresented: deleteBinding, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let transfer = pendingDelete {
+                    Task { await model.remove(app, transfer: transfer) }
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(deleteMessage)
+        }
+    }
+
+    // MARK: - 顶部说明
+
+    private var headerRow: some View {
+        Text("按日期范围展示 · 不计入收支")
+            .font(.caption)
+            .foregroundColor(Theme.textMuted)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    private func errorRow(_ message: String, retryLabel: String,
+                          action: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(message)
+                .font(.footnote)
+                .foregroundColor(Theme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(retryLabel, action: action)
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.primary)
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    private var loadingRow: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text("正在加载转账…")
+                .font(.footnote)
+                .foregroundColor(Theme.textMuted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
+    }
+
+    // MARK: - 空态（账户不足 2 个 → 引导去设置）
+
+    private var emptyRows: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("当前范围还没有转账。")
+                .font(.footnote)
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            if let count = model.activeAccountCount, count < 2 {
+                HStack(spacing: 4) {
+                    Text("需要至少两个可用账户，")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textMuted)
+                    Button {
+                        app.sheets.dismiss()
+                        app.router.open(.accounts)
+                    } label: {
+                        Label("去设置添加账户", systemImage: "wallet.pass")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(Theme.primary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("储蓄卡还信用卡、给对方转零花钱，都可以在这里记。")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.activeAccountCount == nil || (model.activeAccountCount ?? 0) >= 2 {
+                Button {
+                    app.sheets.replace(with: .editor(.newTransfer(nil)))
+                } label: {
+                    Label("记一笔转账", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.isLoading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 20)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+    }
+
+    // MARK: - 转账行
+
+    private func transferRow(_ item: Transfer) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Theme.primarySoft)
+                .frame(width: 34, height: 34)
+                .overlay {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(Theme.primary)
+                }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 5) {
+                    Text(item.outAccountName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textHeading)
+                        .lineLimit(1)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Theme.textFaint)
+                    Text(item.inAccountName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textHeading)
+                        .lineLimit(1)
+                }
+                Text(subtitle(item))
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 3) {
+                MoneyText(item.amount, showsCurrency: true, font: .subheadline.weight(.semibold))
+                if let fee = item.feeAmount {
+                    Text("+费 ¥" + Money.format(fee)).privacyRedacted()
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                }
+                HStack(alignment: .center, spacing: 2) {
+                    Button {
+                        app.sheets.replace(with: .editor(.editTransfer(item)))
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(Theme.textSecondary)
+                    .disabled(model.deletingTransferID != nil)
+                    .accessibilityLabel("编辑转账")
+                    Button {
+                        pendingDelete = item
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(Theme.danger)
+                    .disabled(model.deletingTransferID != nil)
+                    .accessibilityLabel("删除转账")
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+
+    private func subtitle(_ item: Transfer) -> String {
+        var text = item.occurredOn
+        let time = LedgerDate.timeLabel(item.occurredTime)
+        if !time.isEmpty { text += " " + time }
+        text += " · " + item.memberNickname + " 经手"
+        if let note = item.note, !note.isEmpty {
+            text += " · " + note
+        }
+        return text
+    }
+
+    // MARK: - 底部：汇总与加载更多
+
+    private var footerRows: some View {
+        Group {
+            Text(footerSummary)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(Theme.textMuted)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 10)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            if model.transfers.count < model.total {
+                Button {
+                    Task { await model.load(app, more: true) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isLoadingMore {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.isLoadingMore ? "正在加载…" : "查看更多转账")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.primary)
+                .disabled(model.isLoading || model.isLoadingMore)
+                .padding(.vertical, 6)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
+            }
+        }
+    }
+
+    private var footerSummary: String {
+        "已展示 \(String(model.transfers.count)) / \(String(model.total)) 笔 · 当前范围共转出 ¥"
+            + Money.format(model.totalAmount)
+    }
+
+    // MARK: - 删除确认
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )
+    }
+
+    private var deleteMessage: String {
+        guard let item = pendingDelete else { return "" }
+        return item.occurredOn + " · " + item.outAccountName + " → " + item.inAccountName
+            + " ¥" + Money.format(item.amount) + "\n删除后两个账户的余额会相应回退。"
+    }
+}
