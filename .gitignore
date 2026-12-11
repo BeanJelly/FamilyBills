@@ -27,3 +27,6 @@ Thumbs.db
 # ---- Python 字节码缓存 ----
 __pycache__/
 *.pyc
+
+# ---- CI 截图（本地查看用）----
+.ci-screens/

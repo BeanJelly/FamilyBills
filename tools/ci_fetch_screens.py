@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""把 CI 截图任务发布在 ci-screens 分支上的截图取到本地，方便逐屏查看。
+
+用法（仓库根目录）：python -I -X utf8 tools/ci_fetch_screens.py [输出目录]
+输出目录默认 `.ci-screens/<提交号前 7 位>`（已加入 .gitignore）。已有的文件会跳过。
+只花 1 次 GitHub API 调用（列文件），其余走 raw 下载，不占匿名额度。"""
+import json
+import os
+import sys
+import time
+import urllib.request
+
+REPO = "BeanJelly/FamilyBills"
+BRANCH = "ci-screens"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if hasattr(sys.stdout, "buffer"):
+    sys.stdout.buffer.reconfigure(encoding="utf-8", errors="replace") if hasattr(sys.stdout.buffer, "reconfigure") else None
+
+
+def fetch(url, binary=False):
+    request = urllib.request.Request(url, headers={"User-Agent": "curl/8", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        data = response.read()
+    return data if binary else data.decode("utf-8")
+
+
+def say(text):
+    print(text, flush=True)
+
+
+source = fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/SOURCE.txt")
+commit = next((line.split(":", 1)[1].strip() for line in source.splitlines() if line.startswith("commit:")), "")
+say(source.strip())
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, ".ci-screens", commit[:7])
+os.makedirs(out, exist_ok=True)
+items = json.loads(fetch(f"https://api.github.com/repos/{REPO}/contents/shots?ref={BRANCH}"))
+shots = sorted((item for item in items if item["name"].endswith(".png")), key=lambda item: item["name"])
+done = 0
+for item in shots:
+    path = os.path.join(out, item["name"])
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        continue
+    with open(path, "wb") as handle:
+        handle.write(fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/shots/{item['name']}", binary=True))
+    done += 1
+say(f"截图 {len(shots)} 张，本次下载 {done} 张 → {out}")
+log = os.path.join(out, "ui-test.log")
+if not os.path.exists(log):
+    try:
+        with open(log, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/logs/ui-test.log"))
+    except Exception as exc:  # noqa: BLE001
+        say(f"（取测试日志失败：{exc}）")

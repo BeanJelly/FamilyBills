@@ -9,6 +9,7 @@ import SwiftUI
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacing) {
+                MonthMenuExperimentView()
                 stepsCard
                 payerCard
                 whereCard
@@ -25,6 +26,23 @@ import SwiftUI
         }
         .navigationTitle(Route.help.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 【临时实验 UI-03，定因后删除】工具栏右上角并排放三种写法，看哪种能显示文字
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu { Text("占位") } label: { Text("12月") }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu { Text("占位") } label: { Text("12月") }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Picker("月", selection: .constant(12)) {
+                    Text("12月").tag(12)
+                }
+                .pickerStyle(.menu)
+            }
+        }
     }
 
     // MARK: - 文本助手

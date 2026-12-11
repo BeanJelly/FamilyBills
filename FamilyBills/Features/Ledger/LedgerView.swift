@@ -609,6 +609,10 @@ import SwiftUI
             ToolbarItem(placement: .topBarLeading) {
                 principalView
             }
+            // 【临时实验 UI-03，定因后删除】同一个月份胶囊再放到中间，对比左上角那个是否显示月份文字
+            ToolbarItem(placement: .principal) {
+                principalView
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 // 筛选、更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
                 HStack(spacing: 0) {
