@@ -221,6 +221,10 @@ final class AppModel {
     /// RootView 在 `session.scope` 变化时调用：换账号 / 被登出时关闭全部根级 Sheet；
     /// 登录过期前没保存的新建账目会在编辑器消失时存成草稿，同一账号重新登录后自动恢复
     func identityChanged(from oldScope: String, to newScope: String) {
+        // bootstrap() 里的 session.initialize() 也会造成一次 scope 变化：
+        // 那条路径已由 bootstrap 自己调 didSignIn()，这里提前返回避免聊天 / 预载分类 /
+        // 离线重放跑两遍。启动完成后的登录 / 重登 / 登出仍走下面的完整逻辑。
+        guard hasBootstrapped else { return }
         if !oldScope.isEmpty, oldScope != newScope {
             if editor.ownerUserID != currentMemberID {
                 editor.isDirty = false

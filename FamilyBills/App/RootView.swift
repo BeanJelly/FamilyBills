@@ -29,7 +29,11 @@ import SwiftUI
             }
         }
         .overlay(alignment: .top) {
-            ToastOverlay()
+            // 根级 Sheet 展示时它自己带 Toast 层（见下方 sheet 内容）：
+            // 这里只在没有 Sheet 时挂，避免同一提示出现两层
+            if app.sheets.current == nil {
+                ToastOverlay()
+            }
         }
         .onChange(of: shieldMode, initial: true) { _, mode in
             PrivacyShield.shared.update(mode, app: app)

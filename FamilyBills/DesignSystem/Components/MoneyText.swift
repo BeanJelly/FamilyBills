@@ -24,16 +24,21 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            if sign == .expense { Text("−") }
-            if sign == .income { Text("+") }
-            if showsCurrency { Text("¥") }
-            Text(Money.format(value))
-        }
-        .font(font)
-        .monospacedDigit()
-        .foregroundColor(colorized ? amountColor : Theme.text)
-        .privacyRedacted()
+        // 前缀与金额拼成一段文本一次渲染（原来是 HStack 里最多 4 个 Text）
+        Text(combinedText)
+            .font(font)
+            .monospacedDigit()
+            .foregroundColor(colorized ? amountColor : Theme.text)
+            .privacyRedacted()
+    }
+
+    private var combinedText: String {
+        var text = ""
+        if sign == .expense { text += "−" }
+        if sign == .income { text += "+" }
+        if showsCurrency { text += "¥" }
+        text += Money.format(value)
+        return text
     }
 
     /// Web 端约定（.income-text = 标题色）：账目金额不按收支着色，方向只用 + / − 表达

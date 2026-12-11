@@ -63,16 +63,20 @@ import SwiftUI
     }
 }
 
-/// 细进度条：progress 0…1（超出会被截断）；进度以横向缩放表达（与 Web 端 scaleX 一致）
+/// 细进度条：progress 0…1（超出会被截断）；进度以横向缩放表达（与 Web 端 scaleX 一致）。
+/// animated 默认 false：列表滚动会不断重建行，弹簧动画只在调用方显式要的时候才挂。
 @MainActor struct ProgressBar: View {
     private let progress: Double
     private let tint: Color
     private let height: CGFloat
+    private let animated: Bool
 
-    init(progress: Double, tint: Color = Theme.primary, height: CGFloat = 8) {
+    init(progress: Double, tint: Color = Theme.primary, height: CGFloat = 8,
+         animated: Bool = false) {
         self.progress = progress
         self.tint = tint
         self.height = height
+        self.animated = animated
     }
 
     var body: some View {
@@ -85,7 +89,7 @@ import SwiftUI
                 .scaleEffect(x: clamped, y: 1, anchor: .leading)
         }
         .frame(height: height)
-        .animation(.snappy, value: clamped)
+        .animation(animated ? .snappy : nil, value: clamped)
         .accessibilityElement()
         .accessibilityLabel("进度")
         .accessibilityValue("\(String(Int((clamped * 100).rounded())))%")

@@ -6,6 +6,18 @@ enum Money {
     /// 记账金额上限；用字符串构造，避免浮点尾数
     private static let maxAmount = Decimal(string: maxText) ?? 0
 
+    /// 10^0 … 10^20 乘法因子表（Decimal 乘 10 的幂精确；scale 上限 20，见 roundedParts）
+    private static let pow10: [Decimal] = {
+        var table: [Decimal] = []
+        table.reserveCapacity(21)
+        var value = Decimal(1)
+        for _ in 0...20 {
+            table.append(value)
+            value *= 10
+        }
+        return table
+    }()
+
     /// "1,234.56"（千分位 + 固定 2 位小数，负数为 "-1,234.56"）
     static func format(_ value: Decimal, digits: Int = 2) -> String {
         let parts = roundedParts(value, digits: digits)
@@ -31,10 +43,10 @@ enum Money {
         return text
     }
 
-    /// 合法记账金额：^\d{1,8}(\.\d{1,2})?$ 且 0 < x ≤ 99,999,999.99
+    /// 合法记账金额：^\d{1,8}(\.\d{1,2})?$ 且 0 < x ≤ 99,999,999.99（纯 ASCII 字节校验，不走正则）
     static func isValidAmount(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil else { return false }
+        guard matchesAmountPattern(trimmed, allowNegative: false) else { return false }
         guard let value = parse(trimmed) else { return false }
         return value > 0 && value <= maxAmount
     }
@@ -42,7 +54,7 @@ enum Money {
     /// 合法十进制文本（允许 0 与负号，最多两位小数；用于期初余额 / 对账 / 区间筛选）
     static func isDecimalText(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        return trimmed.range(of: "^-?\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil
+        return matchesAmountPattern(trimmed, allowNegative: true)
     }
 
     static func parse(_ text: String) -> Decimal? {
@@ -58,6 +70,37 @@ enum Money {
 
     // MARK: - 内部实现
 
+    /// "12" / "12.5" / "12.34"：1–8 位 ASCII 整数 + 可选 1–2 位小数；allowNegative 时允许一个前导 "-"
+    private static func matchesAmountPattern(_ trimmed: String, allowNegative: Bool) -> Bool {
+        var bytes = Array(trimmed.utf8)
+        if allowNegative, let first = bytes.first, first == 45 {
+            bytes.removeFirst()
+        }
+        let count = bytes.count
+        guard count >= 1 else { return false }
+        var wholeDigits = 0
+        var index = 0
+        while index < count, bytes[index] != 46 {
+            guard isAsciiDigit(bytes[index]) else { return false }
+            wholeDigits += 1
+            index += 1
+        }
+        guard wholeDigits >= 1, wholeDigits <= 8 else { return false }
+        if index < count {
+            // 停在小数点：小数部分必须再跟 1–2 位数字
+            let fractionCount = count - index - 1
+            guard fractionCount >= 1, fractionCount <= 2 else { return false }
+            for position in (index + 1)..<count where !isAsciiDigit(bytes[position]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isAsciiDigit(_ byte: UInt8) -> Bool {
+        byte >= 48 && byte <= 57
+    }
+
     /// 舍入到 digits 位后拆出整数与小数部分；不经过 Double，全程 Decimal 精确运算
     private static func roundedParts(_ value: Decimal, digits: Int) -> (negative: Bool, whole: String, fraction: String) {
         let scale = min(max(digits, 0), 20)
@@ -68,16 +111,14 @@ enum Money {
         let negative = rounded < 0
         let magnitude = negative ? -rounded : rounded
         // 乘以 10^scale 得到整数值的 Decimal（乘法精确，位数远小于 38 位上限）
-        var factor = Decimal(1)
-        for _ in 0..<scale { factor *= 10 }
-        let scaled = magnitude * factor
+        let scaled = magnitude * pow10[scale]
         var digitsText = String(describing: scaled)
         if let dot = digitsText.firstIndex(of: ".") {
             digitsText = String(digitsText[..<dot])
         }
         if scale > 0 {
-            while digitsText.count <= scale {
-                digitsText = "0" + digitsText
+            if digitsText.count <= scale {
+                digitsText = String(repeating: "0", count: scale + 1 - digitsText.count) + digitsText
             }
             let cut = digitsText.index(digitsText.endIndex, offsetBy: -scale)
             return (negative, String(digitsText[..<cut]), String(digitsText[cut...]))
@@ -85,18 +126,21 @@ enum Money {
         return (negative, digitsText, "")
     }
 
-    /// 整数部分每 3 位插一个千分位逗号
+    /// 整数部分每 3 位插一个千分位逗号（单趟 UTF-8 字节拼装）
     private static func group(_ digitsText: String) -> String {
-        let characters = Array(digitsText)
-        guard characters.count > 3 else { return digitsText }
-        var result = ""
-        for (position, character) in characters.enumerated() {
-            if position > 0 && (characters.count - position) % 3 == 0 {
-                result.append(",")
+        let count = digitsText.utf8.count
+        guard count > 3 else { return digitsText }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(count + (count - 1) / 3)
+        var position = 0
+        for byte in digitsText.utf8 {
+            if position > 0 && (count - position) % 3 == 0 {
+                bytes.append(44) // ","
             }
-            result.append(character)
+            bytes.append(byte)
+            position += 1
         }
-        return result
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func fractionTail(_ fraction: String) -> String {

@@ -18,16 +18,18 @@ extension View {
             .glassEffect(.regular, in: .capsule)
     }
 
-    /// 内容层实底卡面：Theme.panel 填充 + 细描边 + 轻阴影（不加 glassEffect）
+    /// 内容层实底卡面：Theme.panel 填充 + 细描边 + 轻阴影（不加 glassEffect）。
+    /// 阴影挂在 background 里的实底形状上：CoreAnimation 拿到显式的圆角路径来画阴影，
+    /// 不再把整张卡的所有子视图离屏合成一遍再算阴影。
     func cardSurface(radius: CGFloat = Theme.cardRadius) -> some View {
         background(
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(Theme.panel)
+                .shadow(color: Color.black.opacity(0.045), radius: 10, x: 0, y: 3)
         )
         .overlay(
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(Theme.border.opacity(0.75), lineWidth: 0.75)
         )
-        .shadow(color: Color.black.opacity(0.045), radius: 10, x: 0, y: 3)
     }
 }

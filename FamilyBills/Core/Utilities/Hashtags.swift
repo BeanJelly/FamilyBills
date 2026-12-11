@@ -10,55 +10,56 @@ struct NoteSegment: Hashable, Sendable, Identifiable {
 }
 
 enum Hashtags {
-    /// NSRegularExpression 非 Sendable，不在枚举上持有静态实例，调用时创建
-    private static func hashtagPattern() -> NSRegularExpression? {
-        try? NSRegularExpression(pattern: "[＃#]([^\\s＃#]{1,20})")
+    /// 快速预判：备注里连 # / ＃ 都没有时，切分与取标签都可以整段跳过
+    static func mayContainTags(_ note: String) -> Bool {
+        note.contains("#") || note.contains("＃")
     }
 
-    /// 备注切分为文本与标签段（渲染用；无标签时返回单段全文）
+    /// 备注切分为文本与标签段（渲染用；无标签时返回单段全文）。
+    /// 纯 Swift 单趟扫描（原来用 NSRegularExpression，每次调用都要编译正则 + UTF-16 偏移换算）。
     static func segments(_ note: String) -> [NoteSegment] {
-        guard let pattern = hashtagPattern() else { return [NoteSegment(kind: .text, value: note)] }
-        let wholeRange = NSRange(note.startIndex..., in: note)
-        let matches = pattern.matches(in: note, range: wholeRange)
-        let length = (note as NSString).length
-        var result: [NoteSegment] = []
-        var cursor = 0
-        for match in matches {
-            let index = match.range.location
-            if index > cursor, let text = slice(note, location: cursor, length: index - cursor) {
-                result.append(NoteSegment(kind: .text, value: text))
-            }
-            if let tag = slice(note, location: match.range(at: 1).location, length: match.range(at: 1).length) {
-                result.append(NoteSegment(kind: .tag, value: tag))
-            }
-            cursor = index + match.range.length
+        guard mayContainTags(note) else {
+            return [NoteSegment(kind: .text, value: note)]
         }
-        if cursor < length, let text = slice(note, location: cursor, length: length - cursor) {
-            result.append(NoteSegment(kind: .text, value: text))
+        var result: [NoteSegment] = []
+        var textStart = note.startIndex
+        var cursor = note.startIndex
+        while cursor < note.endIndex {
+            let character = note[cursor]
+            if character == "#" || character == "＃" {
+                // 收集 1–20 个非空白、非 #/＃ 的字符；一个都收不到就当普通文本继续走
+                var tagEnd = note.index(after: cursor)
+                var collected = 0
+                while collected < 20, tagEnd < note.endIndex {
+                    let next = note[tagEnd]
+                    if next.isWhitespace || next == "#" || next == "＃" { break }
+                    tagEnd = note.index(after: tagEnd)
+                    collected += 1
+                }
+                if collected > 0 {
+                    if textStart < cursor {
+                        result.append(NoteSegment(kind: .text, value: String(note[textStart..<cursor])))
+                    }
+                    result.append(NoteSegment(kind: .tag, value: String(note[note.index(after: cursor)..<tagEnd])))
+                    cursor = tagEnd
+                    textStart = tagEnd
+                    continue
+                }
+            }
+            cursor = note.index(after: cursor)
+        }
+        if textStart < note.endIndex {
+            result.append(NoteSegment(kind: .text, value: String(note[textStart..<note.endIndex])))
         }
         return result.isEmpty ? [NoteSegment(kind: .text, value: note)] : result
     }
 
     /// 备注中的去重标签列表（保持出现顺序）
     static func tags(_ note: String) -> [String] {
-        guard let pattern = hashtagPattern() else { return [] }
-        let wholeRange = NSRange(note.startIndex..., in: note)
-        let matches = pattern.matches(in: note, range: wholeRange)
         var tags: [String] = []
-        for match in matches {
-            guard let tag = slice(note, location: match.range(at: 1).location, length: match.range(at: 1).length) else { continue }
-            if !tags.contains(tag) { tags.append(tag) }
+        for segment in segments(note) where segment.kind == .tag {
+            if !tags.contains(segment.value) { tags.append(segment.value) }
         }
         return tags
-    }
-
-    // MARK: - 内部实现
-
-    /// 按 UTF-16 偏移取子串（NSRegularExpression 的 range 以 UTF-16 计）
-    private static func slice(_ source: String, location: Int, length: Int) -> String? {
-        guard location >= 0, length >= 0 else { return nil }
-        let range = NSRange(location: location, length: length)
-        guard let bounds = Range(range, in: source) else { return nil }
-        return String(source[bounds])
     }
 }

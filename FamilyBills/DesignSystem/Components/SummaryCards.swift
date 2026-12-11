@@ -43,8 +43,9 @@ import SwiftUI
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ))
+                // 阴影挂在渐变形状上：CoreAnimation 用显式路径画阴影，不再离屏合成整卡子视图
+                .shadow(color: Theme.primaryDark.opacity(0.18), radius: 12, x: 0, y: 6)
         )
-        .shadow(color: Theme.primaryDark.opacity(0.18), radius: 12, x: 0, y: 6)
     }
 
     // MARK: - 上层：支出大字
@@ -128,32 +129,35 @@ import SwiftUI
         return max(spent / available * 100, 0).doubleValue
     }
     private var remaining: Decimal { available - spent }
-    private var isOver: Bool { pct >= 100 }
-    private var isWarn: Bool { pct >= 80 }
 
     var body: some View {
         if budget > 0 {
+            // pct / over / warn 只算一次：pct 里的 Decimal 除法原来每次取值都会重算
+            let currentPct = pct
+            let over = currentPct >= 100
+            let warn = currentPct >= 80
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 6) {
-                            Text(statusLabel)
+                            Text(carry != 0 ? "净支出预算 · 含结转" : "净支出预算")
                                 .font(.caption.weight(.medium))
                                 .foregroundColor(Theme.textMuted)
                             Spacer(minLength: 12)
-                            Text(statusText)
+                            Text(statusText(over: over))
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundColor(statusColor)
+                                .foregroundColor(statusColor(over: over, warn: warn))
                                 .privacyRedacted()
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
                                 .foregroundColor(Theme.textMuted)
                                 .rotationEffect(.degrees(expanded ? 180 : 0))
                         }
-                        ProgressBar(progress: pct / 100, tint: fillColor, height: 7)
+                        ProgressBar(progress: currentPct / 100,
+                                    tint: fillColor(over: over, warn: warn), height: 7)
                             .frame(maxWidth: .infinity)
                     }
                     .frame(minHeight: 44)
@@ -180,26 +184,22 @@ import SwiftUI
 
     // MARK: - 第一行：标签 + 剩余 / 超支 + 展开箭头（进度条独占第二行整宽）
 
-    private var statusLabel: String {
-        carry != 0 ? "净支出预算 · 含结转" : "净支出预算"
-    }
-
-    private var statusText: String {
-        if isOver {
+    private func statusText(over: Bool) -> String {
+        if over {
             return "超支 ¥" + Money.format(remaining.absolute)
         }
         return "剩余 ¥" + Money.format(remaining)
     }
 
-    private var fillColor: Color {
-        if isOver { return Theme.danger }
-        if isWarn { return Theme.warning }
+    private func fillColor(over: Bool, warn: Bool) -> Color {
+        if over { return Theme.danger }
+        if warn { return Theme.warning }
         return Theme.primary
     }
 
-    private var statusColor: Color {
-        if isOver { return Theme.danger }
-        if isWarn { return Theme.warning }
+    private func statusColor(over: Bool, warn: Bool) -> Color {
+        if over { return Theme.danger }
+        if warn { return Theme.warning }
         return Theme.textMuted
     }
 

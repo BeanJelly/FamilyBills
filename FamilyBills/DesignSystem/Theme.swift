@@ -4,15 +4,53 @@ import UIKit
 // 任务 A4 · 色彩令牌（docs/02-DESIGN-SYSTEM.md §2）
 // 每个令牌都是随深浅色自动切换的动态颜色；所有界面只允许使用这里给出的颜色。
 
-/// 解析后的十六进制色串（无 #、大写、6 或 8 位）；非法输入返回 nil
-fileprivate func normalizedHexColor(_ raw: String) -> String? {
+/// 十六进制色解析结果（0–1 分量）
+fileprivate struct ParsedHexColor: Equatable, Sendable {
+    var red: Double
+    var green: Double
+    var blue: Double
+    var opacity: Double
+}
+
+/// "#RRGGBB" / "#RRGGBBAA"（也容忍没有 #，两侧空白忽略）→ 分量。
+/// 单趟 UTF-8 字节解析：十六进制数字都是 ASCII，非 ASCII 字节必然非法，
+/// 与旧的「先 Character 逐个归一化再解析」结果一致，但只扫一遍、零中间字符串。
+fileprivate func parseHexColor(_ raw: String) -> ParsedHexColor? {
     var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasPrefix("#") { text.removeFirst() }
-    guard text.count == 6 || text.count == 8 else { return nil }
-    let upper = text.uppercased()
-    let allowed = "0123456789ABCDEF"
-    for character in upper where !allowed.contains(character) { return nil }
-    return upper
+    let byteCount = text.utf8.count
+    guard byteCount == 6 || byteCount == 8 else { return nil }
+
+    func hexDigit(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: return byte - 48          // 0-9
+        case 65...70: return byte - 65 + 10     // A-F
+        case 97...102: return byte - 97 + 10    // a-f
+        default: return nil
+        }
+    }
+
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(byteCount / 2)
+    var high: UInt8?
+    for byte in text.utf8 {
+        guard let digit = hexDigit(byte) else { return nil }
+        if let upper = high {
+            bytes.append(upper << 4 | digit)
+            high = nil
+        } else {
+            high = digit
+        }
+    }
+    guard high == nil else { return nil }
+
+    func component(_ index: Int) -> Double {
+        Double(bytes[index]) / 255
+    }
+    if bytes.count == 8 {
+        return ParsedHexColor(red: component(0), green: component(1), blue: component(2), opacity: component(3))
+    }
+    return ParsedHexColor(red: component(0), green: component(1), blue: component(2), opacity: 1)
 }
 
 fileprivate extension UIColor {
@@ -24,31 +62,6 @@ fileprivate extension UIColor {
             blue: CGFloat(hexValue & 0xFF) / 255,
             alpha: alpha
         )
-    }
-
-    /// "#RRGGBB" / "#RRGGBBAA"（也容忍没有 #）；无法解析返回 nil
-    convenience init?(hexString: String) {
-        guard let digits = normalizedHexColor(hexString) else { return nil }
-        var value: UInt64 = 0
-        for character in digits {
-            guard let digit = character.hexDigitValue else { return nil }
-            value = value << 4 | UInt64(digit)
-        }
-        if digits.count == 8 {
-            self.init(
-                red: CGFloat((value >> 24) & 0xFF) / 255,
-                green: CGFloat((value >> 16) & 0xFF) / 255,
-                blue: CGFloat((value >> 8) & 0xFF) / 255,
-                alpha: CGFloat(value & 0xFF) / 255
-            )
-        } else {
-            self.init(
-                red: CGFloat((value >> 16) & 0xFF) / 255,
-                green: CGFloat((value >> 8) & 0xFF) / 255,
-                blue: CGFloat(value & 0xFF) / 255,
-                alpha: 1
-            )
-        }
     }
 }
 
@@ -92,19 +105,20 @@ enum Theme {
     static let onHero = Color.white
 
     /// 分类 / 账户颜色串 → 颜色；nil 或无法解析 → Theme.primary
+    /// 解析一次直接构造 sRGB 颜色：不再先归一化再经 UIColor 绕一圈（零堆分配）
     static func categoryColor(_ hex: String?) -> Color {
-        guard let hex, normalizedHexColor(hex) != nil else { return primary }
-        return Color(hex: hex)
+        guard let hex, let parsed = parseHexColor(hex) else { return primary }
+        return Color(.sRGB, red: parsed.red, green: parsed.green, blue: parsed.blue, opacity: parsed.opacity)
     }
 
-    /// 随深浅色切换的动态颜色
+    /// 随深浅色切换的动态颜色。两个 UIColor 在闭包外预先构造好：
+    /// 闭包只在深浅色切换时挑选现成实例，不再每次绘制都堆分配一个新 UIColor
     private static func dynamicColor(light: UInt32, dark: UInt32,
                                      lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
-        Color(uiColor: UIColor { traits in
-            if traits.userInterfaceStyle == .dark {
-                return UIColor(hexValue: dark, alpha: darkAlpha)
-            }
-            return UIColor(hexValue: light, alpha: lightAlpha)
+        let lightColor = UIColor(hexValue: light, alpha: lightAlpha)
+        let darkColor = UIColor(hexValue: dark, alpha: darkAlpha)
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? darkColor : lightColor
         })
     }
 
@@ -117,8 +131,8 @@ enum Theme {
 extension Color {
     /// "#RRGGBB" 或 "#RRGGBBAA"（也容忍没有 #）；解析失败回退系统青色
     init(hex: String) {
-        if let ui = UIColor(hexString: hex) {
-            self = Color(uiColor: ui)
+        if let parsed = parseHexColor(hex) {
+            self = Color(.sRGB, red: parsed.red, green: parsed.green, blue: parsed.blue, opacity: parsed.opacity)
         } else {
             self = Color(uiColor: .systemTeal)
         }

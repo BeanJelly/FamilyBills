@@ -7,12 +7,24 @@ enum LedgerDate {
     /// calendar.component(.weekday) 周日 = 1 → 下标 (weekday + 5) % 7
     private static let weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
-    /// Calendar 非 Sendable，本枚举不得持有静态实例，一律函数内创建
-    private static func calendar(_ timeZone: TimeZone) -> Calendar {
+    /// 上海时区的公历日历。Foundation 里 Calendar 已是 Sendable，可静态持有：
+    /// 避免每次调用都新建 Calendar（dayLabel / shortStamp 这类每行都会跑的路径开销明显）
+    static let shanghaiCalendar: Calendar = {
         var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = timeZone
+        gregorian.timeZone = shanghai
         return gregorian
-    }
+    }()
+
+    /// 解析带时区偏移的时间戳时使用的 UTC 日历
+    private static let utcCalendar: Calendar = {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = TimeZone(secondsFromGMT: 0) ?? shanghai
+        return gregorian
+    }()
+
+    /// "2026/11/16 09:12:33" 样式（zh_CN），静态持有避免每次调用重建 FormatStyle
+    private static let timestampStyle = Date.FormatStyle(date: .abbreviated, time: .standard,
+                                                         locale: Locale(identifier: "zh_CN"))
 
     private static func two(_ number: Int) -> String {
         number >= 10 ? String(number) : "0" + String(number)
@@ -30,17 +42,17 @@ enum LedgerDate {
     }
 
     static func nowTime() -> String {
-        let components = calendar(shanghai).dateComponents([.hour, .minute], from: Date())
+        let components = shanghaiCalendar.dateComponents([.hour, .minute], from: Date())
         return two(components.hour ?? 0) + ":" + two(components.minute ?? 0)
     }
 
     static func currentMonth() -> String {
-        let components = calendar(shanghai).dateComponents([.year, .month], from: Date())
+        let components = shanghaiCalendar.dateComponents([.year, .month], from: Date())
         return String(components.year ?? 0) + "-" + two(components.month ?? 0)
     }
 
     static func currentYear() -> Int {
-        calendar(shanghai).component(.year, from: Date())
+        shanghaiCalendar.component(.year, from: Date())
     }
 
     // MARK: - 年月运算
@@ -59,20 +71,13 @@ enum LedgerDate {
 
     static func shiftDays(_ day: String, _ offset: Int) -> String {
         guard let parsed = parse(day) else { return day }
-        let shifted = calendar(shanghai).date(byAdding: .day, value: offset, to: parsed) ?? parsed
+        let shifted = shanghaiCalendar.date(byAdding: .day, value: offset, to: parsed) ?? parsed
         return string(from: shifted)
     }
 
     static func daysInMonth(_ month: String) -> Int {
         guard let parts = monthParts(month), parts.month >= 1, parts.month <= 12 else { return 0 }
-        var components = DateComponents()
-        components.year = parts.year
-        components.month = parts.month
-        components.day = 1
-        let shanghaiCalendar = calendar(shanghai)
-        guard let first = shanghaiCalendar.date(from: components),
-              let range = shanghaiCalendar.range(of: .day, in: .month, for: first) else { return 0 }
-        return range.count
+        return daysInMonth(year: parts.year, month: parts.month)
     }
 
     /// "2026-12" → 2026
@@ -86,22 +91,30 @@ enum LedgerDate {
     }
 
     static func isValidMonth(_ value: String) -> Bool {
-        guard value.range(of: "^\\d{4}-(0[1-9]|1[0-2])$", options: .regularExpression) != nil else { return false }
-        return year(of: value) >= 1900
+        guard let parts = monthParts(value) else { return false }
+        return parts.year >= 1900 && parts.month >= 1 && parts.month <= 12
     }
 
     static func isValidDate(_ value: String) -> Bool {
-        guard value.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) != nil else { return false }
-        return parse(value) != nil
+        guard let parts = asciiDateParts(value) else { return false }
+        guard parts.month >= 1, parts.month <= 12 else { return false }
+        return parts.day >= 1 && parts.day <= daysInMonth(year: parts.year, month: parts.month)
     }
 
     // MARK: - 展示
 
-    /// 今天 → "今天"；否则 "12月10日 周三"（手工拼接，不用 DateFormatter）
+    /// 今天 → "今天"；否则 "12月10日 周四"（手工拼接，不用 DateFormatter）。
+    /// ASCII "yyyy-MM-dd" 直接走整数 Sakamoto 算法求星期，零 Calendar / Date 分配；
+    /// 其余写法（带时刻 / 空白 / 非法日期）回退 parse，行为与旧实现一致。
     static func dayLabel(_ date: String) -> String {
         if date == today() { return "今天" }
+        if let parts = asciiDateParts(date),
+           let weekday = gregorianWeekday(year: parts.year, month: parts.month, day: parts.day) {
+            let month = parts.month
+            let day = parts.day
+            return "\(month)月\(day)日 " + weekdayName(weekday)
+        }
         guard let parsed = parse(date) else { return date }
-        let shanghaiCalendar = calendar(shanghai)
         let month = shanghaiCalendar.component(.month, from: parsed)
         let day = shanghaiCalendar.component(.day, from: parsed)
         let weekday = shanghaiCalendar.component(.weekday, from: parsed)
@@ -111,7 +124,7 @@ enum LedgerDate {
     /// "周一" … "周日"
     static func weekdayLabel(_ date: String) -> String {
         guard let parsed = parse(date) else { return "" }
-        let weekday = calendar(shanghai).component(.weekday, from: parsed)
+        let weekday = shanghaiCalendar.component(.weekday, from: parsed)
         return weekdayName(weekday)
     }
 
@@ -138,12 +151,12 @@ enum LedgerDate {
 
     /// 设备本地时区 "2026/11/16 09:12:33"
     static func timestamp(_ date: Date) -> String {
-        date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: Locale(identifier: "zh_CN")))
+        date.formatted(timestampStyle)
     }
 
     /// 录入 / 修改时间的简短展示（上海时区）：今年 → "12-11 14:06"，其它年份 → "2024-05-06 10:22"
     static func shortStamp(_ date: Date) -> String {
-        let parts = calendar(shanghai).dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let parts = shanghaiCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let text = two(parts.month ?? 0) + "-" + two(parts.day ?? 0) + " " + two(parts.hour ?? 0) + ":" + two(parts.minute ?? 0)
         return parts.year == currentYear() ? text : String(parts.year ?? 0) + "-" + text
     }
@@ -232,12 +245,7 @@ enum LedgerDate {
         components.second = second
         components.nanosecond = millisecond * 1_000_000
 
-        var gregorian = Calendar(identifier: .gregorian)
-        if offsetSeconds != nil {
-            gregorian.timeZone = TimeZone(secondsFromGMT: 0) ?? shanghai
-        } else {
-            gregorian.timeZone = shanghai
-        }
+        let gregorian = offsetSeconds != nil ? utcCalendar : shanghaiCalendar
         guard let wallClock = gregorian.date(from: components) else { return nil }
         // 校验日期真实存在：2026-02-30 会被日历顺延到 3 月，必须原样对得上才接受
         let checked = gregorian.dateComponents([.year, .month, .day], from: wallClock)
@@ -250,17 +258,72 @@ enum LedgerDate {
 
     /// Date → "yyyy-MM-dd"（按 Asia/Shanghai 的年月日；DatePicker 用）
     static func string(from date: Date) -> String {
-        let components = calendar(shanghai).dateComponents([.year, .month, .day], from: date)
+        let components = shanghaiCalendar.dateComponents([.year, .month, .day], from: date)
         return String(components.year ?? 0) + "-" + two(components.month ?? 0) + "-" + two(components.day ?? 0)
     }
 
     // MARK: - 内部实现
 
-    /// "yyyy-MM" → (year, month)；格式不对返回 nil
+    /// "yyyy-MM" → (year, month)；严格 7 字节 ASCII（第 5 字节是 "-"），格式不对返回 nil
     private static func monthParts(_ month: String) -> (year: Int, month: Int)? {
-        let segments = month.split(separator: "-", omittingEmptySubsequences: false)
-        guard segments.count == 2, segments[0].count == 4, segments[1].count == 2,
-              let year = Int(segments[0]), let number = Int(segments[1]) else { return nil }
+        let bytes = Array(month.utf8)
+        guard bytes.count == 7, bytes[4] == 45 else { return nil }
+
+        func digits(_ range: ClosedRange<Int>) -> Int? {
+            var number = 0
+            for index in range {
+                let digit = Int(bytes[index]) - 48
+                guard digit >= 0, digit <= 9 else { return nil }
+                number = number * 10 + digit
+            }
+            return number
+        }
+
+        guard let year = digits(0...3), let number = digits(5...6) else { return nil }
         return (year, number)
+    }
+
+    /// 严格 ASCII "yyyy-MM-dd"（10 字节，横线在第 5 / 8 位）→ 年月日；否则 nil
+    private static func asciiDateParts(_ value: String) -> (year: Int, month: Int, day: Int)? {
+        let bytes = Array(value.utf8)
+        guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+
+        func digits(_ range: ClosedRange<Int>) -> Int? {
+            var number = 0
+            for index in range {
+                let digit = Int(bytes[index]) - 48
+                guard digit >= 0, digit <= 9 else { return nil }
+                number = number * 10 + digit
+            }
+            return number
+        }
+
+        guard let year = digits(0...3), let month = digits(5...6), let day = digits(8...9) else { return nil }
+        return (year, month, day)
+    }
+
+    /// 公历该月天数（month 须在 1…12；纯整数运算，不走 Calendar）
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        default: return isLeapYear(year) ? 29 : 28
+        }
+    }
+
+    private static func isLeapYear(_ year: Int) -> Bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    }
+
+    /// Sakamoto 算法：公历日期 → 星期（calendar.component(.weekday) 口径，周日 = 1）。
+    /// 只对真实存在的公历日期返回非 nil（2 月 30 日之类回退给 parse / Calendar 处理）。
+    private static func gregorianWeekday(year: Int, month: Int, day: Int) -> Int? {
+        guard year >= 1, month >= 1, month <= 12, day >= 1,
+              day <= daysInMonth(year: year, month: month) else { return nil }
+        let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+        let adjustedYear = month < 3 ? year - 1 : year
+        let index = (adjustedYear + adjustedYear / 4 - adjustedYear / 100 + adjustedYear / 400
+            + offsets[month - 1] + day) % 7
+        return index + 1
     }
 }

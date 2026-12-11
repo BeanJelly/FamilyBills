@@ -11,12 +11,24 @@ struct EntrySeed: Hashable, Sendable {
     var amount: String
     var categoryID: Int
     var note: String
+
+    /// Sheet 身份摘要（见 AppSheet.id）
+    var identityText: String {
+        type.rawValue + "-" + amount + "-" + String(categoryID) + "-" + note
+    }
 }
 
 /// 新建转账的预填（如信用卡「还款」：预选转入卡并带默认备注）
 struct TransferSeed: Hashable, Sendable {
     var inAccountID: Int?
     var note: String?
+
+    /// Sheet 身份摘要（见 AppSheet.id）
+    var identityText: String {
+        let account = inAccountID.map { String($0) } ?? "blank"
+        let noteText = note ?? ""
+        return account + "-" + noteText
+    }
 }
 
 /// 标记待报销 / 代垫时的来源支出摘要
@@ -36,6 +48,23 @@ enum EditorMode: Hashable, Sendable {
     /// seed 为 nil 表示空白新建转账
     case newTransfer(TransferSeed?)
     case editTransfer(Transfer)
+
+    /// Sheet 身份摘要（见 AppSheet.id）：case 名 + 主键，不再对整个关联值做反射
+    var identityText: String {
+        switch self {
+        case .newEntry:
+            return "newEntry"
+        case .editEntry(let entry):
+            return "editEntry-" + String(entry.id)
+        case .copyEntry(let seed):
+            return "copyEntry-" + seed.identityText
+        case .newTransfer(let seed):
+            let seedText = seed.map { $0.identityText } ?? "blank"
+            return "newTransfer-" + seedText
+        case .editTransfer(let transfer):
+            return "editTransfer-" + String(transfer.id)
+        }
+    }
 }
 
 struct ReceivableEditorContext: Hashable, Sendable {
@@ -48,6 +77,26 @@ struct ReceivableEditorContext: Hashable, Sendable {
     var mode: Mode
     var source: ReceivableMarkSource?
     var receivable: ReceivableView?
+
+    /// Sheet 身份摘要（见 AppSheet.id）
+    var identityText: String {
+        var text: String
+        switch mode {
+        case .mark(let kind):
+            text = "mark-" + kind
+        case .receipt:
+            text = "receipt"
+        case .edit:
+            text = "edit"
+        }
+        if let source {
+            text += "-source-" + String(source.id) + "-" + String(source.version)
+        }
+        if let receivable {
+            text += "-receivable-" + String(receivable.id) + "-" + String(receivable.version)
+        }
+        return text
+    }
 }
 
 /// 全 App 唯一的根级 Sheet 枚举
@@ -63,18 +112,28 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     /// 已登录时通过邀请链接加入（familybills://join/<token>）
     case join(token: String)
 
-    /// 仅用于 SwiftUI 的身份比较（case 名 + 关联值）
+    /// 仅用于 SwiftUI 的身份比较（case 名 + 关联值的轻量确定性摘要）。
+    /// 不再用 String(describing:)——那会对整个 Entry / Transfer 做反射拼接，账目详情
+    /// 每次打开都要构造几千字符的字符串。相同实体（同 id / 同 version）保持同一身份，
+    /// 字段刷新不会引起 SwiftUI 重新弹层。
     var id: String {
         switch self {
-        case .editor(let mode): return "editor-" + String(describing: mode)
-        case .recovery(let entry): return "recovery-" + String(describing: entry)
-        case .receivableEditor(let context): return "receivableEditor-" + String(describing: context)
-        case .entryDetail(let entry): return "entryDetail-" + String(describing: entry)
+        case .editor(let mode):
+            return "editor-" + mode.identityText
+        case .recovery(let entry):
+            return "recovery-" + String(entry.id)
+        case .receivableEditor(let context):
+            return "receivableEditor-" + context.identityText
+        case .entryDetail(let entry):
+            return "entryDetail-" + String(entry.id)
         case .transfers(let month, let start, let end):
             return "transfers-" + month + "-" + start + "-" + end
-        case .statement(let id): return "statement-" + String(id)
-        case .chat: return "chat"
-        case .join(let token): return "join-" + token
+        case .statement(let id):
+            return "statement-" + String(id)
+        case .chat:
+            return "chat"
+        case .join(let token):
+            return "join-" + token
         }
     }
 }

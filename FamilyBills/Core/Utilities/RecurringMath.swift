@@ -239,12 +239,10 @@ enum RecurringMath {
 
     // MARK: - 日期小工具（yyyy-MM-dd 字符串）
 
-    /// ISO 星期（周一 = 1 … 周日 = 7）
+    /// ISO 星期（周一 = 1 … 周日 = 7）；复用 LedgerDate.shanghaiCalendar，不再每次新建 Calendar
     private static func isoWeekday(of date: String) -> Int {
         guard let parsed = LedgerDate.parse(date) else { return 1 }
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = LedgerDate.shanghai
-        let weekday = gregorian.component(.weekday, from: parsed)
+        let weekday = LedgerDate.shanghaiCalendar.component(.weekday, from: parsed)
         return (weekday + 5) % 7 + 1
     }
 
@@ -267,9 +265,7 @@ enum RecurringMath {
         components.month = month
         components.day = day
         components.hour = 12
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = LedgerDate.shanghai
-        if let date = gregorian.date(from: components) {
+        if let date = LedgerDate.shanghaiCalendar.date(from: components) {
             return LedgerDate.string(from: date)
         }
         let monthText = month >= 10 ? String(month) : "0" + String(max(month, 0))
@@ -280,8 +276,6 @@ enum RecurringMath {
     /// 两个 "yyyy-MM-dd" 之间的整天数（都按 Asia/Shanghai 零点，无 DST 抖动）
     private static func daysBetween(_ from: String, _ to: String) -> Int? {
         guard let start = LedgerDate.parse(from), let end = LedgerDate.parse(to) else { return nil }
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = LedgerDate.shanghai
-        return gregorian.dateComponents([.day], from: start, to: end).day
+        return LedgerDate.shanghaiCalendar.dateComponents([.day], from: start, to: end).day
     }
 }
