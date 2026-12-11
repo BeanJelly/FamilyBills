@@ -71,6 +71,7 @@ import SwiftUI
             selectedDate = nil
             selectedExpense = 0
         }
+        .sensoryFeedback(.selection, trigger: selectedDate)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(String(year)) 年记账热力图，全年支出 ¥" + Money.format(totalExpense))
     }

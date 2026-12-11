@@ -198,6 +198,8 @@ struct ReviewView: View {
         .task(id: model.month) {
             await model.load(app, regenerate: false)
         }
+        .refreshable { await model.load(app, regenerate: false) }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
     }
@@ -245,9 +247,19 @@ struct ReviewView: View {
                   action: Button {
                       Task { await model.load(app, regenerate: true) }
                   } label: {
-                      Text(model.regenerateButtonTitle)
-                          .font(.footnote.weight(.semibold))
-                          .foregroundColor(Theme.primary)
+                      // 生成中给转圈反馈；44pt 高度保证面板标题行的触控目标
+                      HStack(spacing: 6) {
+                          if model.isRegenerating {
+                              ProgressView()
+                                  .controlSize(.small)
+                                  .tint(Theme.primary)
+                          }
+                          Text(model.regenerateButtonTitle)
+                              .font(.footnote.weight(.semibold))
+                              .foregroundColor(Theme.primary)
+                      }
+                      .frame(minHeight: 44)
+                      .contentShape(Rectangle())
                   }
                   .disabled(model.isRegenerating || model.isPending)) {
             Group {
@@ -361,6 +373,7 @@ struct ReviewView: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
+                        .privacyRedacted()
                 }
                 Spacer(minLength: 8)
                 Text(String(goal.pct) + "%")
@@ -399,6 +412,8 @@ struct ReviewView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(Theme.primary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .frame(minHeight: 44)
         }
@@ -467,6 +482,7 @@ struct ReviewView: View {
                 .font(.caption)
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
+                .privacyRedacted()
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

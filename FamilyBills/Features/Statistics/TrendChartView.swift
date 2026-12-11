@@ -25,6 +25,7 @@ private struct SegmentValue: Identifiable {
             chart
             summaryLine
         }
+        .sensoryFeedback(.selection, trigger: selectedMonth)
     }
 
     // MARK: - 图例（自定义：Charts 默认图例没有收支双色的可读性）
@@ -50,7 +51,7 @@ private struct SegmentValue: Identifiable {
             Spacer(minLength: 8)
             Text("点按柱子查看月明细")
                 .font(.caption2)
-                .foregroundColor(Theme.textFaint)
+                .foregroundColor(Theme.textMuted)
         }
     }
 
@@ -121,7 +122,9 @@ private struct SegmentValue: Identifiable {
     // MARK: - 选中月摘要卡（月份胶囊 + 支出 / 收入 / 结余 三等分）
 
     private var summaryLine: some View {
-        let month = Int(selectedMonth ?? (highlightMonth > 0 ? Double(highlightMonth) : 1))
+        // 选中值四舍五入再夹到 1…12：点在双柱中缝（x = 月序号）左侧时不能截断成上一个月
+        let raw = selectedMonth ?? (highlightMonth > 0 ? Double(highlightMonth) : 1)
+        let month = min(max(Int(raw.rounded()), 1), 12)
         let item = months.first(where: { $0.month == month })
         let income = item?.income ?? 0
         let expense = item?.expense ?? 0

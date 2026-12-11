@@ -26,15 +26,33 @@ private struct TrendPoint: Identifiable {
         let peak = peakValue
         let peakMonthNumber = peakMonth
         let activeCurrent = activeCurrentMonth
-        return VStack(alignment: .leading, spacing: 12) {
-            header
-            summary(peakValue: peak, peakMonth: peakMonthNumber)
-            lineChart(chartPoints, activeCurrentMonth: activeCurrent)
-            monthlyDetail(chartPoints, peak: peak)
+        return NavigationStack {
+            // 包一层 ScrollView：展开「逐月明细」12 行不会被弹层高度裁切出屏
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    header
+                    summary(peakValue: peak, peakMonth: peakMonthNumber)
+                    lineChart(chartPoints, activeCurrentMonth: activeCurrent)
+                    monthlyDetail(chartPoints, peak: peak)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 20)
+            }
+            .background(Theme.pageBackground)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭分类走势")
+                }
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 20)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -52,17 +70,6 @@ private struct TrendPoint: Identifiable {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(Theme.textSecondary)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭分类走势")
         }
     }
 
@@ -163,14 +170,8 @@ private struct TrendPoint: Identifiable {
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: 42, alignment: .leading)
-            Capsule()
-                .fill(Theme.subtleBackground)
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(Theme.categoryColor(trend.color))
-                        .frame(width: max(CGFloat(fraction) * 120, point.value > 0 ? 2 : 0))
-                }
-                .frame(height: 7)
+            // 弹性进度条：占满月份与金额之间的整段宽度，不再写死 120pt
+            ProgressBar(progress: fraction, tint: Theme.categoryColor(trend.color), height: 7)
             Spacer(minLength: 8)
             Text(point.value > 0 ? "¥" + Money.format(point.value) : "—")
                 .font(.caption)

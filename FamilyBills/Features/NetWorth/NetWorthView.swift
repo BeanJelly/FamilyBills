@@ -120,6 +120,8 @@ struct NetWorthView: View {
         .background(Theme.pageBackground)
         .navigationTitle("家庭净资产")
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await model.load(app) }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .task {
             await model.load(app)
         }
@@ -133,16 +135,17 @@ struct NetWorthView: View {
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // 负数前置 − 号并整体用危险色：不再用「（负）」后缀标注（同 SummaryCards/年报口径）
+                if data.net < 0 {
+                    Text("−")
+                        .font(.system(size: heroSize, weight: .bold))
+                        .foregroundColor(Theme.danger)
+                }
                 Text("¥")
                     .font(.title2)
                     .foregroundColor(data.net < 0 ? Theme.danger : Theme.textHeading)
                 AnimatedMoneyText(value: data.net.absolute, font: .system(size: heroSize, weight: .bold))
                     .foregroundColor(data.net < 0 ? Theme.danger : Theme.textHeading)
-                if data.net < 0 {
-                    Text("（负）")
-                        .font(.footnote)
-                        .foregroundColor(Theme.danger)
-                }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
@@ -277,6 +280,9 @@ struct NetWorthView: View {
                 AxisValueLabel {
                     if let index = value.as(Double.self), points.indices.contains(Int(index)) {
                         Text(points[Int(index)].label)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
                     }
                 }
             }
@@ -312,7 +318,9 @@ struct NetWorthView: View {
                         accountRow(account)
                     }
                 }
-                Divider()
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
                     .padding(.top, 4)
                 Text("家庭共同账户与个人账户一起算——成员间转账只在家庭内部移动钱，不影响净资产。")
                     .font(.caption)
@@ -404,9 +412,19 @@ private struct NetWorthHistoryTable: View {
     private func row(_ point: NetWorthTrendPoint) -> some View {
         HStack(spacing: 8) {
             Text(point.month).frame(width: 64, alignment: .leading)
-            Text("¥" + Money.format(point.assets)).frame(maxWidth: .infinity, alignment: .trailing)
-            Text("¥" + Money.format(point.liabilities)).frame(maxWidth: .infinity, alignment: .trailing)
-            Text("¥" + Money.format(point.net)).frame(maxWidth: .infinity, alignment: .trailing)
+            // 金额列单行 + 允许缩字：大额月份在窄屏不换行挤压表格
+            Text("¥" + Money.format(point.assets))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text("¥" + Money.format(point.liabilities))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text("¥" + Money.format(point.net))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .foregroundColor(Theme.textSecondary)
     }

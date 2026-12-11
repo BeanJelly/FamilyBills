@@ -52,6 +52,7 @@ import SwiftUI
             .sensoryFeedback(.selection, trigger: model.mode)
             .sensoryFeedback(.selection, trigger: model.scope)
             .sensoryFeedback(.selection, trigger: model.trendView)
+            .sensoryFeedback(.selection, trigger: model.trendYear)
     }
 
     // MARK: - 页面骨架
@@ -105,7 +106,7 @@ import SwiftUI
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(minWidth: 30, minHeight: 32)
+                    .frame(minWidth: 30, minHeight: 38)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -119,10 +120,16 @@ import SwiftUI
                     }
                 }
             } label: {
-                Text("\(String(model.trendYear)) 年")
-                    .font(.subheadline.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundColor(Theme.text)
+                HStack(spacing: 3) {
+                    Text("\(String(model.trendYear)) 年")
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundColor(Theme.text)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textSecondary)
+                }
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -134,7 +141,7 @@ import SwiftUI
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(minWidth: 30, minHeight: 32)
+                    .frame(minWidth: 30, minHeight: 38)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -161,12 +168,12 @@ import SwiftUI
             Button {
                 app.router.open(.netWorth)
             } label: {
-                Label("净资产", systemImage: "landmark")
+                Label("净资产", systemImage: "building.columns")
             }
             Button {
                 app.router.open(.review(initialMonth: nil))
             } label: {
-                Label("月度复盘", systemImage: "file.text.magnifyingglass")
+                Label("月度复盘", systemImage: "doc.text.magnifyingglass")
             }
             Button {
                 app.router.open(.report(year: model.trendYear))
@@ -271,7 +278,7 @@ import SwiftUI
         }
     }
 
-    /// 摘要卡下方：第一行环比 / 同比变化，第二行优惠券抵扣胶囊 + 笔数 + 日均（双行不再挤缩）
+    /// 摘要卡下方：第一行环比 / 同比变化，第二行优惠券抵扣胶囊（独占一行不再挤缩），第三行笔数 + 日均
     @ViewBuilder
     private var metaCard: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -282,8 +289,9 @@ import SwiftUI
                     deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
                 }
             }
-            HStack(spacing: 10) {
-                if let discount = model.current?.totals.discountTotal, discount > 0 {
+            // 抵扣胶囊文字长，窄屏放一行会把笔数 / 日均挤到截断：胶囊独占一行
+            if let discount = model.current?.totals.discountTotal, discount > 0 {
+                HStack(spacing: 10) {
                     Text("本期优惠券抵扣 ¥" + Money.format(discount))
                         .privacyRedacted()
                         .font(.caption)
@@ -293,7 +301,10 @@ import SwiftUI
                         .background(Capsule().fill(Theme.insetBackground))
                         .foregroundColor(Theme.income)
                         .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
+            }
+            HStack(spacing: 10) {
                 if let count = model.current?.totals.count, count > 0 {
                     Text("\(String(count)) 笔")
                 }
@@ -309,7 +320,7 @@ import SwiftUI
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .cardSurface(radius: Theme.chipRadius)
+        .cardSurface(radius: Theme.cardRadius)
     }
 
     @ViewBuilder
@@ -339,7 +350,6 @@ import SwiftUI
                     carry: app.session.budgetCarry,
                     onAdjust: { app.router.open(.budget) }
                 )
-                .padding(.horizontal, 2)
             }
         }
     }
@@ -511,17 +521,20 @@ import SwiftUI
                     tableCell("支出", alignment: .trailing, isHeader: true)
                 }
                 .padding(.vertical, 6)
-                ForEach(current.months, id: \.month) { item in
+                ForEach(Array(current.months.enumerated()), id: \.element.month) { index, item in
                     HStack {
                         tableCell("\(String(item.month)) 月", alignment: .leading, isHeader: false)
                         tableCell("¥" + Money.format(item.income), alignment: .trailing, isHeader: false)
                         tableCell("¥" + Money.format(item.expense), alignment: .trailing, isHeader: false)
                     }
                     .padding(.vertical, 6)
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(Theme.borderLight)
-                            .frame(height: 1)
+                    .overlay(alignment: .top) {
+                        // 行间细分隔线：只在非首行画，末行不再拖一条孤线
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Theme.borderLight)
+                                .frame(height: 1)
+                        }
                     }
                 }
             }
@@ -593,7 +606,7 @@ import SwiftUI
                     Text("\(String(month))")
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundColor(Theme.textFaint)
+                        .foregroundColor(Theme.textMuted)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -636,13 +649,13 @@ import SwiftUI
                     .frame(width: 64, alignment: .trailing)
             }
             .padding(.vertical, 7)
-            ForEach(model.compareVisible) { category in
-                compareRow(category)
+            ForEach(Array(model.compareVisible.enumerated()), id: \.element.id) { index, category in
+                compareRow(category, index: index)
             }
         }
     }
 
-    private func compareRow(_ category: YearCompareCategory) -> some View {
+    private func compareRow(_ category: YearCompareCategory, index: Int) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
                 Circle()
@@ -662,10 +675,13 @@ import SwiftUI
             compareDeltaCell(category)
         }
         .padding(.vertical, 10)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Theme.borderLight)
-                .frame(height: 1)
+        .overlay(alignment: .top) {
+            // 行间细分隔线：只在非首行画，末行不再拖一条孤线
+            if index > 0 {
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
+            }
         }
         .privacyRedacted()
     }
@@ -704,15 +720,23 @@ import SwiftUI
 
     private var heatmapPanel: some View {
         PanelCard(title: "全年记账热力图",
-                  caption: "按日支出深浅 · 全年 ¥" + Money.format(model.heatTotal)) {
-            if model.heatGrid.isEmpty {
-                Text("这一年还没有支出记录。")
-                    .font(.subheadline)
+                  caption: "按日支出深浅") {
+            // 年度总额从 caption 挪进面板内并打码：caption 不走 privacyRedacted，隐私模式下会漏金额
+            VStack(alignment: .leading, spacing: 8) {
+                Text("全年支出 ¥" + Money.format(model.heatTotal))
+                    .font(.caption)
+                    .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
-            } else {
-                HeatmapView(grid: model.heatGrid,
-                            year: model.trendYear,
-                            totalExpense: model.heatTotal)
+                    .privacyRedacted()
+                if model.heatGrid.isEmpty {
+                    Text("这一年还没有支出记录。")
+                        .font(.subheadline)
+                        .foregroundColor(Theme.textMuted)
+                } else {
+                    HeatmapView(grid: model.heatGrid,
+                                year: model.trendYear,
+                                totalExpense: model.heatTotal)
+                }
             }
         }
     }
@@ -786,7 +810,7 @@ import SwiftUI
                         Text(String(index + 1))
                             .font(.caption2)
                             .monospacedDigit()
-                            .foregroundStyle(Theme.textFaint)
+                            .foregroundStyle(Theme.textMuted)
                         Text(category.name)
                             .font(.subheadline)
                             .foregroundStyle(Theme.text)
@@ -897,8 +921,8 @@ import SwiftUI
                         .foregroundColor(Theme.textMuted)
                         .padding(.vertical, 16)
                 } else {
-                    ForEach(current.members) { member in
-                        memberRow(member)
+                    ForEach(Array(current.members.enumerated()), id: \.element.id) { index, member in
+                        memberRow(member, index: index)
                     }
                 }
                 beneficiarySection
@@ -906,7 +930,7 @@ import SwiftUI
         }
     }
 
-    private func memberRow(_ member: MemberTotal) -> some View {
+    private func memberRow(_ member: MemberTotal, index: Int) -> some View {
         HStack(alignment: .center, spacing: 12) {
             AvatarView(
                 name: member.nickname,
@@ -935,10 +959,13 @@ import SwiftUI
             }
         }
         .padding(.vertical, 13)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Theme.borderLight)
-                .frame(height: 1)
+        .overlay(alignment: .top) {
+            // 行间细分隔线：只在非首行画，末行不再拖一条孤线
+            if index > 0 {
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
+            }
         }
         .privacyRedacted()
     }
@@ -963,7 +990,8 @@ import SwiftUI
                 BeneficiaryTrackView(segments: model.beneficiarySegmentList) { segment in
                     model.beneficiarySelection = segment
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 6)], spacing: 6) {
+                // minimum 148：390pt 宽的 iPhone 上图例稳定排成两列（168 会把第二列挤得只剩一条）
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 6)], spacing: 6) {
                     // 图例按金额降序，先看到大头（数据到达时已排好，渲染不再排序）
                     ForEach(model.beneficiaryLegendList) { segment in
                         beneficiaryLegendItem(segment)
@@ -1000,8 +1028,9 @@ import SwiftUI
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(
-                RoundedRectangle(cornerRadius: 9)
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.subtleBackground)
             )
             .contentShape(Rectangle())

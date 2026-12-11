@@ -53,11 +53,12 @@ struct ReportTotalCard: Identifiable {
     var id: String { label }
 }
 
-/// 对比 chip 的涨跌方向
+/// 对比 chip 的方向语义：positive = 对家庭有利（收入色）、negative = 不利（危险色）、neutral = 持平。
+/// 注意方向 ≠ 涨跌：支出上升是不利（negative），收入上升才是有利（positive）。
 enum ChipDirection: Hashable {
-    case up
-    case down
-    case flat
+    case positive
+    case negative
+    case neutral
 }
 
 /// 「较去年」对比 chip（文本 + 方向）
@@ -262,6 +263,8 @@ struct ReportView: View {
             await model.load(app)
             await model.prepareStatements(app)
         }
+        .refreshable { await model.load(app) }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .sheet(item: $model.sharedFile) { file in
             ReportShareSheet(file: file)
         }
@@ -327,30 +330,34 @@ struct ReportView: View {
         }
     }
 
-    /// chip 文本与涨跌方向（up = 危险色、down = 收入色、flat = 中性；同 Web 端 up/down 类）
+    /// chip 文本与方向（positive = 收入色、negative = 危险色、neutral = 中性）：
+    /// 支出涨 = 不利、收入涨 = 有利、结余涨 = 有利，不能按涨跌方向统一配色
     private func deltaChipData(_ deltas: ReportYearDeltas) -> [ReportDeltaChip] {
         var chips: [ReportDeltaChip] = []
         if let expensePct = deltas.expensePct {
             chips.append(ReportDeltaChip(
                 text: "支出 " + (expensePct > 0 ? "+" : "") + String(expensePct) + "%",
-                direction: expensePct > 0 ? .up : .down
+                direction: expensePct > 0 ? .negative : (expensePct < 0 ? .positive : .neutral)
             ))
         }
         if let incomePct = deltas.incomePct {
             chips.append(ReportDeltaChip(
                 text: "收入 " + (incomePct > 0 ? "+" : "") + String(incomePct) + "%",
-                direction: incomePct > 0 ? .up : .down
+                direction: incomePct > 0 ? .positive : (incomePct < 0 ? .negative : .neutral)
             ))
         }
-        let sign = deltas.balanceDelta >= 0 ? "+" : "−"
-        let direction: ChipDirection = deltas.balanceDelta < 0 ? .up : (deltas.balanceDelta > 0 ? .down : .flat)
-        chips.append(ReportDeltaChip(text: "结余 " + sign + "¥" + Money.format(deltas.balanceDelta.absolute),
-                                     direction: direction))
+        chips.append(ReportDeltaChip(
+            text: "结余 " + (deltas.balanceDelta >= 0 ? "+¥" : "−¥")
+                + Money.format(deltas.balanceDelta.absolute),
+            direction: deltas.balanceDelta > 0 ? .positive
+                : (deltas.balanceDelta < 0 ? .negative : .neutral)
+        ))
         return chips
     }
 
     private func deltaChip(_ text: String, direction: ChipDirection) -> some View {
         Text(text)
+            .privacyRedacted()
             .font(.caption)
             .monospacedDigit()
             .padding(.horizontal, 8)
@@ -363,7 +370,8 @@ struct ReportView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(Theme.borderLight, lineWidth: 1)
             )
-            .foregroundColor(direction == .up ? Theme.danger : (direction == .down ? Theme.income : Theme.textSecondary))
+            .foregroundColor(direction == .positive ? Theme.income
+                             : (direction == .negative ? Theme.danger : Theme.textSecondary))
     }
 
     // MARK: - 三张数字卡（上方通栏「全年支出」+ 下方等宽双列；大字号保持单列）
@@ -415,7 +423,7 @@ struct ReportView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface(radius: Theme.chipRadius)
+        .cardSurface(radius: Theme.cardRadius)
     }
 
     // MARK: - 月度节奏（12 根柱，纯 SwiftUI）
@@ -497,10 +505,13 @@ struct ReportView: View {
                         )
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(String(index + 1))
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textFaint)
+                    // 无图标时排名已由前面的序号徽标展示，这里不再重复一遍数字
+                    if category.icon != nil {
+                        Text(String(index + 1))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textMuted)
+                    }
                     Text(category.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(Theme.textHeading)
@@ -592,8 +603,8 @@ struct ReportView: View {
         .disabled(cell.row == nil)
         .privacyRedacted()
         .accessibilityLabel(cell.row == nil
-                            ? "\(cell.month) 月没有对账单"
-                            : "\(cell.month) 月对账单，" + (cell.isClosed ? "已对清" : "待确认 " + (cell.confirmedText ?? "")))
+                            ? String(cell.month) + " 月没有对账单"
+                            : String(cell.month) + " 月对账单，" + (cell.isClosed ? "已对清" : "待确认 " + (cell.confirmedText ?? "")))
     }
 
     // MARK: - 两个人的贡献
@@ -709,43 +720,47 @@ struct ReportShareSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "photo")
-                    .foregroundColor(Theme.primary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("年度账单图片已生成")
-                        .font(.headline)
-                        .foregroundColor(Theme.textHeading)
-                    Text(file.fileName)
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "photo")
+                        .foregroundColor(Theme.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("年度账单图片已生成")
+                            .font(.headline)
+                            .foregroundColor(Theme.textHeading)
+                        Text(file.fileName)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textSecondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
                 }
-                Spacer(minLength: 12)
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                ShareLink(item: file.url) {
+                    Text("分享 / 存储到「文件」")
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(Theme.onPrimary)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(Theme.textSecondary)
-                .accessibilityLabel("关闭")
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
             }
-            ShareLink(item: file.url) {
-                Text("分享 / 存储到「文件」")
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(Theme.onPrimary)
+            .padding(18)
+            .background(Theme.pageBackground)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭分享")
+                }
             }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.primary)
         }
-        .padding(18)
         .presentationDetents([.medium])
     }
 }

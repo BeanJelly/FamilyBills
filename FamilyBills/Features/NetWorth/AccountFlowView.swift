@@ -205,7 +205,8 @@ struct AccountFlowView: View {
                                    actionTitle: "重新加载",
                                    action: { Task { await model.load(app) } })
                 } else if model.isLoading && model.dayGroups.isEmpty {
-                    AsyncStateView(kind: .loading, title: "正在加载流水")
+                    SkeletonListView(rows: 5)
+                        .cardSurface()
                 } else if model.dayGroups.isEmpty {
                     AsyncStateView(title: "这个月该账户没有流水", message: "收入、支出和转账都会出现在这里。")
                 } else {
@@ -227,6 +228,8 @@ struct AccountFlowView: View {
         .task(id: model.month) {
             await model.load(app)
         }
+        .refreshable { await model.load(app) }
+        .contentMargins(.bottom, 96, for: .scrollContent)
     }
 
     // MARK: - 头部卡
@@ -343,7 +346,7 @@ struct AccountFlowView: View {
                 Text(group.date)
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundColor(Theme.textFaint)
+                    .foregroundColor(Theme.textMuted)
             }
             .padding(.vertical, 6)
             ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
@@ -362,6 +365,7 @@ struct AccountFlowView: View {
                     .lineLimit(1)
                 Text(rowSub(row))
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

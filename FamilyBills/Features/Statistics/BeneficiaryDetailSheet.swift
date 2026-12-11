@@ -115,15 +115,30 @@ final class BeneficiaryDetailModel {
     @State private var model = BeneficiaryDetailModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            meta
-            content
-            footer
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                meta
+                content
+                footer
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 20)
+            .background(Theme.pageBackground)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭归属明细")
+                }
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 20)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .task(id: sortTaskKey) {
@@ -149,17 +164,6 @@ final class BeneficiaryDetailModel {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(Theme.textSecondary)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭归属明细")
         }
     }
 
@@ -198,6 +202,7 @@ final class BeneficiaryDetailModel {
         }
         .padding(3)
         .background(Capsule().fill(Theme.insetBackground))
+        .sensoryFeedback(.selection, trigger: model.sort)
     }
 
     private func sortButton(_ title: String, target: EntrySort) -> some View {
@@ -242,8 +247,8 @@ final class BeneficiaryDetailModel {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(model.items) { entry in
-                    row(entry)
+                ForEach(Array(model.items.enumerated()), id: \.element.id) { index, entry in
+                    row(entry, index: index)
                 }
                 if !model.error.isEmpty {
                     Text(model.error)
@@ -267,7 +272,8 @@ final class BeneficiaryDetailModel {
         .frame(maxHeight: .infinity)
     }
 
-    private func row(_ entry: Entry) -> some View {
+    /// 备注 + 时刻 + 成员分层（同 LedgerRow）：备注最多两行，「MM-dd HH:mm · 成员」等宽数字单独一行
+    private func row(_ entry: Entry, index: Int) -> some View {
         HStack(alignment: .center, spacing: 11) {
             CategoryIconView(name: entry.categoryIcon, color: entry.categoryColor, size: 18)
             VStack(alignment: .leading, spacing: 3) {
@@ -275,23 +281,45 @@ final class BeneficiaryDetailModel {
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(Theme.textHeading)
                     .lineLimit(1)
-                Text("\(entry.noteText.isEmpty ? "日常支出" : entry.noteText) · \(entry.occurredOn.suffix(5)) \(entry.timeText) · \(entry.memberNickname)")
-                    .font(.caption)
-                    .foregroundColor(Theme.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if entry.noteText.isEmpty {
+                    Text((entry.type == .expense ? "日常支出" : "一份收入") + " · " + stampLine(entry))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                } else {
+                    TaggedNoteText(entry.noteText, font: .caption)
+                        .lineLimit(2)
+                    Text(stampLine(entry))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             MoneyText(entry.amount, sign: .expense, showsCurrency: true,
                       font: .subheadline.weight(.semibold))
         }
         .padding(.vertical, 10)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Theme.borderLight)
-                .frame(height: 1)
+        .overlay(alignment: .top) {
+            // 行间细分隔线：只在非首行画，末行不再拖一条孤线
+            if index > 0 {
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
+            }
         }
         .privacyRedacted()
+    }
+
+    /// 「MM-dd HH:mm · 成员」时刻行文本
+    private func stampLine(_ entry: Entry) -> String {
+        var text = String(entry.occurredOn.suffix(5))
+        if !entry.timeText.isEmpty {
+            text += " " + entry.timeText
+        }
+        return text + " · " + entry.memberNickname
     }
 
     private var loadMoreButton: some View {
