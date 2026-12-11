@@ -113,6 +113,9 @@ import SwiftUI
                     Text(actionTitle)
                         .font(.footnote)
                         .fontWeight(.semibold)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(Theme.primary)

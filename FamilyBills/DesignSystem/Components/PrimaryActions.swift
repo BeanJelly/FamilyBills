@@ -49,7 +49,7 @@ import SwiftUI
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Theme.danger))
-                            .offset(x: 4, y: -1)
+                            .offset(x: 2, y: -1)
                             .accessibilityHidden(true)
                     }
                 }

@@ -10,6 +10,7 @@ import SwiftUI
         VStack(spacing: 0) {
             if let toast = app.toast.current {
                 capsule(for: toast)
+                    .padding(.horizontal, 16)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .task(id: toast.id) {
                         try? await Task.sleep(for: .seconds(toast.duration))

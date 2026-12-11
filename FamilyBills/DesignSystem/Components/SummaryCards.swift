@@ -178,7 +178,8 @@ import SwiftUI
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .cardSurface(radius: Theme.chipRadius)
+            .cardSurface(radius: Theme.cardRadius)
+            .sensoryFeedback(.selection, trigger: expanded)
         }
     }
 
@@ -218,8 +219,14 @@ import SwiftUI
                     .privacyRedacted()
                     .fixedSize(horizontal: false, vertical: true)
                 if let onAdjust {
-                    Button("调整预算") {
+                    Spacer(minLength: 8)
+                    Button {
                         onAdjust()
+                    } label: {
+                        Text("调整预算")
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .font(.caption)
                     .foregroundColor(Theme.primary)
