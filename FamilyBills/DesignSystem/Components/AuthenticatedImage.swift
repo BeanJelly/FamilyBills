@@ -38,7 +38,7 @@ private final class ImageCache {
 
     /// 缓存命中直接返回；否则并入相同 key 的在途任务，都没有才发起新的加载
     func deduplicatedLoad(forKey key: String,
-                          loader: @MainActor () async -> AuthenticatedImageResult) async -> AuthenticatedImageResult {
+                          loader: @escaping @MainActor () async -> AuthenticatedImageResult) async -> AuthenticatedImageResult {
         if let cached = object(forKey: key) {
             return .loaded(cached)
         }
