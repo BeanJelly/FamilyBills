@@ -103,6 +103,16 @@ enum Theme {
     static let heroStart = dynamicColor(light: 0x0C6B52, dark: 0x0E4E3C)
     static let heroEnd = dynamicColor(light: 0x0E7A5E, dark: 0x166A52)
     static let onHero = Color.white
+    // —— 图表（iOS 健康风底座：主系列品牌绿渐变，辅系列低饱和石板灰蓝，极浅横网格） ——
+    static let chartPrimaryTop = dynamicColor(light: 0x128F6E, dark: 0x4EE0AA)
+    static let chartPrimaryBottom = dynamicColor(light: 0x0A6B52, dark: 0x2AA87B)
+    static let chartSecondaryBar = dynamicColor(light: 0xB8C7CC, dark: 0x3D5158)
+    static let chartSecondaryBarSelected = dynamicColor(light: 0x95ACB5, dark: 0x56717B)
+    static let chartGrid = dynamicColor(light: 0xECEFED, dark: 0x222C26)
+    static let chartSelectionLine = dynamicColor(light: 0x18221E, dark: 0xDCE7E1,
+                                                 lightAlpha: 0.22, darkAlpha: 0.28)
+    static let chartCapsuleBackground = dynamicColor(light: 0x18221E, dark: 0xDCE7E1)
+    static let chartCapsuleForeground = dynamicColor(light: 0xFFFFFF, dark: 0x0C110F)
 
     /// 分类 / 账户颜色串 → 颜色；nil 或无法解析 → Theme.primary
     /// 解析一次直接构造 sRGB 颜色：不再先归一化再经 UIColor 绕一圈（零堆分配）

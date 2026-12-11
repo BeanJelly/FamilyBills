@@ -453,7 +453,7 @@ import SwiftUI
     private var trendPanel: some View {
         PanelCard(
             title: "\(String(model.trendYear)) 年收支趋势",
-            caption: model.trendView == .structure ? "净支出 · 分类构成" : "单位：元",
+            caption: model.trendView == .structure ? "净支出 · 消费口径" : "资金流口径",
             action: trendSegment
         ) {
             trendPanelContent
@@ -496,10 +496,12 @@ import SwiftUI
         } else if let current = model.current {
             if model.trendView == .total {
                 TrendChartView(months: current.months,
+                               year: model.trendYear,
                                highlightMonth: highlightMonthNumber,
                                selectedMonth: $model.selectedMonth)
             } else {
                 StructureChartView(series: model.structureSeries,
+                                   year: model.trendYear,
                                    highlightMonth: highlightMonthNumber)
             }
             monthlyTable(current)
@@ -588,21 +590,29 @@ import SwiftUI
         return text
     }
 
-    /// 月度迷你柱（纯 SwiftUI）
+    /// 月度迷你柱（纯 SwiftUI，与 TrendChartView 共享圆角顶端与品牌绿渐变）
     private func miniMonthBars(_ yearly: BudgetYearly) -> some View {
         let values = (1...12).map { month -> Decimal in
             yearly.months.first(where: { LedgerDate.monthNumber(of: $0.month) == month })?.netExpense ?? 0
         }
         let peak = values.reduce(Decimal(0)) { Swift.max($0, $1) }
-        return HStack(alignment: .bottom, spacing: 4) {
+        return HStack(alignment: .bottom, spacing: 5) {
             ForEach(1...12, id: \.self) { month in
                 let value = values[month - 1]
                 let fraction = peak > 0 ? (value / peak).doubleValue : 0
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     Spacer(minLength: 0)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(value > 0 ? Theme.primary.opacity(0.6) : Theme.subtleBackground)
-                        .frame(height: max(CGFloat(fraction) * 40, 2))
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 3,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: 3,
+                        style: .continuous
+                    )
+                    .fill(value > 0
+                          ? AnyShapeStyle(ChartStyle.primaryBarGradient(opacity: 0.88))
+                          : AnyShapeStyle(Theme.subtleBackground))
+                    .frame(height: max(CGFloat(fraction) * 42, 2))
                     Text("\(String(month))")
                         .font(.caption2)
                         .monospacedDigit()
@@ -611,7 +621,7 @@ import SwiftUI
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 56)
+        .frame(height: 60)
     }
 
     // MARK: - 两年对比
@@ -721,22 +731,14 @@ import SwiftUI
     private var heatmapPanel: some View {
         PanelCard(title: "全年记账热力图",
                   caption: "按日支出深浅") {
-            // 年度总额从 caption 挪进面板内并打码：caption 不走 privacyRedacted，隐私模式下会漏金额
-            VStack(alignment: .leading, spacing: 8) {
-                Text("全年支出 ¥" + Money.format(model.heatTotal))
-                    .font(.caption)
-                    .monospacedDigit()
+            if model.heatGrid.isEmpty {
+                Text("这一年还没有支出记录。")
+                    .font(.subheadline)
                     .foregroundColor(Theme.textMuted)
-                    .privacyRedacted()
-                if model.heatGrid.isEmpty {
-                    Text("这一年还没有支出记录。")
-                        .font(.subheadline)
-                        .foregroundColor(Theme.textMuted)
-                } else {
-                    HeatmapView(grid: model.heatGrid,
-                                year: model.trendYear,
-                                totalExpense: model.heatTotal)
-                }
+            } else {
+                HeatmapView(grid: model.heatGrid,
+                            year: model.trendYear,
+                            totalExpense: model.heatTotal)
             }
         }
     }
@@ -1110,22 +1112,31 @@ import SwiftUI
     var body: some View {
         Canvas { context, size in
             var bounds: [(start: CGFloat, end: CGFloat, segment: BeneficiarySegment)] = []
-            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 6)
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
             context.clip(to: track)
             context.fill(track, with: .color(Theme.subtleBackground))
+            let visible = segments.filter { $0.pct > 0 }
+            let gap: CGFloat = visible.count > 1 ? 2 : 0
+            let totalGap = gap * CGFloat(Swift.max(visible.count - 1, 0))
+            let usableWidth = Swift.max(size.width - totalGap, 0)
             var x: CGFloat = 0
-            for segment in segments {
-                let width = size.width * CGFloat(segment.pct) / 100
+            for (index, segment) in visible.enumerated() {
+                let width = usableWidth * CGFloat(segment.pct) / 100
                 if width > 0 {
                     let rect = CGRect(x: x, y: 0, width: width, height: size.height)
                     context.fill(Path(rect), with: .color(segment.tone.color))
                 }
                 bounds.append((start: x, end: x + width, segment: segment))
                 x += width
+                if index < visible.count - 1 {
+                    let separator = CGRect(x: x, y: 0, width: gap, height: size.height)
+                    context.fill(Path(separator), with: .color(Theme.panel))
+                    x += gap
+                }
             }
             hitBox.bounds = bounds
         }
-        .frame(height: 12)
+        .frame(height: 10)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .gesture(
