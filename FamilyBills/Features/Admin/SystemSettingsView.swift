@@ -83,12 +83,46 @@ final class SystemSettingsModel {
         }
     }
 
-    /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度（后三者失败互不影响）
+    /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度并发拉取（后三者失败互不影响）
     @MainActor func loadAll(_ app: AppModel) async {
-        await load(app)
-        await loadUsage(app)
-        await loadAutoTasks(app)
-        await loadFeatureUsage(app)
+        let settingsTask = Task { try await app.services.admin.settings() }
+        let usageTask = Task { try await app.services.admin.overview() }
+        let autoTask = Task { try? await app.services.admin.automationTasks() }
+        let featureTask = Task { try? await app.services.admin.featureUsage() }
+
+        // —— 设置：失败置 loadError / denied（ADMIN_REQUIRED = 无权限态）——
+        isLoading = true
+        loadError = ""
+        denied = false
+        defer { isLoading = false }
+        do {
+            let loaded = try await settingsTask.value
+            settings = loaded
+            apply(loaded)
+        } catch {
+            if (error as? APIError)?.code == "ADMIN_REQUIRED" {
+                denied = true
+            }
+            loadError = APIError.message(error)
+        }
+
+        // —— 用量：失败只置 usageError，不影响其它面板（被取消则保持原值）——
+        usageError = false
+        do {
+            usage = try await usageTask.value
+        } catch {
+            if (error as? APIError)?.isCancelled != true {
+                usageError = true
+            }
+        }
+
+        // —— 自动化清单 / 功能使用度：失败静默保持旧值（Task 值本身已是 Optional，不抛错）——
+        if let tasks = await autoTask.value {
+            autoTasks = tasks
+        }
+        if let rows = await featureTask.value {
+            featureUsage = rows
+        }
     }
 
     /// 失败只置 usageError，不影响其它面板

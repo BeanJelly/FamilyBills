@@ -28,6 +28,16 @@ final class WeightsModel {
     var profileOpen = true
     @ObservationIgnored var profileTouched = false
 
+    // —— 派生缓存：applyResponse 里一次性算好，body 渲染 / 按键零排序零映射 ——
+    /// 关键指标摘要（按家庭成员顺序）
+    private(set) var memberSummaries: [WeightMemberSummary] = []
+    /// 全部记录去重后的升序日期（图表 x 轴）
+    private(set) var dedupedDates: [String] = []
+    /// 每位成员一条折线的图表系列（点值已转 Double，绘图零转换）
+    private(set) var chartSeries: [WeightSeries] = []
+    /// 明细列表（按日期降序）
+    private(set) var descendingHistory: [WeightItem] = []
+
     /// 使在途 load 过期（记录 / 删除后旧响应不得回写）
     @ObservationIgnored private var generation = 0
 
@@ -49,7 +59,8 @@ final class WeightsModel {
         do {
             let data = try await app.services.weights.list()
             guard request == generation else { return }
-            applyResponse(data, userID: app.session.user?.id ?? 0, syncProfile: true)
+            applyResponse(data, userID: app.session.user?.id ?? 0,
+                          syncProfile: true, members: app.session.members)
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -79,7 +90,8 @@ final class WeightsModel {
                 weightKg: Money.plain(value),
                 recordedOn: dateText == today ? nil : dateText))
             let userID = app.session.user?.id ?? 0
-            applyResponse(data, userID: userID, syncProfile: false)
+            applyResponse(data, userID: userID, syncProfile: false,
+                          members: app.session.members)
             weightDraft = Money.compact(value)
             recordDate = LedgerDate.parse(today) ?? Date()
             // 每次记录后立即反馈体脂率（有档案才有）
@@ -101,7 +113,8 @@ final class WeightsModel {
         generation += 1
         do {
             let data = try await app.services.weights.delete(id: item.id)
-            applyResponse(data, userID: app.session.user?.id ?? 0, syncProfile: false)
+            applyResponse(data, userID: app.session.user?.id ?? 0,
+                          syncProfile: false, members: app.session.members)
             app.toast.success("已删除")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -138,9 +151,11 @@ final class WeightsModel {
 
     // MARK: - 内部
 
-    private func applyResponse(_ data: WeightResponse, userID: Int, syncProfile: Bool) {
+    private func applyResponse(_ data: WeightResponse, userID: Int,
+                               syncProfile: Bool, members: [Member]) {
         items = data.items
         profiles = data.profiles ?? []
+        rebuildDerivedData(members: members)
         // 默认体重 = 上次记录值：日常只需微调小数，不用每次重输
         if weightDraft.isEmpty {
             let mine = WeightsModel.sortedAscending(items).last(where: { $0.memberId == userID })
@@ -153,6 +168,57 @@ final class WeightsModel {
         }
     }
 
+    /// 一次性算好全部派生数据（摘要 / 图表系列 / 去重日期 / 降序明细），
+    /// 之后 body 无论渲染多少次、表单敲多少个字都只读缓存
+    private func rebuildDerivedData(members: [Member]) {
+        let sorted = WeightsModel.sortedAscending(items)
+
+        // 去重升序日期（x 轴）
+        var seenDates = Set<String>()
+        var dates: [String] = []
+        for item in sorted where !seenDates.contains(item.recordedOn) {
+            seenDates.insert(item.recordedOn)
+            dates.append(item.recordedOn)
+        }
+        dedupedDates = dates
+
+        // 关键指标摘要：每位有记录的成员 → 起始 / 当前 / 变化 / 最新体脂率
+        memberSummaries = members.compactMap { member -> WeightMemberSummary? in
+            let records = sorted.filter { $0.memberId == member.id }
+            guard let first = records.first, let last = records.last else { return nil }
+            let change = (last.weightKg - first.weightKg).rounded(toPlaces: 1)
+            // 最新一条带体脂率的记录（旧记录可能没有）
+            let fat = records.reversed().first(where: { $0.bodyFatPct != nil })?.bodyFatPct
+            let profile = profiles.first(where: { $0.memberId == member.id })
+            let band = fat.map { fatBand($0, gender: profile?.gender ?? "MALE") }
+            return WeightMemberSummary(memberID: member.id, nickname: member.nickname,
+                                       start: first.weightKg, current: last.weightKg,
+                                       currentOn: last.recordedOn, change: change,
+                                       fat: fat, fatBand: band)
+        }
+
+        // 图表系列：每位成员一条折线；颜色按下标（0 → 品牌绿，其余 → 青蓝）。
+        // 成员头像用的金 / 玫色面积填充发灰，折线图里不用
+        let lineColors: [Color] = [Theme.primary, Theme.income, Theme.beneficiaryChild, Theme.memberPartner]
+        chartSeries = members.enumerated().compactMap { index, member -> WeightSeries? in
+            let records = sorted.filter { $0.memberId == member.id }
+            guard !records.isEmpty else { return nil }
+            let byDate = Dictionary(records.map { ($0.recordedOn, $0.weightKg) },
+                                    uniquingKeysWith: { first, _ in first })
+            let points = dates.enumerated().compactMap { position, date -> WeightChartPoint? in
+                guard let value = byDate[date] else { return nil }
+                return WeightChartPoint(index: position, value: value.doubleValue)
+            }
+            guard !points.isEmpty else { return nil }
+            return WeightSeries(memberID: member.id, nickname: member.nickname,
+                                color: lineColors[index % lineColors.count],
+                                points: points)
+        }
+
+        // 明细：按日期降序
+        descendingHistory = items.sorted { $0.recordedOn > $1.recordedOn }
+    }
+
     private func syncProfileForm(userID: Int) {
         let profile = profiles.first(where: { $0.memberId == userID })
         heightDraft = profile.map { String($0.heightCm) } ?? ""
@@ -162,12 +228,23 @@ final class WeightsModel {
             profileOpen = (profile == nil)
         }
     }
+
+    // MARK: - 体脂等级
+
+    /// MALE [10, 20, 25] / FEMALE [18, 25, 30]
+    private func fatBand(_ pct: Decimal, gender: String) -> FatBand {
+        let bands: [Int] = gender == "FEMALE" ? [18, 25, 30] : [10, 20, 25]
+        if pct < Decimal(bands[0]) { return FatBand(label: "偏低", color: Theme.textMuted) }
+        if pct < Decimal(bands[1]) { return FatBand(label: "正常", color: Theme.income) }
+        if pct < Decimal(bands[2]) { return FatBand(label: "偏高", color: Theme.warning) }
+        return FatBand(label: "偏高多", color: Theme.danger)
+    }
 }
 
-/// 趋势图的单点（x = 去重日期列表里的序号）
+/// 趋势图的单点（x = 去重日期列表里的序号；值直接存 Double，绘图零转换）
 private struct WeightChartPoint: Hashable {
     let index: Int
-    let value: Decimal
+    let value: Double
 }
 
 /// 一位成员的折线
@@ -207,28 +284,14 @@ struct WeightSettingsView: View {
     @State private var model = WeightsModel()
     /// 待确认删除的本人记录（确认 Sheet）
     @State private var deleting: WeightItem?
-
-    /// 今天 00:00（Asia/Shanghai 口径）
-    private var todayDate: Date {
-        LedgerDate.parse(LedgerDate.today()) ?? Date()
-    }
-
-    /// 记录日期可选范围：1900-01-01 … 今天
-    private var recordDateRange: ClosedRange<Date> {
-        let start = LedgerDate.parse("1900-01-01") ?? todayDate
-        return start ... todayDate
-    }
+    /// 明细分页大小：一次只布局一页，点「加载更多」追加
+    @State private var historyLimit = 20
 
     private var myID: Int {
         app.session.user?.id ?? 0
     }
 
-    private var myProfile: BodyProfile? {
-        model.profiles.first(where: { $0.memberId == myID })
-    }
-
     var body: some View {
-        @Bindable var model = model
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 if !model.loadError.isEmpty {
@@ -240,11 +303,11 @@ struct WeightSettingsView: View {
                     SkeletonListView(rows: 5)
                         .cardSurface()
                 } else {
-                    if !memberSummaries.isEmpty {
+                    if !model.memberSummaries.isEmpty {
                         metricsCard
                     }
-                    recordCard
-                    profileCard
+                    WeightRecordCard(model: model)
+                    WeightProfileCard(model: model)
                     if model.items.isEmpty {
                         emptyState
                     } else {
@@ -272,7 +335,7 @@ struct WeightSettingsView: View {
     private var metricsCard: some View {
         PanelCard(title: "关键指标") {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(memberSummaries.enumerated()), id: \.element.id) { index, summary in
+                ForEach(Array(model.memberSummaries.enumerated()), id: \.element.id) { index, summary in
                     if index > 0 {
                         Rectangle()
                             .fill(Theme.borderLight)
@@ -391,31 +454,265 @@ struct WeightSettingsView: View {
         }
     }
 
-    /// 每位有记录的成员：起始 / 当前 / 变化 / 最新体脂率
-    private var memberSummaries: [WeightMemberSummary] {
-        let sorted = ascendingRecords
-        return app.session.members.compactMap { member -> WeightMemberSummary? in
-            let records = sorted.filter { $0.memberId == member.id }
-            guard let first = records.first, let last = records.last else { return nil }
-            let change = (last.weightKg - first.weightKg).rounded(toPlaces: 1)
-            // 最新一条带体脂率的记录（旧记录可能没有）
-            let fat = records.reversed().first(where: { $0.bodyFatPct != nil })?.bodyFatPct
-            let profile = model.profiles.first(where: { $0.memberId == member.id })
-            let band = fat.map { fatBand($0, gender: profile?.gender ?? "MALE") }
-            return WeightMemberSummary(memberID: member.id, nickname: member.nickname,
-                                       start: first.weightKg, current: last.weightKg,
-                                       currentOn: last.recordedOn, change: change,
-                                       fat: fat, fatBand: band)
+    // MARK: - 趋势
+
+    @ViewBuilder
+    private var trendCard: some View {
+        let dates = model.dedupedDates
+        PanelCard(title: "趋势", caption: "单位：kg") {
+            if dates.count > 1 {
+                VStack(alignment: .leading, spacing: 12) {
+                    legend
+                    trendChart(dates: dates)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.title)
+                        .foregroundStyle(Theme.primary.opacity(0.4))
+                    Text("已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
         }
     }
 
-    private var ascendingRecords: [WeightItem] {
-        model.items.sorted { $0.recordedOn < $1.recordedOn }
+    private var legend: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(model.chartSeries) { series in
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(series.color)
+                            .frame(width: 8, height: 8)
+                        Text(series.nickname)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                }
+            }
+        }
     }
 
-    // MARK: - 记录卡
+    /// 配方 (b)：面积渐变 + 折线 + 数据点；缺失日直接跳过（同 Web 的 connectNulls）；每位成员一个系列，面积不堆叠
+    private func trendChart(dates: [String]) -> some View {
+        Chart {
+            ForEach(model.chartSeries) { series in
+                // 超过 40 天时隐藏数据点标记（面积 + 折线已足够），一屏内保持轻量
+                ForEach(dates.count <= 40 ? series.points : [], id: \.index) { point in
+                    // AreaMark 默认堆叠：两位成员的面积会叠在一起。按成员分成不同的系列，并且不堆叠
+                    AreaMark(x: .value("x", Double(point.index)),
+                             y: .value("体重", point.value),
+                             series: .value("成员", series.memberID),
+                             stacking: .unstacked)
+                        .interpolationMethod(.catmullRom)
+                        .foregroundStyle(.linearGradient(
+                            colors: [series.color.opacity(0.25), .clear],
+                            startPoint: .top, endPoint: .bottom))
+                    // 折线同样按成员分系列：否则两位成员的线首尾会硬连成一条大斜线
+                    LineMark(x: .value("x", Double(point.index)),
+                             y: .value("体重", point.value),
+                             series: .value("成员", series.memberID))
+                        .interpolationMethod(.catmullRom)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5))
+                        .foregroundStyle(series.color)
+                    PointMark(x: .value("x", Double(point.index)),
+                              y: .value("体重", point.value))
+                        .foregroundStyle(series.color)
+                        .symbolSize(30)
+                }
+            }
+        }
+        // Y 轴不从 0 起步：54–90 kg 的区间才能舒展展开，趋势变化一目了然
+        .chartYScale(domain: .automatic(includesZero: false))
+        // 两侧各留 0.3 的边距，最右的数据点不贴边
+        .chartXScale(domain: -0.3...Double(max(dates.count - 1, 1)) + 0.3)
+        .chartXAxis {
+            // 刻度按天数自适应：始终约 6 个标签，天数多时不挤成一团
+            AxisMarks(values: stride(from: 0, to: dates.count, by: max(1, dates.count / 6)).map { Double($0) }) { value in
+                AxisValueLabel {
+                    if let i = value.as(Double.self), dates.indices.contains(Int(i)) {
+                        Text(dates[Int(i)].suffix(5))
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            // 数值标在左边；放右边会压住最右的数据点
+            AxisMarks(position: .leading) {
+                AxisGridLine().foregroundStyle(Theme.borderLight)
+                AxisValueLabel()
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
+            }
+        }
+        .chartLegend(.hidden)
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+    }
 
-    private var recordCard: some View {
+    // MARK: - 明细
+
+    /// 明细分页展示：先布局前 20 行，点「加载更多」再追加，长列表首帧不卡
+    private var historyCard: some View {
+        let history = model.descendingHistory
+        return PanelCard(title: "明细", caption: "\(String(history.count)) 条") {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(history.prefix(historyLimit)) { item in
+                    historyRow(item)
+                }
+                if history.count > historyLimit {
+                    Button {
+                        historyLimit += 20
+                    } label: {
+                        Text("加载更多（还有 \(String(history.count - historyLimit)) 条）")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.primary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func historyRow(_ item: WeightItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(item.recordedOn)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textSecondary)
+            Text(item.nickname)
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(historyValue(item))
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.text)
+            if item.memberId == myID {
+                Button {
+                    deleting = item
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 32, minHeight: 44)
+                .accessibilityLabel("删除 " + item.recordedOn + " 的体重记录")
+            } else {
+                Color.clear
+                    .frame(width: 32, height: 1)
+            }
+        }
+        .padding(.vertical, 8)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+        }
+    }
+
+    /// "75 kg · 体脂 22%"
+    private func historyValue(_ item: WeightItem) -> String {
+        var text = Money.compact(item.weightKg) + " kg"
+        if let fat = item.bodyFatPct {
+            text += " · 体脂 " + Money.compact(fat) + "%"
+        }
+        return text
+    }
+
+    // MARK: - 空态 / 删除确认
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "figure.activity")
+                .font(.largeTitle)
+                .foregroundStyle(Theme.textFaint)
+            Text("记录第一天的体重开始追踪")
+                .font(.footnote)
+                .foregroundStyle(Theme.textMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .cardSurface()
+    }
+
+    private func deleteSheet(_ item: WeightItem) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("删除这条记录？")
+                    .font(.headline)
+                    .foregroundStyle(Theme.textHeading)
+                Spacer(minLength: 8)
+                Button {
+                    deleting = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("关闭")
+            }
+            Text(item.recordedOn + " · " + item.nickname + " · " + Money.compact(item.weightKg) + " kg").privacyRedacted()
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 10) {
+                Button {
+                    deleting = nil
+                } label: {
+                    Text("取消")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    let target = item
+                    deleting = nil
+                    Task { await model.deleteRecord(app, target) }
+                } label: {
+                    Text("删除")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass(.regular.tint(Theme.danger)))
+            }
+        }
+        .padding(16)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - 记录卡（独立子视图：按键只重算自己）
+
+@MainActor
+private struct WeightRecordCard: View {
+    @Bindable var model: WeightsModel
+    @Environment(AppModel.self) private var app
+
+    /// 记录日期下限 1900-01-01：只解析一次
+    private static let minRecordDate = LedgerDate.parse("1900-01-01") ?? Date.distantPast
+
+    /// 今天 00:00（Asia/Shanghai 口径）
+    private var todayDate: Date {
+        LedgerDate.parse(LedgerDate.today()) ?? Date()
+    }
+
+    var body: some View {
         PanelCard {
             VStack(alignment: .leading, spacing: 10) {
                 AmountField("体重（kg）", text: Binding(
@@ -425,7 +722,7 @@ struct WeightSettingsView: View {
                 DateField("记录日期", date: Binding(
                     get: { model.recordDate },
                     set: { model.recordDate = $0 }
-                ), in: recordDateRange)
+                ), in: Self.minRecordDate ... todayDate)
                 Button {
                     Task { await model.record(app) }
                 } label: {
@@ -449,10 +746,25 @@ struct WeightSettingsView: View {
             }
         }
     }
+}
 
-    // MARK: - 身体档案
+// MARK: - 身体档案卡（独立子视图：档案表单按键只重算自己）
 
-    private var profileCard: some View {
+@MainActor
+private struct WeightProfileCard: View {
+    @Bindable var model: WeightsModel
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var myID: Int {
+        app.session.user?.id ?? 0
+    }
+
+    private var myProfile: BodyProfile? {
+        model.profiles.first(where: { $0.memberId == myID })
+    }
+
+    var body: some View {
         PanelCard {
             DisclosureGroup(isExpanded: Binding(
                 get: { model.profileOpen },
@@ -602,277 +914,5 @@ struct WeightSettingsView: View {
         .buttonStyle(.glassProminent)
         .tint(Theme.primary)
         .disabled(model.isProfileSaving)
-    }
-
-    // MARK: - 趋势
-
-    @ViewBuilder
-    private var trendCard: some View {
-        let dates = dedupedDates
-        PanelCard(title: "趋势", caption: "单位：kg") {
-            if dates.count > 1 {
-                VStack(alignment: .leading, spacing: 12) {
-                    legend
-                    trendChart(dates: dates)
-                }
-            } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.title)
-                        .foregroundStyle(Theme.primary.opacity(0.4))
-                    Text("已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
-                        .font(.caption)
-                        .foregroundStyle(Theme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-            }
-        }
-    }
-
-    private var legend: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(chartSeries) { series in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(series.color)
-                            .frame(width: 8, height: 8)
-                        Text(series.nickname)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    .fixedSize()
-                }
-            }
-        }
-    }
-
-    /// 配方 (b)：面积渐变 + 折线 + 数据点；缺失日直接跳过（同 Web 的 connectNulls）；每位成员一个系列，面积不堆叠
-    private func trendChart(dates: [String]) -> some View {
-        Chart {
-            ForEach(chartSeries) { series in
-                ForEach(series.points, id: \.index) { point in
-                    // AreaMark 默认堆叠：两位成员的面积会叠在一起。按成员分成不同的系列，并且不堆叠
-                    AreaMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value.doubleValue),
-                             series: .value("成员", series.memberID),
-                             stacking: .unstacked)
-                        .interpolationMethod(.catmullRom)
-                        .foregroundStyle(.linearGradient(
-                            colors: [series.color.opacity(0.25), .clear],
-                            startPoint: .top, endPoint: .bottom))
-                    // 折线同样按成员分系列：否则两位成员的线首尾会硬连成一条大斜线
-                    LineMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value.doubleValue),
-                             series: .value("成员", series.memberID))
-                        .interpolationMethod(.catmullRom)
-                        .lineStyle(StrokeStyle(lineWidth: 2.5))
-                        .foregroundStyle(series.color)
-                    PointMark(x: .value("x", Double(point.index)),
-                              y: .value("体重", point.value.doubleValue))
-                        .foregroundStyle(series.color)
-                        .symbolSize(30)
-                }
-            }
-        }
-        // Y 轴不从 0 起步：54–90 kg 的区间才能舒展展开，趋势变化一目了然
-        .chartYScale(domain: .automatic(includesZero: false))
-        // 两侧各留 0.3 的边距，最右的数据点不贴边
-        .chartXScale(domain: -0.3...Double(max(dates.count - 1, 1)) + 0.3)
-        .chartXAxis {
-            AxisMarks(values: stride(from: 0, to: dates.count, by: 2).map { Double($0) }) { value in
-                AxisValueLabel {
-                    if let i = value.as(Double.self), dates.indices.contains(Int(i)) {
-                        Text(dates[Int(i)].suffix(5))
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            // 数值标在左边；放右边会压住最右的数据点
-            AxisMarks(position: .leading) {
-                AxisGridLine().foregroundStyle(Theme.borderLight)
-                AxisValueLabel()
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textMuted)
-            }
-        }
-        .chartLegend(.hidden)
-        .frame(height: 220)
-        .frame(maxWidth: .infinity)
-    }
-
-    /// 全部记录去重升序日期（x 轴）
-    private var dedupedDates: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for item in ascendingRecords where !seen.contains(item.recordedOn) {
-            seen.insert(item.recordedOn)
-            result.append(item.recordedOn)
-        }
-        return result
-    }
-
-    /// 每位成员一条折线；颜色按下标（0 → 品牌绿，其余 → 青蓝）。
-    /// 成员头像用的金 / 玫色面积填充发灰，折线图里不用
-    private var chartSeries: [WeightSeries] {
-        let dates = dedupedDates
-        let sorted = ascendingRecords
-        let lineColors: [Color] = [Theme.primary, Theme.income, Theme.beneficiaryChild, Theme.memberPartner]
-        return app.session.members.enumerated().compactMap { index, member -> WeightSeries? in
-            let records = sorted.filter { $0.memberId == member.id }
-            guard !records.isEmpty else { return nil }
-            let byDate = Dictionary(records.map { ($0.recordedOn, $0.weightKg) },
-                                    uniquingKeysWith: { first, _ in first })
-            let points = dates.enumerated().compactMap { position, date -> WeightChartPoint? in
-                guard let value = byDate[date] else { return nil }
-                return WeightChartPoint(index: position, value: value)
-            }
-            guard !points.isEmpty else { return nil }
-            return WeightSeries(memberID: member.id, nickname: member.nickname,
-                                color: lineColors[index % lineColors.count],
-                                points: points)
-        }
-    }
-
-    // MARK: - 明细
-
-    private var historyCard: some View {
-        let history = model.items.sorted { $0.recordedOn > $1.recordedOn }
-        return PanelCard(title: "明细", caption: "\(String(history.count)) 条") {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(history) { item in
-                    historyRow(item)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func historyRow(_ item: WeightItem) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(item.recordedOn)
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
-            Text(item.nickname)
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(historyValue(item))
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.text)
-            if item.memberId == myID {
-                Button {
-                    deleting = item
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 32, minHeight: 44)
-                .accessibilityLabel("删除 " + item.recordedOn + " 的体重记录")
-            } else {
-                Color.clear
-                    .frame(width: 32, height: 1)
-            }
-        }
-        .padding(.vertical, 8)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Theme.borderLight)
-                .frame(height: 1)
-        }
-    }
-
-    /// "75 kg · 体脂 22%"
-    private func historyValue(_ item: WeightItem) -> String {
-        var text = Money.compact(item.weightKg) + " kg"
-        if let fat = item.bodyFatPct {
-            text += " · 体脂 " + Money.compact(fat) + "%"
-        }
-        return text
-    }
-
-    // MARK: - 体脂等级
-
-    /// MALE [10, 20, 25] / FEMALE [18, 25, 30]
-    private func fatBand(_ pct: Decimal, gender: String) -> FatBand {
-        let bands: [Int] = gender == "FEMALE" ? [18, 25, 30] : [10, 20, 25]
-        if pct < Decimal(bands[0]) { return FatBand(label: "偏低", color: Theme.textMuted) }
-        if pct < Decimal(bands[1]) { return FatBand(label: "正常", color: Theme.income) }
-        if pct < Decimal(bands[2]) { return FatBand(label: "偏高", color: Theme.warning) }
-        return FatBand(label: "偏高多", color: Theme.danger)
-    }
-
-    // MARK: - 空态 / 删除确认
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "figure.activity")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textFaint)
-            Text("记录第一天的体重开始追踪")
-                .font(.footnote)
-                .foregroundStyle(Theme.textMuted)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
-        .cardSurface()
-    }
-
-    private func deleteSheet(_ item: WeightItem) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("删除这条记录？")
-                    .font(.headline)
-                    .foregroundStyle(Theme.textHeading)
-                Spacer(minLength: 8)
-                Button {
-                    deleting = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("关闭")
-            }
-            Text(item.recordedOn + " · " + item.nickname + " · " + Money.compact(item.weightKg) + " kg").privacyRedacted()
-                .font(.subheadline)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 10) {
-                Button {
-                    deleting = nil
-                } label: {
-                    Text("取消")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    let target = item
-                    deleting = nil
-                    Task { await model.deleteRecord(app, target) }
-                } label: {
-                    Text("删除")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.glass(.regular.tint(Theme.danger)))
-            }
-        }
-        .padding(16)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
     }
 }

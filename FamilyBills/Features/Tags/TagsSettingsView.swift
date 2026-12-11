@@ -76,10 +76,8 @@ final class TagsModel {
 struct TagsSettingsView: View {
     @Environment(AppModel.self) private var app
     @State private var model = TagsModel()
-    /// 行内编辑中的标签 id（nil = 无）
+    /// 行内编辑中的标签 id（nil = 无；草稿由 TagEditRow 自持，键入只重渲染编辑行）
     @State private var editingID: Int?
-    @State private var editingName = ""
-    @FocusState private var editFocused: Bool
     /// 待确认删除的标签
     @State private var deleting: TagOption?
 
@@ -111,7 +109,8 @@ struct TagsSettingsView: View {
                                 .foregroundStyle(Theme.textMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            VStack(alignment: .leading, spacing: 0) {
+                            // 惰性容器：标签多时只物化可见行
+                            LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(model.tags) { item in
                                     row(item)
                                 }
@@ -159,7 +158,9 @@ struct TagsSettingsView: View {
     private func row(_ item: TagOption) -> some View {
         Group {
             if editingID == item.id {
-                editRow(item)
+                TagEditRow(model: model, item: item) {
+                    editingID = nil
+                }
             } else {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -175,9 +176,7 @@ struct TagsSettingsView: View {
                     Spacer(minLength: 8)
                     HStack(spacing: 2) {
                         Button {
-                            editingName = item.name
                             editingID = item.id
-                            Task { editFocused = true }
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.subheadline)
@@ -211,12 +210,33 @@ struct TagsSettingsView: View {
                 .opacity(model.tags.first?.id == item.id ? 0 : 1)
         }
     }
+}
 
-    private func editRow(_ item: TagOption) -> some View {
+/// 行内编辑行：草稿名与焦点由本行自持，键入只重渲染这一行，
+/// 不再逐字符重算整张标签卡。出现时自动聚焦（等价原「点铅笔即聚焦」）。
+@MainActor
+private struct TagEditRow: View {
+    let model: TagsModel
+    let item: TagOption
+    let onCancel: () -> Void
+
+    @Environment(AppModel.self) private var app
+    @State private var draft: String
+    @FocusState private var focused: Bool
+
+    init(model: TagsModel, item: TagOption, onCancel: @escaping () -> Void) {
+        self.model = model
+        self.item = item
+        self.onCancel = onCancel
+        // State 初值只在首次插入时生效，之后键入不会因父级重渲染被重置
+        _draft = State(initialValue: item.name)
+    }
+
+    var body: some View {
         HStack(spacing: 8) {
             TextField("新标签名", text: Binding(
-                get: { editingName },
-                set: { editingName = String($0.prefix(21)) }
+                get: { draft },
+                set: { draft = String($0.prefix(21)) }
             ))
             .font(.body)
             .foregroundStyle(Theme.text)
@@ -226,41 +246,38 @@ struct TagsSettingsView: View {
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)
             )
-            .focused($editFocused)
+            .focused($focused)
             .submitLabel(.done)
             .onSubmit {
-                submitRename(item)
+                submit()
             }
             Button("保存") {
-                submitRename(item)
+                submit()
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.primary)
             .buttonStyle(.plain)
             .disabled(model.busy)
             Button("取消") {
-                cancelEdit()
+                onCancel()
             }
             .font(.footnote)
             .foregroundStyle(Theme.textSecondary)
             .buttonStyle(.plain)
         }
         .padding(.vertical, 6)
-    }
-
-    private func submitRename(_ item: TagOption) {
-        guard !model.busy else { return }
-        let draft = editingName
-        Task {
-            if await model.rename(app, item, draft: draft) {
-                cancelEdit()
-            }
+        .task {
+            focused = true
         }
     }
 
-    private func cancelEdit() {
-        editingID = nil
-        editingName = ""
-        editFocused = false
+    private func submit() {
+        guard !model.busy else { return }
+        let name = draft
+        Task {
+            if await model.rename(app, item, draft: name) {
+                onCancel()
+            }
+        }
     }
 }

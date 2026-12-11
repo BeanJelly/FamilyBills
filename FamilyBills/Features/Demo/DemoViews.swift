@@ -277,20 +277,23 @@ private struct DemoDayGroup: Identifiable {
     // MARK: - 钱花在哪里（TOP 分类）
 
     private var categoryCard: some View {
-        PanelCard(title: "钱花在哪里", caption: "本月 TOP 分类 · 支出金额 / 占比", content: {
+        // 占比 / 条宽的基数只算一次，逐行复用
+        let expense = DemoData.totals.expense
+        let top = DemoData.categories.first?.amount ?? 0
+        return PanelCard(title: "钱花在哪里", caption: "本月 TOP 分类 · 支出金额 / 占比", content: {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(DemoData.categories.indices, id: \.self) { index in
-                        categoryRow(DemoData.categories[index], index: index)
+                        categoryRow(DemoData.categories[index], index: index,
+                                    totalExpense: expense, topAmount: top)
                     }
                 }
         })
     }
 
-    private func categoryRow(_ item: DemoCategoryRank, index: Int) -> some View {
-        let expense = DemoData.totals.expense
-        let percent = expense > 0 ? Int((item.amount / expense * 100).doubleValue.rounded()) : 0
-        let top = DemoData.categories[0].amount
-        let fraction = top > 0 ? max((item.amount / top).doubleValue, 0) : 0
+    private func categoryRow(_ item: DemoCategoryRank, index: Int,
+                             totalExpense: Decimal, topAmount: Decimal) -> some View {
+        let percent = totalExpense > 0 ? Int((item.amount / totalExpense * 100).doubleValue.rounded()) : 0
+        let fraction = topAmount > 0 ? max((item.amount / topAmount).doubleValue, 0) : 0
         return HStack(spacing: 10) {
             CategoryIconView(name: item.icon, color: item.color, size: 17)
             VStack(alignment: .leading, spacing: 6) {

@@ -14,10 +14,23 @@ enum RecurringMoneyLabel {
     }
 }
 
+/// 行快照：数据加载时一次算好（状态 / 下次扣款日 / 倒计时 / 进度），渲染零重算
+struct RecurringRowSnapshot: Identifiable {
+    let item: Recurring
+    let status: RecurringStatus
+    let nextDue: String
+    let daysUntil: Int
+    let progress: RecurringProgress?
+
+    var id: Int { item.id }
+}
+
 @MainActor
 @Observable
 final class RecurringRulesModel {
     private(set) var items: [Recurring] = []
+    /// 行快照（items 变化时一次重建；已完结的排在最后）
+    private(set) var rows: [RecurringRowSnapshot] = []
     private(set) var isLoading = false
     private(set) var loadError = ""
     /// 行级操作锁（立即记账 / 跳过本期进行中）
@@ -26,13 +39,6 @@ final class RecurringRulesModel {
     var errorTick = 0
 
     @ObservationIgnored private var generation = 0
-
-    /// 已完结的规则排在最后：生效中 / 未开始在前，历史规则沉底但仍可见（同 Web 端稳定排序语义）
-    var visibleList: [Recurring] {
-        let current = items.filter { RecurringMath.status($0) != .completed }
-        let done = items.filter { RecurringMath.status($0) == .completed }
-        return current + done
-    }
 
     @MainActor func load(_ app: AppModel) async {
         generation += 1
@@ -47,13 +53,32 @@ final class RecurringRulesModel {
         do {
             let list = try await app.services.recurring.list()
             guard request == generation else { return }
-            items = list.filter { $0.active }
+            rebuildRows(list.filter { $0.active })
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)
             errorTick += 1
         }
+    }
+
+    // MARK: - 行快照
+
+    /// 一次重建行快照：单次取今天，逐行算好状态 / 下次扣款日 / 倒计时 / 进度；
+    /// 已完结的规则排在最后（生效中 / 未开始在前，历史规则沉底但仍可见，同 Web 端稳定排序语义）
+    private func rebuildRows(_ activeItems: [Recurring]) {
+        items = activeItems
+        let today = LedgerDate.today()
+        let snapshots = activeItems.map { item -> RecurringRowSnapshot in
+            let status = RecurringMath.status(item, today: today)
+            return RecurringRowSnapshot(
+                item: item,
+                status: status,
+                nextDue: RecurringMath.nextDue(item, today: today),
+                daysUntil: RecurringMath.daysUntilNextDue(item, today: today),
+                progress: RecurringMath.progress(item, today: today))
+        }
+        rows = snapshots.filter { $0.status != .completed } + snapshots.filter { $0.status == .completed }
     }
 
     /// 立即记账：本期已到但未生成（如停机漏记）时补记一笔
@@ -155,8 +180,8 @@ struct RecurringSettingsView: View {
                 }
             } else {
                 Section {
-                    ForEach(model.visibleList) { item in
-                        ruleRow(item)
+                    ForEach(model.rows) { row in
+                        ruleRow(row)
                     }
                 } footer: {
                     Text("房贷、车贷等每月固定收支，到点自动记")
@@ -225,8 +250,8 @@ struct RecurringSettingsView: View {
 
     // MARK: - 规则行
 
-    private func ruleRow(_ item: Recurring) -> some View {
-        let status = RecurringMath.status(item)
+    private func ruleRow(_ row: RecurringRowSnapshot) -> some View {
+        let item = row.item
         // 左图标、右内容：副标题与标题左对齐，不再顶在图标下方
         return HStack(alignment: .top, spacing: 12) {
             CategoryIconView(name: item.categoryIcon, color: item.categoryColor, size: 20)
@@ -234,33 +259,33 @@ struct RecurringSettingsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(displayTitle(item))
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(status == .completed ? Theme.textMuted : Theme.text)
+                        .foregroundStyle(row.status == .completed ? Theme.textMuted : Theme.text)
                         .lineLimit(1)
                     if item.type == .income {
                         Text("收入")
                             .font(.caption)
                             .foregroundStyle(Theme.income)
                     }
-                    if status == .pending {
+                    if row.status == .pending {
                         StatusChip("未开始", background: Theme.primarySoft, foreground: Theme.primary)
                     }
-                    if status == .completed {
+                    if row.status == .completed {
                         StatusChip("已完结")
                     }
                     Spacer(minLength: 8)
                     amountText(item)
                 }
                 .lineLimit(1)
-                cycleLine(item, status: status)
-                datesLine(item)
-                if let progress = RecurringMath.progress(item) {
+                cycleLine(row)
+                datesLine(row)
+                if let progress = row.progress {
                     progressBlock(item, progress)
                 }
             }
         }
         .padding(.vertical, 2)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            if status == .active {
+            if row.status == .active {
                 Button {
                     Task { await model.generateNow(app, item) }
                 } label: {
@@ -291,7 +316,7 @@ struct RecurringSettingsView: View {
             }
         }
         .contextMenu {
-            if status == .active {
+            if row.status == .active {
                 Button {
                     Task { await model.generateNow(app, item) }
                 } label: {
@@ -362,17 +387,18 @@ struct RecurringSettingsView: View {
         return "/月"
     }
 
-    /// 频率 · 付款人 · 下次扣款日（仅生效中；7 天内附倒计时，3 天内主色强调）
-    private func cycleLine(_ item: Recurring, status: RecurringStatus) -> some View {
+    /// 频率 · 付款人 · 下次扣款日（仅生效中；7 天内附倒计时，3 天内主色强调）；
+    /// 数值全部读行快照，渲染零重算
+    private func cycleLine(_ row: RecurringRowSnapshot) -> some View {
+        let item = row.item
         var text = Text(RecurringMath.frequencyLabel(item)).foregroundColor(Theme.textMuted)
             + Text(" · ").foregroundColor(Theme.textFaint)
             + Text(item.memberNickname + " 付款").foregroundColor(Theme.textMuted)
-        if status == .active {
-            let date = RecurringMath.nextDue(item)
-            let days = RecurringMath.daysUntilNextDue(item)
+        if row.status == .active {
             text = text
                 + Text(" · ").foregroundColor(Theme.textFaint)
-                + Text("下次 " + date).foregroundColor(Theme.textMuted)
+                + Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted)
+            let days = row.daysUntil
             let label: String
             if days == 1 {
                 label = "明天"
@@ -398,11 +424,12 @@ struct RecurringSettingsView: View {
     }
 
     /// 起止日期（压缩为年月）与「还剩 n 期（约 …）」
-    private func datesLine(_ item: Recurring) -> some View {
+    private func datesLine(_ row: RecurringRowSnapshot) -> some View {
+        let item = row.item
         var line = ""
         if let start = item.startDate, let end = item.endDate {
             line = String(start.prefix(7)) + " 至 " + String(end.prefix(7))
-            if let progress = RecurringMath.progress(item), progress.remainingPeriods > 0 {
+            if let progress = row.progress, progress.remainingPeriods > 0 {
                 line += " · 还剩 " + String(progress.remainingPeriods)
                     + " 期（" + RecurringMath.remainingDuration(item, remainingPeriods: progress.remainingPeriods) + "）"
             }
@@ -423,6 +450,7 @@ struct RecurringSettingsView: View {
     }
 
     /// 还款进度（点击开计划）：细进度条 + 「已还 ¥…（a/b 期）· 剩 ¥… · pct%」
+    /// 整块统一 .privacyRedacted()（外层一次即可，金额 Text 不再各自叠加）
     private func progressBlock(_ item: Recurring, _ progress: RecurringProgress) -> some View {
         let paidVerb = item.type == .income ? "已收" : "已还"
         let remainVerb = item.type == .income ? "待收" : "剩"
@@ -434,13 +462,13 @@ struct RecurringSettingsView: View {
                             tint: item.type == .income ? Theme.income : Theme.primary,
                             height: 6)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(paidVerb + " ¥" + RecurringMoneyLabel.compact(progress.paidAmount)).privacyRedacted()
+                    Text(paidVerb + " ¥" + RecurringMoneyLabel.compact(progress.paidAmount))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.textHeading)
                     Text("（" + String(progress.paidPeriods) + "/" + String(progress.totalPeriods) + " 期）")
                         .font(.caption2)
                         .foregroundStyle(Theme.textMuted)
-                    Text("· " + remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount)).privacyRedacted()
+                    Text("· " + remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount))
                         .font(.caption2)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer(minLength: 4)

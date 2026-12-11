@@ -49,6 +49,8 @@ final class ReceivablesModel {
     private(set) var loaded = false
 
     @ObservationIgnored private var generation = 0
+    /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
+    @ObservationIgnored private var seenIDs: Set<Int> = []
 
     var hasMore: Bool { nextCursor != nil }
 
@@ -84,20 +86,24 @@ final class ReceivablesModel {
             totals = page.totals
             nextCursor = page.nextCursor
             loaded = true
-            // 按 id 去重合并，保持出现顺序
-            var order: [Int] = []
-            var byID: [Int: ReceivableListItem] = [:]
+            // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
             if more {
-                for item in items where byID[item.id] == nil {
-                    order.append(item.id)
-                    byID[item.id] = item
+                var appended: [ReceivableListItem] = []
+                for item in page.items where !seenIDs.contains(item.id) {
+                    seenIDs.insert(item.id)
+                    appended.append(item)
                 }
+                items.append(contentsOf: appended)
+            } else {
+                var fresh: [ReceivableListItem] = []
+                var ids: Set<Int> = []
+                for item in page.items where !ids.contains(item.id) {
+                    ids.insert(item.id)
+                    fresh.append(item)
+                }
+                seenIDs = ids
+                items = fresh
             }
-            for item in page.items where byID[item.id] == nil {
-                order.append(item.id)
-                byID[item.id] = item
-            }
-            items = order.compactMap { byID[$0] }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -108,6 +114,7 @@ final class ReceivablesModel {
     /// 筛选变化：清空列表与汇总后重新加载（同 Web 端 switchFilter）
     @MainActor func switchFilter(_ app: AppModel) async {
         items = []
+        seenIDs = []
         nextCursor = nil
         totals = ReceivableTotals(count: 0, outstanding: 0, overdueOutstanding: 0)
         await load(app)
@@ -129,7 +136,8 @@ final class ReceivablesModel {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.spacing) {
+            // 惰性容器：汇总卡 + 筛选条 + 列表，长列表只物化可见行
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 summaryCard
                 filterBar
                 content
@@ -433,7 +441,7 @@ final class ReceivablesModel {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-        .privacyRedacted()
+        // 金额脱敏由行内三处金额文本各自的 privacyRedacted 覆盖，不再整行重复套一层
     }
 
     private func progressChip(_ item: ReceivableListItem) -> some View {

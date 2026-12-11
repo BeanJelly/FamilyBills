@@ -39,6 +39,79 @@ struct MatchedCategory: Hashable, Sendable {
     let matched: Bool
 }
 
+/// 预览行：原始行 + 一次算好的映射结果（渲染零匹配、零 Decimal 解析）
+struct ImportPreviewRow: Identifiable {
+    let row: ImportRow
+    let amountValue: Decimal
+    let isExpense: Bool
+    /// 分类列文案（未匹配到任何分类时显示占位）
+    let hasCategory: Bool
+    let categoryName: String
+    let categoryMatched: Bool
+    let accountName: String?
+    let accountMatched: Bool
+
+    var id: Int { row.line }
+}
+
+/// 导入映射的查找表：精确名 → 分类 / 账户，循环外一次构建；
+/// 包含匹配仍线性，但只发生在精确未命中时
+struct ImportMappingIndex {
+    let categoryPools: [EntryType: [Category]]
+    let exactCategories: [EntryType: [String: Category]]
+    let fallbackCategories: [EntryType: Category]
+    let exactAccounts: [String: AccountOption]
+    let accountList: [AccountOption]
+
+    @MainActor static func build(app: AppModel, accounts: [AccountOption]) -> ImportMappingIndex {
+        let pools = Dictionary(grouping: app.session.categories, by: { $0.type })
+        return ImportMappingIndex(
+            categoryPools: pools,
+            exactCategories: pools.mapValues { pool in
+                Dictionary(pool.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            },
+            fallbackCategories: pools.mapValues { pool in
+                pool.first { $0.name == "其他" || $0.name == "其它" } ?? pool[0]
+            },
+            exactAccounts: Dictionary(accounts.map { ($0.name, $0) },
+                                      uniquingKeysWith: { first, _ in first }),
+            accountList: accounts)
+    }
+
+    /// 字段映射：分类（精确 → 包含 → 「其他 / 其它」→ 首个分类）
+    func matchCategory(_ row: ImportRow) -> MatchedCategory? {
+        guard let type = row.type, let pool = categoryPools[type], !pool.isEmpty else { return nil }
+        if let categoryName = row.categoryName,
+           let exact = exactCategories[type]?[categoryName] {
+            return MatchedCategory(id: exact.id, name: exact.name, matched: true)
+        }
+        if let categoryName = row.categoryName, !categoryName.isEmpty {
+            let contains = pool.first {
+                $0.name.contains(categoryName) || categoryName.contains($0.name)
+            }
+            if let contains {
+                return MatchedCategory(id: contains.id, name: contains.name, matched: true)
+            }
+        }
+        if let fallback = fallbackCategories[type] {
+            return MatchedCategory(id: fallback.id, name: fallback.name, matched: false)
+        }
+        return nil
+    }
+
+    /// 账户：精确 → 包含 → 不指定（nil）
+    func matchAccount(_ row: ImportRow) -> Int? {
+        guard let accountName = row.accountName, !accountName.isEmpty else { return nil }
+        if let exact = exactAccounts[accountName] {
+            return exact.id
+        }
+        let fuzzy = accountList.first {
+            accountName.contains($0.name) || $0.name.contains(accountName)
+        }
+        return fuzzy?.id
+    }
+}
+
 @MainActor
 @Observable
 final class ImportModel {
@@ -52,21 +125,13 @@ final class ImportModel {
     /// 页面离开时置 true：导入循环在下一行前停下（同 Web 端 abortImport）
     @ObservationIgnored var aborted = false
 
-    var importableRows: [ImportRow] {
-        (parseResult?.rows ?? []).filter { !$0.isSkipped }
-    }
-
-    var previewRows: [ImportRow] {
-        Array(importableRows.prefix(50))
-    }
-
+    // —— 派生缓存：parseResult / accounts 变化时一次重建，body 渲染零过滤零匹配 ——
+    /// 可导入行
+    private(set) var importableRows: [ImportRow] = []
+    /// 预览前 50 条（映射结果已算好）
+    private(set) var previewRows: [ImportPreviewRow] = []
     /// 净额：支出记负、收入记正（同 Web 端 totalAmount）
-    var netAmount: Decimal {
-        importableRows.reduce(Decimal(0)) { partial, row in
-            guard let amount = Decimal(string: row.amount) else { return partial }
-            return row.type == .expense ? partial - amount : partial + amount
-        }
-    }
+    private(set) var netAmount = Decimal(0)
 
     /// 格式名（同 Web 端 formatLabels）
     var formatLabel: String {
@@ -119,6 +184,7 @@ final class ImportModel {
                 accounts = options
             }
         }
+        rebuildDerived(app)
     }
 
     /// 「换个文件」/「再导一份」：回到第一步
@@ -128,51 +194,34 @@ final class ImportModel {
         failures = []
         progress = ImportProgress()
         step = .pick
+        importableRows = []
+        previewRows = []
+        netAmount = Decimal(0)
     }
 
-    // MARK: - 字段映射：分类（精确 → 包含 → 「其他 / 其它」→ 首个分类）/ 账户 / 成员
+    // MARK: - 派生数据重建
 
-    func matchCategory(_ row: ImportRow, _ app: AppModel) -> MatchedCategory? {
-        let pool = app.session.categories.filter { $0.type == row.type }
-        guard !pool.isEmpty else { return nil }
-        let fallback = pool.first { $0.name == "其他" || $0.name == "其它" }
-        if let categoryName = row.categoryName,
-           let exact = pool.first(where: { $0.name == categoryName }) {
-            return MatchedCategory(id: exact.id, name: exact.name, matched: true)
+    /// parseResult / accounts 变化时一次重建全部派生数据（可导入行 / 预览映射 / 净额）
+    private func rebuildDerived(_ app: AppModel) {
+        let rows = (parseResult?.rows ?? []).filter { !$0.isSkipped }
+        importableRows = rows
+        netAmount = rows.reduce(Decimal(0)) { partial, row in
+            guard let amount = Decimal(string: row.amount) else { return partial }
+            return row.type == .expense ? partial - amount : partial + amount
         }
-        if let categoryName = row.categoryName, !categoryName.isEmpty {
-            let contains = pool.first {
-                $0.name.contains(categoryName) || categoryName.contains($0.name)
-            }
-            if let contains {
-                return MatchedCategory(id: contains.id, name: contains.name, matched: true)
-            }
+        let index = ImportMappingIndex.build(app: app, accounts: accounts)
+        previewRows = rows.prefix(50).map { row in
+            let matched = index.matchCategory(row)
+            return ImportPreviewRow(
+                row: row,
+                amountValue: Decimal(string: row.amount) ?? 0,
+                isExpense: row.type == .expense,
+                hasCategory: matched != nil,
+                categoryName: matched?.name ?? "",
+                categoryMatched: matched?.matched ?? false,
+                accountName: row.accountName,
+                accountMatched: index.matchAccount(row) != nil)
         }
-        if let fallback {
-            return MatchedCategory(id: fallback.id, name: fallback.name, matched: false)
-        }
-        return MatchedCategory(id: pool[0].id, name: pool[0].name, matched: false)
-    }
-
-    /// 精确 → 包含 → 不指定（nil）
-    func matchAccount(_ row: ImportRow) -> Int? {
-        guard let accountName = row.accountName, !accountName.isEmpty else { return nil }
-        if let exact = accounts.first(where: { $0.name == accountName }) {
-            return exact.id
-        }
-        let fuzzy = accounts.first {
-            accountName.contains($0.name) || $0.name.contains(accountName)
-        }
-        return fuzzy?.id
-    }
-
-    /// 成员按昵称精确匹配，否则当前用户
-    private func memberID(for row: ImportRow, fallback: Int, _ app: AppModel) -> Int {
-        guard let memberName = row.memberName, !memberName.isEmpty else { return fallback }
-        if let member = app.session.members.first(where: { $0.nickname == memberName }) {
-            return member.id
-        }
-        return fallback
     }
 
     // MARK: - 导入执行（串行逐行 POST：服务端有家庭写锁，串行最稳）
@@ -187,6 +236,12 @@ final class ImportModel {
         if let options = try? await app.services.accounts.options() {
             accounts = options
         }
+        rebuildDerived(app)
+
+        // 查找表与成员索引循环外一次构建：循环里零线性扫描（包含匹配兜底除外）
+        let index = ImportMappingIndex.build(app: app, accounts: accounts)
+        let memberIDs = Dictionary(app.session.members.map { ($0.nickname, $0.id) },
+                                   uniquingKeysWith: { first, _ in first })
 
         step = .importing
         progress = ImportProgress()
@@ -200,7 +255,7 @@ final class ImportModel {
         for row in rows {
             if aborted { break }
             guard let type = row.type else { continue }
-            guard let category = matchCategory(row, app) else {
+            guard let category = index.matchCategory(row) else {
                 progress.failed += 1
                 failures.append(ImportFailure(line: row.line,
                                               note: failureNote(row),
@@ -219,9 +274,9 @@ final class ImportModel {
                 type: type,
                 amount: row.amount,
                 categoryId: category.id,
-                memberId: memberID(for: row, fallback: selfId, app),
+                memberId: row.memberName.flatMap { memberIDs[$0] } ?? selfId,
                 beneficiary: nil,
-                accountId: matchAccount(row),
+                accountId: index.matchAccount(row),
                 occurredOn: row.occurredOn,
                 occurredTime: time.isEmpty ? nil : time,
                 note: String(row.note.prefix(200)),
@@ -278,7 +333,7 @@ struct ImportView: View {
             case .importing:
                 fileSection
                 previewSection
-                progressSection
+                ImportProgressSection(model: model)
             case .done:
                 doneSection
             }
@@ -364,8 +419,8 @@ struct ImportView: View {
     private var previewSection: some View {
         Section {
             previewHeaderRow
-            ForEach(model.previewRows) { row in
-                previewRow(row)
+            ForEach(model.previewRows) { item in
+                previewRow(item)
             }
             if model.importableRows.count > 50 {
                 Text("… 仅预览前 50 条，其余 \(String(model.importableRows.count - 50)) 条格式相同")
@@ -399,53 +454,49 @@ struct ImportView: View {
         )
     }
 
-    private func previewRow(_ row: ImportRow) -> some View {
+    private func previewRow(_ item: ImportPreviewRow) -> some View {
         HStack(spacing: 6) {
-            Text(row.occurredOn)
+            Text(item.row.occurredOn)
                 .monospacedDigit()
                 .frame(width: 82, alignment: .leading)
                 .lineLimit(1)
-            Text(row.type == .expense ? "支出" : "收入")
+            Text(item.isExpense ? "支出" : "收入")
                 .frame(width: 34, alignment: .leading)
                 .lineLimit(1)
-            MoneyText(Decimal(string: row.amount) ?? 0, showsCurrency: true,
-                      colorized: row.type == .expense, font: .caption2)
+            MoneyText(item.amountValue, showsCurrency: true,
+                      colorized: item.isExpense, font: .caption2)
                 .frame(width: 70, alignment: .trailing)
                 .lineLimit(1)
-            categoryMappingText(row)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(1)
-            accountMappingText(row)
-                .frame(width: 72, alignment: .leading)
-                .lineLimit(1)
+            Group {
+                if item.hasCategory {
+                    HStack(spacing: 2) {
+                        Text(item.categoryName)
+                            .foregroundStyle(Theme.textSecondary)
+                        if !item.categoryMatched {
+                            Text("（默认）")
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                    }
+                } else {
+                    Text("—")
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lineLimit(1)
+            HStack(spacing: 2) {
+                Text(item.accountName ?? "—")
+                    .foregroundStyle(Theme.textSecondary)
+                if item.accountName != nil, !item.accountMatched {
+                    Text("（未匹配）")
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+            .frame(width: 72, alignment: .leading)
+            .lineLimit(1)
         }
         .font(.caption2)
         .foregroundStyle(Theme.text)
-    }
-
-    /// 映射分类名 +（兜底分类时标注「（默认）」）
-    private func categoryMappingText(_ row: ImportRow) -> some View {
-        let matched = model.matchCategory(row, app)
-        return HStack(spacing: 2) {
-            Text(matched?.name ?? "—")
-                .foregroundStyle(Theme.textSecondary)
-            if let matched, !matched.matched {
-                Text("（默认）")
-                    .foregroundStyle(Theme.textMuted)
-            }
-        }
-    }
-
-    /// 源文件账户名 +（未匹配时标注「（未匹配）」）
-    private func accountMappingText(_ row: ImportRow) -> some View {
-        HStack(spacing: 2) {
-            Text(row.accountName ?? "—")
-                .foregroundStyle(Theme.textSecondary)
-            if row.accountName != nil, model.matchAccount(row) == nil {
-                Text("（未匹配）")
-                    .foregroundStyle(Theme.textMuted)
-            }
-        }
     }
 
     // MARK: - 预览操作
@@ -477,36 +528,6 @@ struct ImportView: View {
                 .disabled(model.importableRows.isEmpty)
             }
         }
-    }
-
-    // MARK: - 导入进度
-
-    private var progressSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(progressLine)
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ProgressBar(progress: progressRatio)
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private var progressLine: String {
-        var text = "正在导入 \(String(model.progress.done)) / \(String(model.importableRows.count))"
-        if model.progress.duplicated > 0 {
-            text += " · 已跳过疑似重复 \(String(model.progress.duplicated))"
-        }
-        return text
-    }
-
-    private var progressRatio: Double {
-        let total = model.importableRows.count
-        guard total > 0 else { return 0 }
-        return Double(model.progress.done) / Double(total)
     }
 
     // MARK: - 完成
@@ -591,5 +612,40 @@ struct ImportView: View {
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+// MARK: - 导入进度（独立子视图：只读 progress，逐行更新不重算整个页面）
+
+@MainActor
+private struct ImportProgressSection: View {
+    let model: ImportModel
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(progressLine)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ProgressBar(progress: progressRatio)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var progressLine: String {
+        var text = "正在导入 \(String(model.progress.done)) / \(String(model.importableRows.count))"
+        if model.progress.duplicated > 0 {
+            text += " · 已跳过疑似重复 \(String(model.progress.duplicated))"
+        }
+        return text
+    }
+
+    private var progressRatio: Double {
+        let total = model.importableRows.count
+        guard total > 0 else { return 0 }
+        return Double(model.progress.done) / Double(total)
     }
 }

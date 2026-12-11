@@ -12,6 +12,24 @@ private struct RestoreCommand {
     var force: Bool
 }
 
+/// 列表行快照：删除时间短格式在加载 / 翻页合并时算好，行 body 零格式化
+struct TrashRowSnapshot: Identifiable {
+    let entry: TrashEntry
+    /// entry.deletedAt 的短格式（"12-11 14:06" 口径）；无删除时间为空串
+    let deletedAtShort: String
+
+    init(entry: TrashEntry) {
+        self.entry = entry
+        if let deletedAt = entry.deletedAt {
+            self.deletedAtShort = LedgerDate.shortStamp(deletedAt)
+        } else {
+            self.deletedAtShort = ""
+        }
+    }
+
+    var id: Int { entry.id }
+}
+
 @MainActor
 @Observable
 final class TrashModel {
@@ -21,7 +39,8 @@ final class TrashModel {
     var deleterFilter = 0
 
     private(set) var result: TrashPage?
-    private(set) var items: [TrashEntry] = []
+    /// 列表行快照（含预格式化的删除时间短文案）
+    private(set) var rows: [TrashRowSnapshot] = []
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
     private(set) var error = ""
@@ -35,6 +54,8 @@ final class TrashModel {
 
     @ObservationIgnored private var commands: [Int: RestoreCommand] = [:]
     @ObservationIgnored private var generation = 0
+    /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
+    @ObservationIgnored private var seenIDs: Set<Int> = []
 
     var total: Int { result?.total ?? 0 }
     var hasMore: Bool { result?.hasMore ?? false }
@@ -77,20 +98,24 @@ final class TrashModel {
                 size: 20))
             guard request == generation else { return }
             result = page
-            // 按 id 去重合并，保持出现顺序
-            var order: [Int] = []
-            var byID: [Int: TrashEntry] = [:]
+            // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
             if more {
-                for item in items where byID[item.id] == nil {
-                    order.append(item.id)
-                    byID[item.id] = item
+                var appended: [TrashRowSnapshot] = []
+                for item in page.items where !seenIDs.contains(item.id) {
+                    seenIDs.insert(item.id)
+                    appended.append(TrashRowSnapshot(entry: item))
                 }
+                rows.append(contentsOf: appended)
+            } else {
+                var fresh: [TrashRowSnapshot] = []
+                var ids: Set<Int> = []
+                for item in page.items where !ids.contains(item.id) {
+                    ids.insert(item.id)
+                    fresh.append(TrashRowSnapshot(entry: item))
+                }
+                seenIDs = ids
+                rows = fresh
             }
-            for item in page.items where byID[item.id] == nil {
-                order.append(item.id)
-                byID[item.id] = item
-            }
-            items = order.compactMap { byID[$0] }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -178,7 +203,7 @@ final class TrashModel {
             selected = nil
             if response.currentState == "ACTIVE" {
                 app.toast.success(response.replayed ? "已确认这笔账处于有效状态" : "已恢复")
-                items.removeAll { $0.id == entry.id }
+                rows.removeAll { $0.id == entry.id }
                 if let page = result {
                     result = TrashPage(
                         items: page.items,
@@ -234,7 +259,7 @@ final class TrashModel {
     }
 
     @MainActor func emptyAll(_ app: AppModel) async {
-        guard !emptying, !items.isEmpty else { return }
+        guard !emptying, !rows.isEmpty else { return }
         emptying = true
         defer { emptying = false }
         do {
@@ -388,7 +413,7 @@ final class TrashModel {
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                 Spacer(minLength: 12)
-                if !model.items.isEmpty {
+                if !model.rows.isEmpty {
                     Button(model.emptying ? "清空中…" : "清空回收站") {
                         showEmptyConfirm = true
                     }
@@ -407,7 +432,7 @@ final class TrashModel {
 
     @ViewBuilder
     private var contentRows: some View {
-        if !model.error.isEmpty && model.items.isEmpty {
+        if !model.error.isEmpty && model.rows.isEmpty {
             AsyncStateView(
                 kind: .error,
                 title: "回收站还没加载出来",
@@ -419,11 +444,11 @@ final class TrashModel {
             )
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-        } else if model.isLoading && model.items.isEmpty {
+        } else if model.isLoading && model.rows.isEmpty {
             SkeletonListView()
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-        } else if model.items.isEmpty {
+        } else if model.rows.isEmpty {
             AsyncStateView(
                 kind: .empty,
                 title: "回收站是空的",
@@ -432,11 +457,11 @@ final class TrashModel {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         } else {
-            ForEach(model.items) { entry in
+            ForEach(model.rows) { row in
                 Button {
-                    Task { await model.openDetail(app, entry: entry) }
+                    Task { await model.openDetail(app, entry: row.entry) }
                 } label: {
-                    TrashRow(entry: entry)
+                    TrashRow(snapshot: row)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 4)
                         .cardSurface()
@@ -474,7 +499,9 @@ final class TrashModel {
 // MARK: - 列表行
 
 @MainActor struct TrashRow: View {
-    let entry: TrashEntry
+    let snapshot: TrashRowSnapshot
+
+    var entry: TrashEntry { snapshot.entry }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -514,10 +541,10 @@ final class TrashModel {
     }
 
     private var metaLine: String {
-        // 简短删除时间 + 「删除于」前留空格，不再折行截断
+        // 简短删除时间 + 「删除于」前留空格，不再折行截断；时间已在快照里格式化好
         var text = entry.memberNickname + " · " + (entry.deletedByNickname ?? "") + " 删除于 "
-        if let deletedAt = entry.deletedAt {
-            text += LedgerDate.shortStamp(deletedAt)
+        if !snapshot.deletedAtShort.isEmpty {
+            text += snapshot.deletedAtShort
         }
         return text
     }

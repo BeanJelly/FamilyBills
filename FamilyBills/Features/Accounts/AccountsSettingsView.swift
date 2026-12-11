@@ -22,9 +22,34 @@ final class AccountsModel {
 
     @ObservationIgnored private var generation = 0
 
-    /// 账户合计（净额）：信用卡欠款为负数自动冲抵
-    var totalBalance: Decimal {
-        accounts.reduce(0) { $0 + $1.balance }
+    /// 账户合计（净额）缓存：信用卡欠款为负数自动冲抵；加载时算好，body 零 reduce
+    private(set) var totalBalance = Decimal(0)
+    /// 每账户副标题（账单日 / 期初 + 对账时间短格式）缓存：加载时算好，body 零格式化
+    private(set) var subtitles: [Int: String] = [:]
+
+    /// accounts 变更后的派生缓存（在线与离线两条路径都要调用）
+    private func rebuildDerived() {
+        totalBalance = accounts.reduce(0) { $0 + $1.balance }
+        var nextSubtitles: [Int: String] = [:]
+        for account in accounts {
+            nextSubtitles[account.id] = subtitle(for: account)
+        }
+        subtitles = nextSubtitles
+    }
+
+    /// 「账单日 x 日 · 还款日 y 日」或「期初 ¥…」+「对账 {时间}」
+    private func subtitle(for account: Account) -> String {
+        var parts: [String] = []
+        if account.type == .credit, let statementDay = account.statementDay {
+            parts.append("账单日 " + String(statementDay) + " 日 · 还款日 " + String(account.dueDay ?? 0) + " 日")
+        } else {
+            parts.append("期初 " + Money.signed(account.initialBalance))
+        }
+        if let reconciledAt = account.lastReconciledAt {
+            // 简短对账时间（今年 → "12-11 14:06"），完整时间戳会挤掉账单日信息
+            parts.append("对账 " + LedgerDate.shortStamp(reconciledAt))
+        }
+        return parts.joined(separator: " · ")
     }
 
     @MainActor func load(_ app: AppModel) async {
@@ -56,6 +81,7 @@ final class AccountsModel {
             accounts = nextAccounts
             bills = nextBills
             offlineSince = nil
+            rebuildDerived()
             if let cacheKey {
                 app.offlineCache.save(AccountsCacheFile(accounts: nextAccounts, bills: nextBills), key: cacheKey)
             }
@@ -66,6 +92,7 @@ final class AccountsModel {
                 accounts = cached.data.accounts
                 bills = cached.data.bills
                 offlineSince = cached.savedAt
+                rebuildDerived()
             } else {
                 offlineSince = nil
                 app.toast.show(APIError.message(error))
@@ -217,7 +244,8 @@ struct AccountsSettingsView: View {
                             StatusChip("已归档")
                         }
                     }
-                    Text(accountSubtitle(account))
+                    // 副标题（含对账时间短格式）已在模型加载时算好
+                    Text(model.subtitles[account.id] ?? "")
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
@@ -287,21 +315,6 @@ struct AccountsSettingsView: View {
         }
     }
 
-    /// 「账单日 x 日 · 还款日 y 日」或「期初 ¥…」+「对账 {时间}」
-    private func accountSubtitle(_ account: Account) -> String {
-        var parts: [String] = []
-        if account.type == .credit, let statementDay = account.statementDay {
-            parts.append("账单日 " + String(statementDay) + " 日 · 还款日 " + String(account.dueDay ?? 0) + " 日")
-        } else {
-            parts.append("期初 " + Money.signed(account.initialBalance))
-        }
-        if let reconciledAt = account.lastReconciledAt {
-            // 简短对账时间（今年 → "12-11 14:06"），完整时间戳会挤掉账单日信息
-            parts.append("对账 " + LedgerDate.shortStamp(reconciledAt))
-        }
-        return parts.joined(separator: " · ")
-    }
-
     /// 欠款「欠款 ¥…」危险色；归档「归档」；其余「余额」signed
     private func accountBalance(_ account: Account) -> some View {
         Group {
@@ -310,7 +323,7 @@ struct AccountsSettingsView: View {
                     Text("欠款")
                         .font(.caption2)
                         .foregroundStyle(Theme.danger)
-                    Text("¥" + Money.format(account.balance.absolute)).privacyRedacted()
+                    Text("¥" + Money.format(account.balance.absolute))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.danger)
@@ -327,6 +340,7 @@ struct AccountsSettingsView: View {
                 }
             }
         }
+        // 整块统一脱敏（两个分支的金额都在内），不再逐个 Text 重复套
         .privacyRedacted()
     }
 

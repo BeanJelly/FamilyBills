@@ -17,6 +17,8 @@ final class SettingsHomeModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored private var loadedOnce = false
+    /// 上次拉计数的 revision：页面重新可见但 revision 没变时不重复两笔请求
+    @ObservationIgnored private var loadedRevision: Int?
 
     /// 初次与 app.revision 变化时刷新摘要值（task(id:) 首次出现也会执行）
     @MainActor func load(_ app: AppModel) async {
@@ -29,11 +31,22 @@ final class SettingsHomeModel {
             await app.session.loadCategories()
             await app.session.loadBudget()
         }
-        if let list = try? await app.services.recurring.list() {
+        guard app.revision != loadedRevision else { return }
+        loadedRevision = app.revision
+        // 两笔请求并发：网络等待重叠，互不阻塞
+        let recurringTask = Task { try await app.services.recurring.list() }
+        let accountsTask = Task { try await app.services.accounts.list() }
+        let recurringList = try? await recurringTask.value
+        if let list = recurringList {
             recurringCount = list.filter { $0.active }.count
         }
-        if let list = try? await app.services.accounts.list() {
+        let accountList = try? await accountsTask.value
+        if let list = accountList {
             accountCount = list.filter { !$0.archived }.count
+        }
+        if recurringList == nil || accountList == nil {
+            // 任一失败（含被取消）：放开 revision 记号，下个周期重试
+            loadedRevision = nil
         }
     }
 

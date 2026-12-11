@@ -4,6 +4,107 @@ import SwiftUI
 // 上半页 = 周期规则聚合（固定成本总览 / 即将扣款，后端实时算）；
 // 下半页 = 财务日历（周一起始；周期扣款 / 信用卡账单日与还款日 / 储蓄目标日；不可翻到未来月）。
 
+// MARK: - 日历事件（纯数据）
+
+/// kind：recurring 周期扣款 / statement 账单日 / due 还款日 / goal 储蓄目标日
+struct FinanceCalendarEvent: Hashable {
+    let date: String
+    let kind: String
+    let label: String
+    let colorHex: String?
+}
+
+/// 财务日历快照：数据或月份变化时重建一次，渲染只读、零重算
+struct CalendarMonthSnapshot {
+    /// 日期 → 当日事件（已按日期升序）
+    let eventsByDate: [String: [FinanceCalendarEvent]]
+    /// 本月事件列表（按 label 去重、保持出现顺序）
+    let dedupedEvents: [FinanceCalendarEvent]
+    /// 1 号前面留空格数（周一起始）
+    let lead: Int
+    /// 当月天数
+    let days: Int
+    /// 重建时的今天（yyyy-MM-dd）
+    let today: String
+}
+
+/// 两位日期（1 → "01"）
+private func paddedDay(_ day: Int) -> String {
+    day >= 10 ? String(day) : "0" + String(max(day, 0))
+}
+
+/// ISO 星期（周一 = 1 … 周日 = 7）
+private func isoWeekday(_ date: String) -> Int {
+    let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    return (names.firstIndex(of: LedgerDate.weekdayLabel(date)) ?? 0) + 1
+}
+
+/// 周一 = 0 … 周日 = 6
+private func weekdayIndex(_ date: String) -> Int {
+    isoWeekday(date) - 1
+}
+
+/// 生效中规则在指定月份的扣款日。与 RecurringMath.plan 同口径
+/// （起始 / 截止齐全才算；扣款日须严格晚于今天、落在首期到末期区间内），
+/// 但直接在月份内推算候选日，不再逐期生成 200 条计划再按月过滤
+private func recurringDues(in rule: Recurring, month: String, today: String) -> [String] {
+    guard rule.active, let start = rule.startDate, let end = rule.endDate else { return [] }
+    let monthStart = month + "-01"
+    var dues: [String] = []
+
+    switch rule.frequency {
+    case APIConstants.frequencyWeekly:
+        // 该月第一个扣款星期（落在 1–7 号），之后每 7 天一个
+        let wanted = rule.dayOfWeek ?? 1
+        var due = LedgerDate.shiftDays(monthStart, (wanted - isoWeekday(monthStart) + 7) % 7)
+        while due.hasPrefix(month) {
+            if due > today, due >= start, due <= end {
+                dues.append(due)
+            }
+            due = LedgerDate.shiftDays(due, 7)
+        }
+    case APIConstants.frequencyYearly:
+        if LedgerDate.monthNumber(of: month) == (rule.monthOfYear ?? 1) {
+            let day = rule.dayOfMonth ?? 1
+            if day >= 1, day <= LedgerDate.daysInMonth(month) {
+                let due = month + "-" + paddedDay(day)
+                if due > today, due >= start, due <= end {
+                    dues.append(due)
+                }
+            }
+        }
+    case APIConstants.frequencyInterval:
+        // 周期以起始日为锚点：先把游标用除法快进到今天之后（不逐期循环）
+        let days = max(rule.intervalDays ?? 2, 1)
+        var due = start
+        if let parsedStart = LedgerDate.parse(start), let parsedToday = LedgerDate.parse(today) {
+            var gregorian = Calendar(identifier: .gregorian)
+            gregorian.timeZone = LedgerDate.shanghai
+            let diff = gregorian.dateComponents([.day], from: parsedStart, to: parsedToday).day ?? 0
+            if diff >= 0 {
+                // 第一个严格晚于今天的扣款日（恰好在今天的当期视为已扣）
+                due = LedgerDate.shiftDays(start, (diff / days + 1) * days)
+            }
+        }
+        while due.hasPrefix(month) {
+            if due > today, due <= end {
+                dues.append(due)
+            }
+            due = LedgerDate.shiftDays(due, days)
+        }
+    default:
+        // MONTHLY：扣款日 1–28 无月末收敛问题；超出当月天数的极小概率配置不计
+        let day = rule.dayOfMonth ?? 1
+        if day >= 1, day <= LedgerDate.daysInMonth(month) {
+            let due = month + "-" + paddedDay(day)
+            if due > today, due >= start, due <= end {
+                dues.append(due)
+            }
+        }
+    }
+    return dues
+}
+
 // MARK: - 页面模型
 
 @MainActor
@@ -17,12 +118,16 @@ final class SubscriptionsModel {
     private(set) var error = ""
     /// 财务日历当前月份（yyyy-MM，不可晚于当月）
     var calendarMonth = LedgerDate.currentMonth()
+    /// 即将扣款：daysUntil >= 0 的前 8 条（服务端已按倒计时排序）；overview 更新时缓存
+    private(set) var upcoming: [SubscriptionItem] = []
+    /// 日历快照：rules / accounts / goals / calendarMonth 变化时重建
+    private(set) var calendarSnapshot = CalendarMonthSnapshot(
+        eventsByDate: [:], dedupedEvents: [], lead: 0, days: 0, today: "")
 
     @ObservationIgnored private var generation = 0
 
-    /// 即将扣款：daysUntil >= 0 的前 8 条（服务端已按倒计时排序）
-    var upcoming: [SubscriptionItem] {
-        Array((overview?.items ?? []).filter { $0.daysUntil >= 0 }.prefix(8))
+    init() {
+        rebuildSnapshot()
     }
 
     /// 并发加载：订阅总览（失败 = 整页错误）+ 周期规则 / 账户 / 储蓄目标（失败按空数组）
@@ -49,11 +154,13 @@ final class SubscriptionsModel {
             let goalsValue = (try? await goalTask.value) ?? []
             guard request == generation else { return }
             overview = overviewValue
+            upcoming = Array(overviewValue.items.filter { $0.daysUntil >= 0 }.prefix(8))
             rules = rulesValue
             accounts = accountsValue
             goals = goalsValue.map { goal in
                 GoalBrief(id: goal.id, name: goal.name, targetOn: goal.targetOn)
             }
+            rebuildSnapshot()
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -66,25 +173,27 @@ final class SubscriptionsModel {
         let next = LedgerDate.shiftMonth(calendarMonth, offset)
         if next >= "1900-01" && next <= LedgerDate.currentMonth() {
             calendarMonth = next
+            rebuildSnapshot()
         }
     }
 
-    // MARK: - 财务日历事件
+    // MARK: - 日历快照
 
-    /// 生效中周期规则的当月扣款日 + 未归档信用卡的账单日 / 还款日 + 落在当月的储蓄目标日
-    @MainActor func calendarEvents() -> [FinanceCalendarEvent] {
-        var events: [FinanceCalendarEvent] = []
+    /// 一次性算好当月事件：生效中周期规则的扣款日 + 未归档信用卡的账单日 / 还款日 + 落在当月的储蓄目标日
+    private func rebuildSnapshot() {
         let month = calendarMonth
+        let today = LedgerDate.today()
+        var events: [FinanceCalendarEvent] = []
+
         for rule in rules where rule.active {
-            guard let plan = RecurringMath.plan(rule) else { continue }
-            for entry in plan.upcoming where entry.due.hasPrefix(month) {
+            for due in recurringDues(in: rule, month: month, today: today) {
                 var label = rule.categoryName
                 if !rule.noteText.isEmpty {
                     label += " · " + rule.noteText
                 }
                 label += " ¥" + Money.format(rule.amount)
                 events.append(FinanceCalendarEvent(
-                    date: entry.due, kind: "recurring", label: label, colorHex: rule.categoryColor))
+                    date: due, kind: "recurring", label: label, colorHex: rule.categoryColor))
             }
         }
         let days = LedgerDate.daysInMonth(month)
@@ -107,33 +216,25 @@ final class SubscriptionsModel {
                     label: "目标「" + goal.name + "」到期", colorHex: nil))
             }
         }
-        return events.sorted { $0.date < $1.date }
-    }
+        events.sort { $0.date < $1.date }
 
-    /// 本月事件列表（按 label 去重，保持出现顺序）
-    @MainActor func calendarEventList() -> [FinanceCalendarEvent] {
+        var byDate: [String: [FinanceCalendarEvent]] = [:]
         var seen: Set<String> = []
-        var result: [FinanceCalendarEvent] = []
-        for event in calendarEvents() where seen.insert(event.label).inserted {
-            result.append(event)
+        var deduped: [FinanceCalendarEvent] = []
+        for event in events {
+            byDate[event.date, default: []].append(event)
+            if seen.insert(event.label).inserted {
+                deduped.append(event)
+            }
         }
-        return result
+
+        calendarSnapshot = CalendarMonthSnapshot(
+            eventsByDate: byDate,
+            dedupedEvents: deduped,
+            lead: weekdayIndex(month + "-01"),
+            days: days,
+            today: today)
     }
-}
-
-// MARK: - 日历事件（纯数据）
-
-/// kind：recurring 周期扣款 / statement 账单日 / due 还款日 / goal 储蓄目标日
-struct FinanceCalendarEvent: Hashable {
-    let date: String
-    let kind: String
-    let label: String
-    let colorHex: String?
-}
-
-/// 两位日期（1 → "01"）
-private func paddedDay(_ day: Int) -> String {
-    day >= 10 ? String(day) : "0" + String(max(day, 0))
 }
 
 // MARK: - 页面
@@ -144,7 +245,7 @@ private func paddedDay(_ day: Int) -> String {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.spacing) {
+            LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 if !model.error.isEmpty {
                     ErrorBanner(message: model.error, actionTitle: "重试", action: {
                         Task { await model.load(app) }
@@ -287,7 +388,6 @@ private func paddedDay(_ day: Int) -> String {
                     .foregroundColor(item.daysUntil <= 3 ? Theme.danger : Theme.textMuted)
             }
         }
-        .privacyRedacted()
     }
 
     // MARK: - 频率 / 倒计时文案
@@ -378,17 +478,11 @@ private struct FinanceCalendar: View {
     }
 
     private var grid: some View {
-        let month = model.calendarMonth
-        let lead = weekdayIndex(month + "-01")
-        let days = LedgerDate.daysInMonth(month)
-        var byDate: [String: [FinanceCalendarEvent]] = [:]
-        for event in model.calendarEvents() {
-            byDate[event.date, default: []].append(event)
-        }
-        let today = LedgerDate.today()
+        let snapshot = model.calendarSnapshot
         return LazyVGrid(columns: columns, spacing: 4) {
-            ForEach(0..<(lead + days), id: \.self) { index in
-                cell(index, month: month, lead: lead, byDate: byDate, today: today)
+            ForEach(0..<(snapshot.lead + snapshot.days), id: \.self) { index in
+                cell(index, month: model.calendarMonth, lead: snapshot.lead,
+                     byDate: snapshot.eventsByDate, today: snapshot.today)
             }
         }
     }
@@ -431,12 +525,6 @@ private struct FinanceCalendar: View {
         }
     }
 
-    /// 周一 = 0 … 周日 = 6
-    private func weekdayIndex(_ date: String) -> Int {
-        let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-        return names.firstIndex(of: LedgerDate.weekdayLabel(date)) ?? 0
-    }
-
     /// 周期扣款 = 分类色（缺省主色）；目标日 = 收入色；账单日 / 还款日 = 危险色
     private func dotColor(_ event: FinanceCalendarEvent) -> Color {
         switch event.kind {
@@ -470,7 +558,7 @@ private struct FinanceCalendar: View {
     }
 
     private var eventList: some View {
-        let events = model.calendarEventList()
+        let events = model.calendarSnapshot.dedupedEvents
         return Group {
             if !events.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

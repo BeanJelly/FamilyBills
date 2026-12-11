@@ -86,41 +86,44 @@ struct BudgetYearlyCard: View {
     @State private var model = BudgetYearlyModel()
 
     var body: some View {
-        if let data = model.data {
-            PanelCard(title: String(model.yearValue) + " 年度预算",
-                      caption: "全年口径 · 与逐月预算独立生效",
-                      systemImage: "calendar",
-                      action: Group {
-                          if !model.isEditing {
-                              Button {
-                                  model.startEdit()
-                              } label: {
-                                  Text(data.total != nil && data.total != 0 ? "编辑" : "设置")
-                                      .font(.footnote.weight(.semibold))
+        // .task 挂在最外层：data 为 nil 时也要发起首次加载（挂在内层会永远不触发）
+        Group {
+            if let data = model.data {
+                PanelCard(title: String(model.yearValue) + " 年度预算",
+                          caption: "全年口径 · 与逐月预算独立生效",
+                          systemImage: "calendar",
+                          action: Group {
+                              if !model.isEditing {
+                                  Button {
+                                      model.startEdit()
+                                  } label: {
+                                      Text(data.total != nil && data.total != 0 ? "编辑" : "设置")
+                                          .font(.footnote.weight(.semibold))
+                                  }
+                                  .buttonStyle(.plain)
+                                  .foregroundStyle(Theme.primary)
                               }
-                              .buttonStyle(.plain)
-                              .foregroundStyle(Theme.primary)
-                          }
-                      },
-                      content: {
-                VStack(alignment: .leading, spacing: 10) {
-                    if model.isEditing {
-                        editRow
-                    } else if let total = data.total, total > 0 {
-                        display(total)
-                    } else {
-                        Text("还没设年度预算——设一个全年总盘子，配合逐月预算双层把控。点右上「设置」。")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
+                          },
+                          content: {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if model.isEditing {
+                            editRow
+                        } else if let total = data.total, total > 0 {
+                            display(total)
+                        } else {
+                            Text("还没设年度预算——设一个全年总盘子，配合逐月预算双层把控。点右上「设置」。")
+                                .font(.caption)
+                                .foregroundStyle(Theme.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                }
-            })
-            .task {
-                await model.load(app)
+                })
             }
-            .sensoryFeedback(.success, trigger: model.successTick)
         }
+        .task {
+            await model.load(app)
+        }
+        .sensoryFeedback(.success, trigger: model.successTick)
     }
 
     // MARK: - 编辑行（留空清除）
@@ -186,14 +189,15 @@ struct BudgetYearlyCard: View {
         .privacyRedacted()
     }
 
-    /// 近月实际迷你柱：高度按 |netExpense| / maxMonth，底标月份数字
+    /// 近月实际迷你柱：高度按 |netExpense| / 峰值，底标月份数字；峰值一帧只算一次
     private func miniBars(_ months: [BudgetYearlyMonth]) -> some View {
-        HStack(alignment: .bottom, spacing: 3) {
+        let peak = model.maxMonth.doubleValue
+        return HStack(alignment: .bottom, spacing: 3) {
             ForEach(months) { month in
                 VStack(spacing: 2) {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(Theme.primary.opacity(0.45))
-                        .frame(height: barHeight(month.netExpense))
+                        .frame(height: barHeight(month.netExpense, peak: peak))
                     Text(String(LedgerDate.monthNumber(of: month.month)))
                         .font(.system(size: 9))
                         .monospacedDigit()
@@ -206,8 +210,8 @@ struct BudgetYearlyCard: View {
         .accessibilityHidden(true)
     }
 
-    private func barHeight(_ netExpense: Decimal) -> CGFloat {
-        let ratio = netExpense.absolute / model.maxMonth
-        return max(2, min(CGFloat(ratio.doubleValue) * 30, 30))
+    private func barHeight(_ netExpense: Decimal, peak: Double) -> CGFloat {
+        let ratio = netExpense.absolute.doubleValue / peak
+        return max(2, min(CGFloat(ratio) * 30, 30))
     }
 }

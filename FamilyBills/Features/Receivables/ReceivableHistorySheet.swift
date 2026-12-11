@@ -3,17 +3,32 @@ import SwiftUI
 // 任务 B8 · 待收回事项历史（移植 ReceivablesView.vue 的历史弹层，本地 Sheet）。
 // GET /receivables/{id}/history 游标分页（20 条 / 页）；动作 = 标记 / 更新 / 取消 / 恢复。
 
+/// 历史行渲染快照：时间戳在分页合并时格式化好，body 零格式化
+struct ReceivableHistoryRowSnapshot: Identifiable {
+    let item: ReceivableHistoryItem
+    let stampText: String
+
+    init(item: ReceivableHistoryItem) {
+        self.item = item
+        self.stampText = LedgerDate.timestamp(item.createdAt)
+    }
+
+    var id: Int { item.id }
+}
+
 // MARK: - 历史模型
 
 @MainActor
 @Observable
 final class ReceivableHistoryModel {
-    private(set) var items: [ReceivableHistoryItem] = []
+    private(set) var rows: [ReceivableHistoryRowSnapshot] = []
     private(set) var nextCursor: String?
     private(set) var isLoading = false
     private(set) var error = ""
 
     @ObservationIgnored private var generation = 0
+    /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
+    @ObservationIgnored private var seenIDs: Set<Int> = []
 
     var hasMore: Bool { nextCursor != nil }
 
@@ -37,20 +52,24 @@ final class ReceivableHistoryModel {
                 size: 20)
             guard request == generation else { return }
             nextCursor = page.nextCursor
-            // 按 id 去重合并，保持出现顺序
-            var order: [Int] = []
-            var byID: [Int: ReceivableHistoryItem] = [:]
+            // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
             if more {
-                for row in items where byID[row.id] == nil {
-                    order.append(row.id)
-                    byID[row.id] = row
+                var appended: [ReceivableHistoryRowSnapshot] = []
+                for row in page.items where !seenIDs.contains(row.id) {
+                    seenIDs.insert(row.id)
+                    appended.append(ReceivableHistoryRowSnapshot(item: row))
                 }
+                rows.append(contentsOf: appended)
+            } else {
+                var fresh: [ReceivableHistoryRowSnapshot] = []
+                var ids: Set<Int> = []
+                for row in page.items where !ids.contains(row.id) {
+                    ids.insert(row.id)
+                    fresh.append(ReceivableHistoryRowSnapshot(item: row))
+                }
+                seenIDs = ids
+                rows = fresh
             }
-            for row in page.items where byID[row.id] == nil {
-                order.append(row.id)
-                byID[row.id] = row
-            }
-            items = order.compactMap { byID[$0] }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -70,12 +89,13 @@ final class ReceivableHistoryModel {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                // 惰性容器：历史会越翻越多，只物化可见行
+                LazyVStack(alignment: .leading, spacing: 12) {
                     if !model.error.isEmpty {
                         errorRow
                     }
                     historyList
-                    if model.isLoading && model.items.isEmpty {
+                    if model.isLoading && model.rows.isEmpty {
                         Text("加载中…")
                             .font(.caption)
                             .foregroundColor(Theme.textMuted)
@@ -111,35 +131,35 @@ final class ReceivableHistoryModel {
 
     @ViewBuilder
     private var historyList: some View {
-        if !model.isLoading && model.error.isEmpty && model.items.isEmpty {
+        if !model.isLoading && model.error.isEmpty && model.rows.isEmpty {
             Text("暂无事项历史。")
                 .font(.caption)
                 .foregroundColor(Theme.textMuted)
         } else {
             LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(model.items) { row in
+                ForEach(model.rows) { row in
                     historyRow(row)
                 }
             }
         }
     }
 
-    private func historyRow(_ row: ReceivableHistoryItem) -> some View {
+    private func historyRow(_ row: ReceivableHistoryRowSnapshot) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Circle()
-                .fill(row.action == APIConstants.actionCreate ? Theme.primary : Theme.textFaint)
+                .fill(row.item.action == APIConstants.actionCreate ? Theme.primary : Theme.textFaint)
                 .frame(width: 8, height: 8)
                 .padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
-                Text(actionLabel(row.action) + " · " + row.actorNickname)
+                Text(actionLabel(row.item.action) + " · " + row.item.actorNickname)
                     .font(.caption)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(row.change ?? "—")
+                Text(row.item.change ?? "—")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(LedgerDate.timestamp(row.createdAt))
+                Text(row.stampText)
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundColor(Theme.textFaint)

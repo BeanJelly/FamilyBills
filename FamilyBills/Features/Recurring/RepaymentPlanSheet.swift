@@ -8,22 +8,25 @@ struct RepaymentPlanSheet: View {
     @Environment(\.dismiss) private var dismiss
     let rule: Recurring
 
-    private var plan: RecurringPlan? {
-        RecurringMath.plan(rule)
-    }
+    // —— 构建时一次算好：渲染多少次都不再重复跑 RecurringMath 与金额格式化 ——
+    private let plan: RecurringPlan?
+    private let progress: RecurringProgress?
+    private let formattedAmount: String
+    private let planTitle: String
 
-    private var progress: RecurringProgress? {
-        RecurringMath.progress(rule)
-    }
-
-    private var planTitle: String {
-        "还款计划 · " + (rule.noteText.isEmpty ? rule.categoryName : rule.noteText)
+    init(rule: Recurring) {
+        self.rule = rule
+        let today = LedgerDate.today()
+        self.plan = RecurringMath.plan(rule, today: today)
+        self.progress = RecurringMath.progress(rule, today: today)
+        self.formattedAmount = "¥" + Money.format(rule.amount)
+        self.planTitle = "还款计划 · " + (rule.noteText.isEmpty ? rule.categoryName : rule.noteText)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.spacing) {
+                LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                     if let plan, let progress {
                         summary(plan, progress)
                         entries(plan)
@@ -85,7 +88,8 @@ struct RepaymentPlanSheet: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.textMuted)
         } else {
-            VStack(alignment: .leading, spacing: 0) {
+            // 期次最多 200 条：懒加载容器 + 整块统一隐私脱敏（金额行不再各自叠加）
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(plan.upcoming) { entry in
                     planRow(entry, nextIndex: plan.paid + 1)
                     Divider()
@@ -119,7 +123,7 @@ struct RepaymentPlanSheet: View {
                     .foregroundStyle(Theme.primary)
             }
             Spacer(minLength: 8)
-            Text("¥" + Money.format(rule.amount)).privacyRedacted()
+            Text(formattedAmount)
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Theme.text)

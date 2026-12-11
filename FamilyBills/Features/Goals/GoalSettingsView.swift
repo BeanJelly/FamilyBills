@@ -3,18 +3,52 @@ import SwiftUI
 // 任务 B7 · 储蓄目标（移植 Web 端 views/settings/GoalSettingsView.vue）
 // 记录式进度追踪：只记「为这个目标存了多少」，不动资金流水；达成 = 累计存入 ≥ 目标金额。
 
+/// 单个目标的预计算快照：达成态 / 进度百分比 / 倒计时在列表重建时算好，body 零除法零日期差
+struct GoalRowSnapshot: Identifiable {
+    let goal: SavingsGoal
+    let achieved: Bool
+    /// 0–100（目标为 0 时按 1 算，避免除零）
+    let progressPct: Double
+    /// 目标日倒计时（按 Asia/Shanghai 的日历日）；无目标日为 nil
+    let daysLeft: Int?
+
+    init(goal: SavingsGoal, today: Date) {
+        self.goal = goal
+        self.achieved = goal.contributedTotal >= goal.targetAmount
+        let target = goal.targetAmount == 0 ? Decimal(1) : goal.targetAmount
+        let pct = goal.contributedTotal / target * 100
+        self.progressPct = min(pct.doubleValue, 100)
+        if let targetOn = goal.targetOn, let targetDate = LedgerDate.parse(targetOn) {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = LedgerDate.shanghai
+            self.daysLeft = calendar.dateComponents([.day], from: today, to: targetDate).day
+        } else {
+            self.daysLeft = nil
+        }
+    }
+
+    var id: Int { goal.id }
+}
+
 @MainActor
 @Observable
 final class GoalsModel {
     var goals: [SavingsGoal] = []
+    /// 预计算派生列表：body 直接读，渲染时不再过滤 / 求倒数
+    private(set) var activeGoals: [GoalRowSnapshot] = []
+    private(set) var archivedGoals: [SavingsGoal] = []
     var isLoading = false
     var loadError = ""
     var busy = false
     var successTick = 0
     var errorTick = 0
 
-    var activeGoals: [SavingsGoal] { goals.filter { !$0.archived } }
-    var archivedGoals: [SavingsGoal] { goals.filter { $0.archived } }
+    /// goals 的三个变更点（load / replaceGoal / delete）之后调用
+    private func rebuildDerived() {
+        let today = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        activeGoals = goals.filter { !$0.archived }.map { GoalRowSnapshot(goal: $0, today: today) }
+        archivedGoals = goals.filter { $0.archived }
+    }
 
     @MainActor func load(_ app: AppModel) async {
         isLoading = true
@@ -22,6 +56,7 @@ final class GoalsModel {
         defer { isLoading = false }
         do {
             goals = try await app.services.savings.list()
+            rebuildDerived()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -33,6 +68,7 @@ final class GoalsModel {
     @MainActor func replaceGoal(_ updated: SavingsGoal) {
         if let index = goals.firstIndex(where: { $0.id == updated.id }) {
             goals[index] = updated
+            rebuildDerived()
         }
     }
 
@@ -116,6 +152,7 @@ final class GoalsModel {
         do {
             try await app.services.savings.delete(id: goal.id)
             goals.removeAll { $0.id == goal.id }
+            rebuildDerived()
             successTick += 1
             app.toast.success("目标已删除")
         } catch {
@@ -141,11 +178,8 @@ struct GoalSettingsView: View {
     // —— 表单 Sheet（goal 为 nil = 新建）——
     @State private var formTarget: GoalFormTarget?
 
-    // —— 行内存入表单 ——
+    // —— 行内存入表单打开状态（草稿由 GoalContributeForm 自持，键入只重渲染表单本身）——
     @State private var contributingID: Int?
-    @State private var contributionAmount = ""
-    @State private var contributionDate = Date()
-    @State private var contributionNote = ""
 
     // —— 存入历史展开状态 ——
     @State private var historyOpen: Set<Int> = []
@@ -154,17 +188,6 @@ struct GoalSettingsView: View {
     @State private var archiving: SavingsGoal?
     @State private var deletingGoal: SavingsGoal?
     @State private var undoing: (goal: SavingsGoal, contribution: SavingsContribution)?
-
-    /// 今天 00:00（Asia/Shanghai 口径）
-    private var todayDate: Date {
-        LedgerDate.parse(LedgerDate.today()) ?? Date()
-    }
-
-    /// 存入日期可选范围：1900-01-01 … 今天
-    private var contributionDateRange: ClosedRange<Date> {
-        let start = LedgerDate.parse("1900-01-01") ?? todayDate
-        return start ... todayDate
-    }
 
     var body: some View {
         ScrollView {
@@ -181,8 +204,8 @@ struct GoalSettingsView: View {
                     emptyState
                 } else {
                     // 每个进行中的目标单独成张圆角卡片
-                    ForEach(model.activeGoals) { goal in
-                        goalItem(goal)
+                    ForEach(model.activeGoals) { row in
+                        goalItem(row)
                             .padding(16)
                             .cardSurface()
                     }
@@ -319,8 +342,8 @@ struct GoalSettingsView: View {
     // MARK: - 目标项
 
     @ViewBuilder
-    private func goalItem(_ goal: SavingsGoal) -> some View {
-        let achieved = isAchieved(goal)
+    private func goalItem(_ row: GoalRowSnapshot) -> some View {
+        let goal = row.goal
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 8) {
@@ -328,7 +351,7 @@ struct GoalSettingsView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.textHeading)
                         .lineLimit(1)
-                    if achieved {
+                    if row.achieved {
                         StatusChip("已达成", background: Theme.primarySoft, foreground: Theme.primary)
                     }
                 }
@@ -357,8 +380,8 @@ struct GoalSettingsView: View {
                     .accessibilityLabel("归档目标")
                 }
             }
-            ProgressBar(progress: progressPct(goal) / 100,
-                        tint: achieved ? Theme.memberOwner : Theme.primary)
+            ProgressBar(progress: row.progressPct / 100,
+                        tint: row.achieved ? Theme.memberOwner : Theme.primary)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     MoneyText(goal.contributedTotal, showsCurrency: true,
@@ -367,17 +390,17 @@ struct GoalSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
                     MoneyText(goal.targetAmount, showsCurrency: true, font: .subheadline)
-                    Text("\(String(Int(progressPct(goal).rounded())))%")
+                    Text("\(String(Int(row.progressPct.rounded())))%")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
                 }
-                if let targetOn = goal.targetOn, let days = daysLeft(targetOn), !achieved {
+                if let targetOn = goal.targetOn, let days = row.daysLeft, !row.achieved {
                     Text(targetDateLine(targetOn, days: days))
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
                 }
-                if achieved {
+                if row.achieved {
                     Text("目标已达成，继续存入也照常累计。")
                         .font(.caption)
                         .foregroundStyle(Theme.primary)
@@ -391,7 +414,9 @@ struct GoalSettingsView: View {
             }
             foot(goal)
             if contributingID == goal.id {
-                contributeForm(goal)
+                GoalContributeForm(model: model, goal: goal) {
+                    contributingID = nil
+                }
             }
             if historyOpen.contains(goal.id), let contributions = goal.contributions,
                !contributions.isEmpty {
@@ -406,7 +431,7 @@ struct GoalSettingsView: View {
         HStack(alignment: .center, spacing: 8) {
             if contributingID != goal.id {
                 Button {
-                    openContribute(goal)
+                    contributingID = goal.id
                 } label: {
                     Label("记一笔存入", systemImage: "plus.circle.fill")
                         .font(.footnote.weight(.semibold))
@@ -437,65 +462,12 @@ struct GoalSettingsView: View {
         }
     }
 
-    // MARK: - 行内存入表单
-
-    private func contributeForm(_ goal: SavingsGoal) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            AmountField("金额", text: $contributionAmount)
-            DateField("日期", date: $contributionDate, in: contributionDateRange)
-            HStack {
-                Text("备注")
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
-                TextField("选填，如这个月的结余", text: $contributionNote)
-                    .multilineTextAlignment(.trailing)
-            }
-            HStack(spacing: 10) {
-                Spacer(minLength: 8)
-                Button("取消") {
-                    contributingID = nil
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.textSecondary)
-                .buttonStyle(.plain)
-                .disabled(model.busy)
-                Button {
-                    Task {
-                        if await model.contribute(app, goal: goal, amount: contributionAmount,
-                                                  date: contributionDate, note: contributionNote) {
-                            closeContribute()
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.busy {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(model.busy ? "存入中…" : "确认存入")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.busy)
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.subtleBackground)
-        )
-    }
-
     // MARK: - 存入历史
 
     private func historyList(_ goal: SavingsGoal,
                              contributions: [SavingsContribution]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // 惰性容器：长历史只物化可见行
+        LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(contributions) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(item.contributedOn)
@@ -591,26 +563,6 @@ struct GoalSettingsView: View {
 
     // MARK: - 派生值
 
-    /// 0–100（目标为 0 时按 1 算，避免除零）
-    private func progressPct(_ goal: SavingsGoal) -> Double {
-        let target = goal.targetAmount == 0 ? Decimal(1) : goal.targetAmount
-        let pct = goal.contributedTotal / target * 100
-        return min(pct.doubleValue, 100)
-    }
-
-    private func isAchieved(_ goal: SavingsGoal) -> Bool {
-        goal.contributedTotal >= goal.targetAmount
-    }
-
-    /// 目标日倒计时（按 Asia/Shanghai 的日历日）
-    private func daysLeft(_ targetOn: String) -> Int? {
-        guard let target = LedgerDate.parse(targetOn),
-              let today = LedgerDate.parse(LedgerDate.today()) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = LedgerDate.shanghai
-        return calendar.dateComponents([.day], from: today, to: target).day
-    }
-
     /// 「目标日期 12 月 31 日 · 还有 n 天 / · 已到期」
     private func targetDateLine(_ targetOn: String, days: Int) -> String {
         let parts = targetOn.split(separator: "-")
@@ -636,24 +588,92 @@ struct GoalSettingsView: View {
 
     // MARK: - 行内表单开关
 
-    private func openContribute(_ goal: SavingsGoal) {
-        contributingID = goal.id
-        contributionAmount = ""
-        contributionDate = todayDate
-        contributionNote = ""
-    }
-
-    private func closeContribute() {
-        contributingID = nil
-        contributionAmount = ""
-        contributionNote = ""
-    }
-
     private func toggleHistory(_ goal: SavingsGoal) {
         if historyOpen.contains(goal.id) {
             historyOpen.remove(goal.id)
         } else {
             historyOpen.insert(goal.id)
         }
+    }
+}
+
+/// 行内存入表单：草稿金额 / 日期 / 备注由表单自持，键入只重渲染这张表单，
+/// 不再逐字符重算整页目标卡片。
+@MainActor
+private struct GoalContributeForm: View {
+    let model: GoalsModel
+    let goal: SavingsGoal
+    let onClose: () -> Void
+
+    @Environment(AppModel.self) private var app
+    @State private var amount = ""
+    @State private var date: Date
+    @State private var note = ""
+
+    init(model: GoalsModel, goal: SavingsGoal, onClose: @escaping () -> Void) {
+        self.model = model
+        self.goal = goal
+        self.onClose = onClose
+        // 默认存入日期 = 今天 00:00（Asia/Shanghai 口径）；State 初值只在首次插入时生效
+        _date = State(initialValue: LedgerDate.parse(LedgerDate.today()) ?? Date())
+    }
+
+    /// 存入日期可选范围：1900-01-01 … 今天
+    private var dateRange: ClosedRange<Date> {
+        let today = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        let start = LedgerDate.parse("1900-01-01") ?? today
+        return start ... today
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AmountField("金额", text: $amount)
+            DateField("日期", date: $date, in: dateRange)
+            HStack {
+                Text("备注")
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 12)
+                TextField("选填，如这个月的结余", text: $note)
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack(spacing: 10) {
+                Spacer(minLength: 8)
+                Button("取消") {
+                    onClose()
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+                Button {
+                    Task {
+                        if await model.contribute(app, goal: goal, amount: amount,
+                                                  date: date, note: note) {
+                            onClose()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.busy {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.busy ? "存入中…" : "确认存入")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
+                .disabled(model.busy)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.subtleBackground)
+        )
     }
 }

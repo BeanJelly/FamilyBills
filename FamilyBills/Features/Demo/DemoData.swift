@@ -49,62 +49,50 @@ struct DemoCategoryRank: Hashable, Sendable {
     let delta: Int
 }
 
-/// 示例数据（enum 兼作命名空间；数值照搬 demoData.ts）
+/// 示例数据（enum 兼作命名空间；数值照搬 demoData.ts）。
+/// entries / totals / months 相对「今天」生成且互相派生，按天缓存整份快照：
+/// 同一天内多次渲染只构建一次，不再每张卡各建一遍数组。
+@MainActor
 enum DemoData {
     static let familyName = "示例家庭"
     static let budgetTotal = Decimal(800)
     static let budgetSpentPercent = 108
 
-    /// "n 天前" 的日期（Asia/Shanghai 口径，同 Web 端 daysAgo）
-    private static func daysAgo(_ n: Int) -> String {
-        LedgerDate.shiftDays(LedgerDate.today(), -n)
+    /// 当日快照（entries + 派生的 totals / months）
+    private struct DaySnapshot {
+        let entries: [DemoEntry]
+        let totals: DemoTotals
+        let months: [DemoMonth]
     }
 
-    private static func amount(_ text: String) -> Decimal {
-        Decimal(string: text) ?? 0
+    private static var cachedDay = ""
+    private static var cachedSnapshot: DaySnapshot?
+
+    private static func snapshotForToday() -> DaySnapshot {
+        let today = LedgerDate.today()
+        if let cachedSnapshot, cachedDay == today {
+            return cachedSnapshot
+        }
+        let next = buildSnapshot(today: today)
+        cachedDay = today
+        cachedSnapshot = next
+        return next
     }
 
-    static var entries: [DemoEntry] {
-        [
-            DemoEntry(date: daysAgo(0), time: "08:20", categoryName: "餐饮", icon: "utensils",
-                      amount: amount("12"), payer: "小林", note: "早餐豆浆油条", kind: nil),
-            DemoEntry(date: daysAgo(0), time: "12:30", categoryName: "餐饮", icon: "utensils",
-                      amount: amount("32"), payer: "小夏", note: "两个人的午餐", kind: nil),
-            DemoEntry(date: daysAgo(1), time: "18:05", categoryName: "买菜", icon: "carrot",
-                      amount: amount("86.5"), payer: "小夏", note: "周末买菜", kind: nil),
-            DemoEntry(date: daysAgo(2), time: "09:10", categoryName: "交通", icon: "train",
-                      amount: amount("5.4"), payer: "小林", note: "地铁上班", kind: nil),
-            DemoEntry(date: daysAgo(2), time: "19:40", categoryName: "日用", icon: "coffee",
-                      amount: amount("45"), payer: "小林", note: "洗衣液纸巾", kind: nil),
-            DemoEntry(date: daysAgo(3), time: "12:00", categoryName: "餐饮", icon: "utensils",
-                      amount: amount("128"), payer: "小夏", note: "和朋友聚餐", kind: nil),
-            DemoEntry(date: daysAgo(4), time: "20:15", categoryName: "娱乐", icon: "gamepad",
-                      amount: amount("79.9"), payer: "小林", note: "两张电影票", kind: nil),
-            DemoEntry(date: daysAgo(5), time: "11:00", categoryName: "日用", icon: "coffee",
-                      amount: amount("230"), payer: "小夏", note: "给家里添了个小家电", kind: nil),
-            DemoEntry(date: daysAgo(6), time: "15:30", categoryName: "购物", icon: "shopping-bag",
-                      amount: amount("245"), payer: "小林", note: "换季外套", kind: nil),
-            DemoEntry(date: daysAgo(6), time: "16:00", categoryName: "退款", icon: "rotate-ccw",
-                      amount: amount("59"), payer: "小林", note: "尺码不合适，退货退款", kind: "退款"),
-            DemoEntry(date: daysAgo(6), time: "21:00", categoryName: "医疗", icon: "heart-pulse",
-                      amount: amount("35.6"), payer: "小夏", note: "感冒药", kind: nil),
-        ]
-    }
+    static var entries: [DemoEntry] { snapshotForToday().entries }
+    static var totals: DemoTotals { snapshotForToday().totals }
+    /// 月度节奏（近 12 个月示意）：数值是静态示意，不参与任何真实统计
+    static var months: [DemoMonth] { snapshotForToday().months }
 
-    static var totals: DemoTotals {
-        let list = entries
+    private static func buildSnapshot(today: String) -> DaySnapshot {
+        let list = buildEntries(today: today)
         let expense = list.filter { !$0.isRefund }.reduce(Decimal(0)) { $0 + $1.amount }
         let income = list.filter { $0.kind == "退款" }.reduce(Decimal(0)) { $0 + $1.amount } + amount("9000")
-        return DemoTotals(expense: expense.rounded(toPlaces: 2),
-                          income: income,
-                          surplus: (income - expense).rounded(toPlaces: 2),
-                          count: list.count)
-    }
-
-    /// 月度节奏（近 12 个月示意）：数值是静态示意，不参与任何真实统计
-    static var months: [DemoMonth] {
-        let totals = totals
-        return [
+        let totals = DemoTotals(expense: expense.rounded(toPlaces: 2),
+                                income: income,
+                                surplus: (income - expense).rounded(toPlaces: 2),
+                                count: list.count)
+        let months: [DemoMonth] = [
             DemoMonth(label: "12月", income: amount("9000"), expense: amount("5200"), isCurrent: false),
             DemoMonth(label: "1月", income: amount("9000"), expense: amount("6100"), isCurrent: false),
             DemoMonth(label: "2月", income: amount("9000"), expense: amount("4800"), isCurrent: false),
@@ -117,6 +105,43 @@ enum DemoData {
             DemoMonth(label: "9月", income: amount("9000"), expense: amount("6900"), isCurrent: false),
             DemoMonth(label: "10月", income: amount("9000"), expense: amount("6150"), isCurrent: false),
             DemoMonth(label: "本月", income: totals.income, expense: totals.expense, isCurrent: true),
+        ]
+        return DaySnapshot(entries: list, totals: totals, months: months)
+    }
+
+    /// "n 天前" 的日期（Asia/Shanghai 口径，同 Web 端 daysAgo）
+    private static func daysAgo(_ n: Int, today: String) -> String {
+        LedgerDate.shiftDays(today, -n)
+    }
+
+    private static func amount(_ text: String) -> Decimal {
+        Decimal(string: text) ?? 0
+    }
+
+    private static func buildEntries(today: String) -> [DemoEntry] {
+        [
+            DemoEntry(date: daysAgo(0, today: today), time: "08:20", categoryName: "餐饮", icon: "utensils",
+                      amount: amount("12"), payer: "小林", note: "早餐豆浆油条", kind: nil),
+            DemoEntry(date: daysAgo(0, today: today), time: "12:30", categoryName: "餐饮", icon: "utensils",
+                      amount: amount("32"), payer: "小夏", note: "两个人的午餐", kind: nil),
+            DemoEntry(date: daysAgo(1, today: today), time: "18:05", categoryName: "买菜", icon: "carrot",
+                      amount: amount("86.5"), payer: "小夏", note: "周末买菜", kind: nil),
+            DemoEntry(date: daysAgo(2, today: today), time: "09:10", categoryName: "交通", icon: "train",
+                      amount: amount("5.4"), payer: "小林", note: "地铁上班", kind: nil),
+            DemoEntry(date: daysAgo(2, today: today), time: "19:40", categoryName: "日用", icon: "coffee",
+                      amount: amount("45"), payer: "小林", note: "洗衣液纸巾", kind: nil),
+            DemoEntry(date: daysAgo(3, today: today), time: "12:00", categoryName: "餐饮", icon: "utensils",
+                      amount: amount("128"), payer: "小夏", note: "和朋友聚餐", kind: nil),
+            DemoEntry(date: daysAgo(4, today: today), time: "20:15", categoryName: "娱乐", icon: "gamepad",
+                      amount: amount("79.9"), payer: "小林", note: "两张电影票", kind: nil),
+            DemoEntry(date: daysAgo(5, today: today), time: "11:00", categoryName: "日用", icon: "coffee",
+                      amount: amount("230"), payer: "小夏", note: "给家里添了个小家电", kind: nil),
+            DemoEntry(date: daysAgo(6, today: today), time: "15:30", categoryName: "购物", icon: "shopping-bag",
+                      amount: amount("245"), payer: "小林", note: "换季外套", kind: nil),
+            DemoEntry(date: daysAgo(6, today: today), time: "16:00", categoryName: "退款", icon: "rotate-ccw",
+                      amount: amount("59"), payer: "小林", note: "尺码不合适，退货退款", kind: "退款"),
+            DemoEntry(date: daysAgo(6, today: today), time: "21:00", categoryName: "医疗", icon: "heart-pulse",
+                      amount: amount("35.6"), payer: "小夏", note: "感冒药", kind: nil),
         ]
     }
 

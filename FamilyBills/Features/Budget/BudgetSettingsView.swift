@@ -218,7 +218,9 @@ struct BudgetSettingsView: View {
 
     var body: some View {
         @Bindable var model = model
-        ScrollView {
+        // isDirty 编码比较一帧只算一次（导航栏 / 工具栏共用）
+        let dirty = model.isDirty
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 BudgetYearlyCard()
                 monthlyCard
@@ -230,9 +232,9 @@ struct BudgetSettingsView: View {
         .background(Theme.pageBackground)
         .navigationTitle(Route.budget.title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(model.isDirty)
+        .navigationBarBackButtonHidden(dirty)
         .toolbar {
-            if model.isDirty {
+            if dirty {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         showLeaveConfirm = true
@@ -284,7 +286,10 @@ struct BudgetSettingsView: View {
     // MARK: - 月度预算卡
 
     private var monthlyCard: some View {
-        PanelCard(title: "月度预算",
+        // 本帧一次建 [id: Category] 索引：每行渲染零线性扫描
+        let categoriesByID = Dictionary(app.session.categories.map { ($0.id, $0) },
+                                        uniquingKeysWith: { first, _ in first })
+        return PanelCard(title: "月度预算",
                   caption: model.scope.isEmpty ? "默认预算 · 持续生效" : model.scope + " · 单月预算",
                   content: {
             VStack(alignment: .leading, spacing: 14) {
@@ -307,7 +312,7 @@ struct BudgetSettingsView: View {
                         Spacer()
                     }
                 } else {
-                    form
+                    form(categoriesByID)
                 }
             }
         })
@@ -409,12 +414,11 @@ struct BudgetSettingsView: View {
                     .fill(Theme.subtleBackground)
             )
             .fixedSize(horizontal: false, vertical: true)
-            .privacyRedacted()
     }
 
     // MARK: - 表单
 
-    private var form: some View {
+    private func form(_ categoriesByID: [Int: Category]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             totalField
             if let allocation = model.allocation {
@@ -424,7 +428,7 @@ struct BudgetSettingsView: View {
                     .foregroundStyle(allocation.over ? Theme.danger : Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            categorySection
+            categorySection(categoriesByID)
             if !model.formError.isEmpty {
                 Text(model.formError)
                     .font(.footnote)
@@ -479,8 +483,9 @@ struct BudgetSettingsView: View {
         }
     }
 
-    private var categorySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func categorySection(_ categoriesByID: [Int: Category]) -> some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("分类预算")
@@ -503,13 +508,14 @@ struct BudgetSettingsView: View {
                     .disabled(model.isSaving)
                 }
             }
-            ForEach(Array(model.categoryBudgets.enumerated()), id: \.element.categoryId) { index, row in
+            // 枚举只用于分隔线；行内金额直接按下标取 Binding，按键零线性查找
+            ForEach(Array(model.categoryBudgets.enumerated()), id: \.element.categoryId) { index, _ in
                 if index > 0 {
                     Rectangle()
                         .fill(Theme.borderLight)
                         .frame(height: 1)
                 }
-                budgetRow(row)
+                budgetRow($model.categoryBudgets[index], categoriesByID)
             }
             if model.addingCategory {
                 addRow
@@ -556,24 +562,26 @@ struct BudgetSettingsView: View {
         }
     }
 
-    private func budgetRow(_ row: CategoryBudgetInput) -> some View {
-        HStack(spacing: 10) {
+    /// 行内金额直接用下标 Binding（O(1) 写入）；分类名 / 颜色走一次性建好的索引
+    private func budgetRow(_ row: Binding<CategoryBudgetInput>, _ categoriesByID: [Int: Category]) -> some View {
+        let value = row.wrappedValue
+        return HStack(spacing: 10) {
             Circle()
-                .fill(Theme.categoryColor(model.categoryColor(app, row.categoryId)))
+                .fill(Theme.categoryColor(categoriesByID[value.categoryId]?.color))
                 .frame(width: 10, height: 10)
-            Text(model.categoryName(app, row.categoryId))
+            Text(categoryName(value.categoryId, categoriesByID))
                 .font(.subheadline)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            TextField("0", text: amountBinding(for: row))
+            TextField("0", text: row.amount)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .keyboardType(.decimalPad)
                 .frame(maxWidth: 120)
-                .accessibilityLabel(model.categoryName(app, row.categoryId) + "预算")
+                .accessibilityLabel(categoryName(value.categoryId, categoriesByID) + "预算")
             Button {
-                model.removeCategoryBudget(row.categoryId)
+                model.removeCategoryBudget(value.categoryId)
             } label: {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
@@ -581,22 +589,13 @@ struct BudgetSettingsView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.textMuted)
-            .accessibilityLabel("删除" + model.categoryName(app, row.categoryId) + "预算")
+            .accessibilityLabel("删除" + categoryName(value.categoryId, categoriesByID) + "预算")
             .disabled(model.isSaving)
         }
     }
 
-    private func amountBinding(for row: CategoryBudgetInput) -> Binding<String> {
-        Binding(
-            get: {
-                model.categoryBudgets.first(where: { $0.categoryId == row.categoryId })?.amount ?? ""
-            },
-            set: { newValue in
-                if let index = model.categoryBudgets.firstIndex(where: { $0.categoryId == row.categoryId }) {
-                    model.categoryBudgets[index].amount = newValue
-                }
-            }
-        )
+    private func categoryName(_ categoryID: Int, _ categoriesByID: [Int: Category]) -> String {
+        categoriesByID[categoryID]?.name ?? "#" + String(categoryID)
     }
 
     private var saveButton: some View {

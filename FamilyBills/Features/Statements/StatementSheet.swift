@@ -4,6 +4,40 @@ import SwiftUI
 // 快照只读；摘要 / 分类占比 / 成员收支 / 待收回 / 删改提示 / 确认位 / 操作记录；
 // 「确认无误 / 重新对账 / 有疑问」动作走 statements.event，成功后用返回的详情整单刷新。
 
+// MARK: - 渲染快照（整单刷新时算好，body 零格式化 / 零除法）
+
+/// 分类占比条：fraction 0–1 已预除
+struct StatementCategoryBar: Identifiable {
+    let category: StatementCategory
+    let fraction: Double
+
+    var id: String { category.id }
+}
+
+/// 确认位行：时间戳已格式化
+struct StatementConfirmRow: Identifiable {
+    let member: StatementDetailMember
+    /// 「确认于 yyyy/MM/dd HH:mm:ss」或「还没确认」
+    let stampText: String
+
+    var id: Int { member.id }
+}
+
+/// 操作记录行：时间戳已格式化
+struct StatementEventRow: Identifiable {
+    let event: StatementEvent
+    let stampText: String
+
+    var id: Int { event.id }
+}
+
+struct StatementContent {
+    let titleText: String
+    let categoryBars: [StatementCategoryBar]
+    let confirmRows: [StatementConfirmRow]
+    let eventRows: [StatementEventRow]
+}
+
 // MARK: - 页面模型
 
 @MainActor
@@ -11,18 +45,45 @@ import SwiftUI
 final class StatementSheetModel {
     let statementID: Int
     private(set) var detail: StatementDetail?
+    /// detail 的渲染快照（标题 / 分类条宽 / 时间戳），与 detail 同步重建
+    private(set) var content = StatementContent(titleText: "月度对账单",
+                                                categoryBars: [], confirmRows: [], eventRows: [])
     private(set) var isLoading = false
     private(set) var error = ""
     /// 确认 / 重新对账 / 疑问提交进行中
     private(set) var busy = false
-    /// 「有疑问」说明输入区展开
+    /// 「有疑问」说明输入区展开（草稿由 StatementDisputeForm 自持）
     var disputing = false
-    var disputeNote = ""
 
     @ObservationIgnored private var generation = 0
 
     init(statementID: Int) {
         self.statementID = statementID
+    }
+
+    /// detail 的两个变更点（load / act）之后调用
+    private func rebuildContent() {
+        guard let detail else { return }
+        var title = "月度对账单"
+        if LedgerDate.isValidMonth(detail.row.yearMonth) {
+            title = String(LedgerDate.monthNumber(of: detail.row.yearMonth)) + " 月对账单"
+        }
+        let largest = detail.snapshot.categories.map { $0.amount }.max() ?? 0
+        let maxAmount = max(largest, 1)
+        let bars = detail.snapshot.categories.map { category in
+            StatementCategoryBar(category: category,
+                                 fraction: category.amount.doubleValue / maxAmount.doubleValue)
+        }
+        let confirms = detail.members.map { member in
+            StatementConfirmRow(
+                member: member,
+                stampText: member.confirmedAt.map { "确认于 " + LedgerDate.timestamp($0) } ?? "还没确认")
+        }
+        let events = detail.events.map { event in
+            StatementEventRow(event: event, stampText: LedgerDate.timestamp(event.createdAt))
+        }
+        content = StatementContent(titleText: title, categoryBars: bars,
+                                   confirmRows: confirms, eventRows: events)
     }
 
     @MainActor func prepare(_ app: AppModel) async {
@@ -34,9 +95,10 @@ final class StatementSheetModel {
         generation += 1
         let request = generation
         detail = nil
+        content = StatementContent(titleText: "月度对账单",
+                                   categoryBars: [], confirmRows: [], eventRows: [])
         error = ""
         disputing = false
-        disputeNote = ""
         isLoading = true
         defer {
             if request == generation {
@@ -47,6 +109,7 @@ final class StatementSheetModel {
             let next = try await app.services.statements.detail(id: statementID)
             guard request == generation else { return }
             detail = next
+            rebuildContent()
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -55,10 +118,10 @@ final class StatementSheetModel {
     }
 
     /// CONFIRM / REOPEN / DISPUTE：成功后用返回的详情刷新并提示（文案同 Web 端）
-    @MainActor func act(_ app: AppModel, action: String) async {
+    @MainActor func act(_ app: AppModel, action: String, note: String? = nil) async {
         guard !busy else { return }
-        let note = disputeNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        if action == "DISPUTE" && note.isEmpty {
+        let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if action == "DISPUTE" && trimmed.isEmpty {
             app.toast.show("写一句疑问说明，对方才知道哪里对不上")
             return
         }
@@ -68,12 +131,12 @@ final class StatementSheetModel {
             let next = try await app.services.statements.event(
                 id: statementID,
                 action: action,
-                note: action == "DISPUTE" ? note : nil)
+                note: action == "DISPUTE" ? trimmed : nil)
             detail = next
+            rebuildContent()
             app.dataChanged()
             app.toast.success(toastText(action, closed: next.row.status == APIConstants.statementClosed))
             disputing = false
-            disputeNote = ""
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -104,7 +167,8 @@ final class StatementSheetModel {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.spacing) {
+                // 惰性容器：整单只物化可见段落
+                LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                     if model.isLoading && model.detail == nil {
                         loadingState
                     } else if !model.error.isEmpty && model.detail == nil {
@@ -112,7 +176,7 @@ final class StatementSheetModel {
                             Task { await model.load(app) }
                         })
                     } else if let detail = model.detail {
-                        content(detail, row: detail.row, snapshot: detail.snapshot)
+                        content(row: detail.row, snapshot: detail.snapshot)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -120,7 +184,7 @@ final class StatementSheetModel {
                 .padding(.bottom, 24)
             }
             .background(Theme.pageBackground)
-            .navigationTitle(titleText)
+            .navigationTitle(model.content.titleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -140,13 +204,6 @@ final class StatementSheetModel {
         }
     }
 
-    private var titleText: String {
-        if let month = model.detail?.row.yearMonth, LedgerDate.isValidMonth(month) {
-            return String(LedgerDate.monthNumber(of: month)) + " 月对账单"
-        }
-        return "月度对账单"
-    }
-
     private var loadingState: some View {
         HStack(spacing: 9) {
             ProgressView()
@@ -161,8 +218,7 @@ final class StatementSheetModel {
     // MARK: - 主体
 
     @ViewBuilder
-    private func content(_ detail: StatementDetail, row: StatementRow,
-                         snapshot: StatementSnapshot) -> some View {
+    private func content(row: StatementRow, snapshot: StatementSnapshot) -> some View {
         let closed = row.status == APIConstants.statementClosed
         if let diff = snapshot.reopenedDiff {
             reopenNote(diff)
@@ -170,7 +226,7 @@ final class StatementSheetModel {
         summarySection(row, snapshot: snapshot)
         Divider()
         if !snapshot.categories.isEmpty {
-            categoriesSection(snapshot)
+            categoriesSection(model.content.categoryBars)
             Divider()
         }
         membersSection(snapshot)
@@ -183,12 +239,12 @@ final class StatementSheetModel {
             changesHint(snapshot)
             Divider()
         }
-        confirmSection(detail, closed: closed)
+        confirmSection(closed: closed)
         if app.features.current?.statement.confirm == true {
             actionsSection(closed: closed)
         }
-        if !detail.events.isEmpty {
-            eventsSection(detail)
+        if !model.content.eventRows.isEmpty {
+            eventsSection()
         }
     }
 
@@ -265,21 +321,19 @@ final class StatementSheetModel {
 
     // MARK: - 分类占比
 
-    private func categoriesSection(_ snapshot: StatementSnapshot) -> some View {
-        let largest = snapshot.categories.map { $0.amount }.max() ?? 0
-        let maxAmount = max(largest, 1)
-        return VStack(alignment: .leading, spacing: 8) {
+    private func categoriesSection(_ bars: [StatementCategoryBar]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             sectionHeader("钱花在哪里")
-            ForEach(snapshot.categories) { category in
+            ForEach(bars) { bar in
                 HStack(alignment: .center, spacing: 10) {
-                    Text(category.name)
+                    Text(bar.category.name)
                         .font(.footnote)
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
                         .frame(width: 64, alignment: .leading)
-                    ProgressBar(progress: category.amount.doubleValue / maxAmount.doubleValue,
+                    ProgressBar(progress: bar.fraction,
                                 tint: Theme.primary, height: 7)
-                    Text("¥" + Money.format(category.amount))
+                    Text("¥" + Money.format(bar.category.amount))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundColor(Theme.textSecondary)
@@ -348,17 +402,17 @@ final class StatementSheetModel {
 
     // MARK: - 确认位
 
-    private func confirmSection(_ detail: StatementDetail, closed: Bool) -> some View {
+    private func confirmSection(closed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader(closed ? "已对清" : "等大家确认")
-            ForEach(detail.members) { member in
+            ForEach(model.content.confirmRows) { confirm in
                 HStack(alignment: .center, spacing: 9) {
-                    confirmBadge(member.confirmedAt != nil)
-                    Text(member.nickname)
+                    confirmBadge(confirm.member.confirmedAt != nil)
+                    Text(confirm.member.nickname)
                         .font(.footnote)
                         .foregroundColor(Theme.text)
                     Spacer(minLength: 12)
-                    Text(member.confirmedAt.map { "确认于 " + LedgerDate.timestamp($0) } ?? "还没确认")
+                    Text(confirm.stampText)
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
@@ -408,110 +462,28 @@ final class StatementSheetModel {
                 }
             }
             if model.disputing && !closed {
-                disputeForm
+                StatementDisputeForm(model: model)
             }
         }
         .padding(.top, 4)
     }
 
-    /// 疑问说明（≤ 200 字）+ 发送
-    private var disputeForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("疑问说明")
-                .font(.footnote)
-                .foregroundColor(Theme.text)
-            TextField(
-                "哪笔对不上、差在哪，写清楚对方才好处理",
-                text: Binding(
-                    get: { model.disputeNote },
-                    set: { model.disputeNote = String($0.prefix(200)) }
-                ),
-                axis: .vertical
-            )
-            .lineLimit(2...4)
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.chipRadius)
-                    .fill(Theme.insetBackground)
-            )
-            secondaryButton("把疑问发给对方", systemImage: "exclamationmark.bubble",
-                            busy: model.busy) {
-                Task { await model.act(app, action: "DISPUTE") }
-            }
-        }
-        .padding(.bottom, 6)
-    }
-
-    private func primaryButton(_ title: String, systemImage: String, busy: Bool,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.footnote)
-                }
-                Text(title)
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.primary)
-        )
-        .foregroundColor(Theme.onPrimary)
-        .disabled(busy)
-    }
-
-    private func secondaryButton(_ title: String, systemImage: String, busy: Bool,
-                                 minHeight: CGFloat = 44,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.footnote)
-                }
-                Text(title)
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: minHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.subtleBackground)
-        )
-        .foregroundColor(Theme.text)
-        .disabled(busy)
-    }
-
     // MARK: - 操作记录
 
-    private func eventsSection(_ detail: StatementDetail) -> some View {
+    private func eventsSection() -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("操作记录")
-            ForEach(detail.events) { event in
+            ForEach(model.content.eventRows) { row in
                 HStack(alignment: .center, spacing: 9) {
-                    Text(eventLabel(event.action))
+                    Text(eventLabel(row.event.action))
                         .font(.caption)
                         .foregroundColor(Theme.text)
                         .frame(width: 60, alignment: .leading)
-                    Text(event.actorNickname)
+                    Text(row.event.actorNickname)
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
                     Spacer(minLength: 12)
-                    Text(LedgerDate.timestamp(event.createdAt))
+                    Text(row.stampText)
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
@@ -536,5 +508,98 @@ final class StatementSheetModel {
         Text(title)
             .font(.footnote)
             .foregroundColor(Theme.textSecondary)
+    }
+}
+
+// MARK: - 按钮（页面主体与疑问表单共用）
+
+@MainActor private func primaryButton(_ title: String, systemImage: String, busy: Bool,
+                                      action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        HStack(spacing: 6) {
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Theme.onPrimary)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.footnote)
+            }
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .background(
+        RoundedRectangle(cornerRadius: Theme.chipRadius)
+            .fill(Theme.primary)
+    )
+    .foregroundColor(Theme.onPrimary)
+    .disabled(busy)
+}
+
+@MainActor private func secondaryButton(_ title: String, systemImage: String, busy: Bool,
+                                        minHeight: CGFloat = 44,
+                                        action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        HStack(spacing: 6) {
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.footnote)
+            }
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity, minHeight: minHeight)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .background(
+        RoundedRectangle(cornerRadius: Theme.chipRadius)
+            .fill(Theme.subtleBackground)
+    )
+    .foregroundColor(Theme.text)
+    .disabled(busy)
+}
+
+/// 疑问说明表单（≤ 200 字）：草稿由表单自持，键入只重渲染这张表单，
+/// 不再逐字符重算整个对账单。
+@MainActor
+private struct StatementDisputeForm: View {
+    let model: StatementSheetModel
+
+    @Environment(AppModel.self) private var app
+    @State private var note = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("疑问说明")
+                .font(.footnote)
+                .foregroundColor(Theme.text)
+            TextField(
+                "哪笔对不上、差在哪，写清楚对方才好处理",
+                text: Binding(
+                    get: { note },
+                    set: { note = String($0.prefix(200)) }
+                ),
+                axis: .vertical
+            )
+            .lineLimit(2...4)
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
+            secondaryButton("把疑问发给对方", systemImage: "exclamationmark.bubble",
+                            busy: model.busy) {
+                Task { await model.act(app, action: "DISPUTE", note: note) }
+            }
+        }
+        .padding(.bottom, 6)
     }
 }
