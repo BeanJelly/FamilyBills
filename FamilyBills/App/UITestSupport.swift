@@ -18,6 +18,26 @@ enum UITestSupport {
         return arguments[index + 1]
     }
 
+    /// 截图模式的诊断日志：一行一条，追加到沙盒 Documents/uitest.log（CI 跑完取走发布）
+    @MainActor private static func log(_ text: String) {
+        guard isActive,
+              let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                  .appendingPathComponent("uitest.log") else { return }
+        let existing = (try? Data(contentsOf: url)) ?? Data()
+        try? (existing + Data((text + "\n").utf8)).write(to: url, options: .atomic)
+    }
+
+    /// 某个接口的响应解不出来
+    @MainActor static func logDecodeFailure(_ type: String, path: String, error: any Error) {
+        log("DECODE_FAILED " + path + " -> " + type + " : " + String(String(describing: error).prefix(1500)))
+    }
+
+    /// 某个接口返回了非 2xx（截图假数据缺这条路由时是 404）
+    @MainActor static func logHTTPStatus(path: String, status: Int, body: Data) {
+        log("HTTP_" + String(status) + " " + path + " : "
+            + String(String(decoding: body.prefix(300), as: UTF8.self)))
+    }
+
     /// 登录态就绪后按启动参数摆好界面：外观、Tab、页面、弹层
     @MainActor static func applyLaunchState(_ app: AppModel) {
         guard isActive else { return }

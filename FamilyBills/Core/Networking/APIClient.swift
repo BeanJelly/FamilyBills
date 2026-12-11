@@ -135,12 +135,18 @@ final class APIClient {
             throw invalidResponseError()
         }
         guard isSuccessful(http.statusCode) else {
+            #if DEBUG
+            UITestSupport.logHTTPStatus(path: path, status: http.statusCode, body: data)
+            #endif
             throw apiFailure(path: path, statusCode: http.statusCode, data: data)
         }
         guard !data.isEmpty else { throw invalidResponseError() }
         do {
             return try APIJSON.decoder.decode(T.self, from: data)
         } catch {
+            #if DEBUG
+            UITestSupport.logDecodeFailure(String(describing: T.self), path: path, error: error)
+            #endif
             throw invalidResponseError()
         }
     }

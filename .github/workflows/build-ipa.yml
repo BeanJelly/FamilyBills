@@ -303,6 +303,15 @@ jobs:
               cp "$RUNNER_TEMP/$name" "$RUNNER_TEMP/publish/logs/$name"
             fi
           done
+          # App 在截图模式写下的诊断日志：哪个接口解码失败、缺了哪条假数据
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" net.wangmazi.familybills data 2> /dev/null || true)
+          if [ -n "$APP_DATA" ] && [ -f "$APP_DATA/Documents/uitest.log" ]; then
+            cp "$APP_DATA/Documents/uitest.log" "$RUNNER_TEMP/publish/logs/uitest.log"
+            echo "诊断日志："
+            cat "$RUNNER_TEMP/publish/logs/uitest.log"
+          else
+            echo "没有诊断日志（没有接口解码失败，或 App 没写出来）"
+          fi
           COUNT=$(ls "$RUNNER_TEMP/publish/shots" 2> /dev/null | grep -c "\.png$")
           echo "截图数量：$COUNT"
           test "$COUNT" -gt 0

@@ -19,7 +19,7 @@ import SwiftUI
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             stepButton("chevron.left", label: "上个月") {
                 month = LedgerDate.shiftMonth(month, -1)
             }
@@ -37,14 +37,12 @@ import SwiftUI
                     }
                 }
             } label: {
+                // 只放「裸」Text：加了 padding / frame / contentShape / foregroundStyle，
+                // 系统就取不到菜单标题，导航栏里只剩空白
                 Text(labelText)
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
+                    .foregroundColor(Theme.text)
             }
             // 用按钮样式渲染标签并去掉默认强调色，保持胶囊内的中性文字色
             .menuStyle(.button)

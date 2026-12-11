@@ -1053,6 +1053,32 @@ def build_routes():
     return routes
 
 
+# 路由 → 根类型：对象 body 查 ROUTE_TYPES，数组 body 的元素类型查 LIST_ROUTE_TYPES。
+# 校验（validate_all）和 Decimal 数字化（numericize_routes）共用同一张表。
+ROUTE_TYPES = {
+    ("auth", "me"): "Session", ("auth", "login"): "Session", ("statements", ":n"): "StatementDetail",
+    ("entries", ":n"): "Entry", ("entries", ":n", "history"): "HistoryPage",
+    ("entries", ":n", "settlement"): "SettlementView", ("entries", "link-candidates"): "LinkCandidatePage",
+    ("receivables", ":n"): "ReceivableView", ("transfers", ":n"): "Transfer",
+    ("entries",): "EntriesPage", ("accounts", "options"): None, ("admin", "automation"): "AutomationTasksResponse", ("features",): "Features", ("categories",): None, ("budget",): "BudgetOverview",
+    ("budget", "yearly"): "BudgetYearly", ("statements",): None, ("statistics",): "Statistics",
+    ("statistics", "category-trends"): "CategoryTrends", ("statistics", "heatmap"): "HeatmapResponse",
+    ("statistics", "flow"): "FundFlowResponse", ("statistics", "compare"): "YearCompare", ("report",): "ReportData",
+    ("review",): "ReviewData", ("health-check",): "HealthReport", ("accounts",): None, ("networth",): "NetWorth",
+    ("weights",): "WeightResponse", ("recurring",): None, ("goals",): None, ("receivables",): "ReceivableList",
+    ("trash", "entries"): "TrashPage", ("subscriptions", "overview"): "SubscriptionsOverview",
+    ("admin", "settings"): "AdminSettings", ("admin", "overview"): "UsageOverview", ("chat", "state"): "ChatState",
+    ("chat", "messages"): "ChatPage", ("chat", "attachments", "config"): "ChatAttachmentConfig",
+    ("transfers",): "TransferPage",
+}
+LIST_ROUTE_TYPES = {
+    ("categories",): "Category", ("statements",): "StatementRow", ("accounts",): "Account", ("transfers", "items"): None,
+    ("recurring",): "Recurring", ("goals",): "SavingsGoal", ("accounts", "credit-bills"): "CreditBill",
+    ("tags",): "TagOption", ("webauthn", "credentials"): "PasskeyCredential", ("tokens",): "TokenRow",
+    ("admin", "usage"): "FeatureUsageRow",
+}
+
+
 def validate_all(routes, types):
     """每条 JSON 路由对照模型定义校验：必填字段齐全、没有未知字段、嵌套类型递归校验。"""
     problems = []
@@ -1120,7 +1146,10 @@ def validate_all(routes, types):
         elif typ == "Bool":
             if not isinstance(value, bool):
                 problems.append(f"{where}: 应为布尔，实际 {value!r}")
-        elif typ in ("String", "Decimal", "Date"):
+        elif typ == "Decimal":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                problems.append(f"{where}: Decimal 应为数字，实际 {value!r}")
+        elif typ in ("String", "Date"):
             if not isinstance(value, str):
                 problems.append(f"{where}: {typ} 应为字符串，实际 {value!r}")
         else:
@@ -1130,22 +1159,7 @@ def validate_all(routes, types):
             else:
                 check_value(full, value, where)
 
-    by_path = {
-        ("auth", "me"): "Session", ("auth", "login"): "Session", ("statements", ":n"): "StatementDetail",
-        ("entries", ":n"): "Entry", ("entries", ":n", "history"): "HistoryPage",
-        ("entries", ":n", "settlement"): "SettlementView", ("entries", "link-candidates"): "LinkCandidatePage",
-        ("receivables", ":n"): "ReceivableView", ("transfers", ":n"): "Transfer",
-        ("entries",): "EntriesPage", ("accounts", "options"): None, ("admin", "automation"): "AutomationTasksResponse", ("features",): "Features", ("categories",): None, ("budget",): "BudgetOverview",
-        ("budget", "yearly"): "BudgetYearly", ("statements",): None, ("statistics",): "Statistics",
-        ("statistics", "category-trends"): "CategoryTrends", ("statistics", "heatmap"): "HeatmapResponse",
-        ("statistics", "flow"): "FundFlowResponse", ("statistics", "compare"): "YearCompare", ("report",): "ReportData",
-        ("review",): "ReviewData", ("health-check",): "HealthReport", ("accounts",): None, ("networth",): "NetWorth",
-        ("weights",): "WeightResponse", ("recurring",): None, ("goals",): None, ("receivables",): "ReceivableList",
-        ("trash", "entries"): "TrashPage", ("subscriptions", "overview"): "SubscriptionsOverview",
-        ("admin", "settings"): "AdminSettings", ("admin", "overview"): "UsageOverview", ("chat", "state"): "ChatState",
-        ("chat", "messages"): "ChatPage", ("chat", "attachments", "config"): "ChatAttachmentConfig",
-        ("transfers",): "TransferPage",
-    }
+    by_path = ROUTE_TYPES
     for method, pattern, query, status, ctype, body in routes:
         if ctype != "json":
             continue
@@ -1155,18 +1169,87 @@ def validate_all(routes, types):
             check_value(tname, body, path)
 
     # 数组形式的路由
-    list_routes = {
-        ("categories",): "Category", ("statements",): "StatementRow", ("accounts",): "Account", ("transfers", "items"): None,
-        ("recurring",): "Recurring", ("goals",): "SavingsGoal", ("accounts", "credit-bills"): "CreditBill",
-        ("tags",): "TagOption", ("webauthn", "credentials"): "PasskeyCredential", ("tokens",): "TokenRow",
-        ("admin", "usage"): "FeatureUsageRow",
-    }
+    list_routes = LIST_ROUTE_TYPES
     for method, pattern, query, status, ctype, body in routes:
         elem = list_routes.get(tuple(pattern))
         if elem and ctype == "json" and status == 200 and isinstance(body, list):
             for i, item in enumerate(body):
                 check_value(elem, item, "/".join(pattern) + f"[{i}]")
     return problems
+
+
+def numericize_routes(routes, types):
+    """按模型定义把 body 里 Decimal 字段的值从字符串转成 JSON 数字（真实后端的金额是数字）。
+    按字段类型判断，不按字段名猜；根类型未知或非 JSON 的 body 原样返回。"""
+
+    def resolve(tname, owner):
+        if tname in types:
+            return tname
+        parent = owner
+        while parent:
+            if f"{parent}.{tname}" in types:
+                return f"{parent}.{tname}"
+            parent = parent.rsplit(".", 1)[0] if "." in parent else ""
+        return None
+
+    def fix_field(owner, f, value):
+        typ = f.type.strip()
+        if typ.endswith("?"):
+            typ = typ[:-1].strip()
+            if value is None:
+                return value
+        if typ.startswith("[") and ":" in typ:
+            if not isinstance(value, dict):
+                return value
+            vtype = typ[1:-1].split(":", 1)[1].strip()
+            return {key: fix_field(owner, Field(str(key), vtype, None), item) for key, item in value.items()}
+        if typ.startswith("["):
+            if not isinstance(value, list):
+                return value
+            inner = typ[1:-1].strip()
+            return [fix_field(owner, Field("", inner, None), item) for item in value]
+        if typ == "Decimal":
+            if isinstance(value, str):
+                try:
+                    return float(round(float(value), 2))
+                except ValueError:
+                    return value
+            return value
+        full = resolve(typ, owner)
+        if full is None:
+            return value
+        info = types[full]
+        if info.kind == "enum" or not isinstance(value, dict):
+            return value
+        fields = {x.name: x for x in info.fields}
+        out = {}
+        for key, item in value.items():
+            f = fields.get(key)
+            out[key] = fix_field(full, f, item) if f is not None else item
+        return out
+
+    def fix_value(tname, value):
+        info = types.get(tname)
+        if info is None or info.kind == "enum" or not isinstance(value, dict):
+            return value
+        fields = {x.name: x for x in info.fields}
+        out = {}
+        for key, item in value.items():
+            f = fields.get(key)
+            out[key] = fix_field(tname, f, item) if f is not None else item
+        return out
+
+    fixed = []
+    for method, pattern, query, status, ctype, body in routes:
+        if ctype == "json" and status == 200:
+            elem = LIST_ROUTE_TYPES.get(tuple(pattern))
+            root = ROUTE_TYPES.get(tuple(pattern))
+            if isinstance(body, list) and elem:
+                body = [fix_value(elem, item) for item in body]
+            elif isinstance(body, dict) and root:
+                body = fix_value(root, body)
+        fixed.append((method, pattern, query, status, ctype, body))
+    return fixed
 
 
 def swift_literals(text, indent="            "):
@@ -1248,6 +1331,7 @@ def main():
         sys.stdout.buffer.write(("\n".join(out) + "\n").encode("utf-8"))
         return 0
     routes = build_routes()
+    routes = numericize_routes(routes, types)
     problems = validate_all(routes, types)
     if problems:
         sys.stdout.buffer.write(("校验失败：\n" + "\n".join(problems) + "\n").encode("utf-8"))

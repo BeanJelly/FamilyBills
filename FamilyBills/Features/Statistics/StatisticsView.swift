@@ -94,7 +94,7 @@ import SwiftUI
     }
 
     private var yearNavigator: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             Button {
                 model.shift(-1)
             } label: {
@@ -118,11 +118,7 @@ import SwiftUI
                 Text("\(String(model.trendYear)) 年")
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
+                    .foregroundColor(Theme.text)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
