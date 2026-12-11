@@ -534,7 +534,7 @@ final class AppModel {
     private func checkBudgetAlert() async {
         guard session.phase == .signedIn, !demo, settings.budgetAlertEnabled else { return }
         let month = LedgerDate.currentMonth()
-        let query = StatisticsQuery(year: LedgerDate.year(of: month), month: month)
+        let query = StatisticsQuery(year: LedgerDate.year(of: month), month: LedgerDate.monthNumber(of: month))
         guard let totals = try? await services.statistics.statistics(query).totals else { return }
         let spent = max(totals.expense - (totals.refundIncome ?? 0), 0)
         await notifications.checkBudgetAlert(

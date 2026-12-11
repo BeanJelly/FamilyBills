@@ -388,33 +388,33 @@ final class NotificationScheduler {
         let addEntry = UNNotificationAction(
             identifier: NotificationActionID.addEntry,
             title: "记一笔",
-            icon: UNNotificationActionIcon(systemImageName: "plus.circle"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "plus.circle"))
         let recordWeight = UNNotificationAction(
             identifier: NotificationActionID.recordWeight,
             title: "记体重",
-            icon: UNNotificationActionIcon(systemImageName: "scalemass"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "scalemass"))
         let billAddEntry = UNNotificationAction(
             identifier: NotificationActionID.billAddEntry,
             title: "去记账",
-            icon: UNNotificationActionIcon(systemImageName: "plus.circle"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "plus.circle"))
         let viewDetail = UNNotificationAction(
             identifier: NotificationActionID.viewDetail,
             title: "查看详情",
-            icon: UNNotificationActionIcon(systemImageName: "list.bullet"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "list.bullet"))
         let viewBudget = UNNotificationAction(
             identifier: NotificationActionID.viewBudget,
             title: "查看预算",
-            icon: UNNotificationActionIcon(systemImageName: "wallet.pass"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "wallet.pass"))
         let openChat = UNNotificationAction(
             identifier: NotificationActionID.openChat,
             title: "打开聊天",
-            icon: UNNotificationActionIcon(systemImageName: "bubble.left.and.bubble.right"),
-            options: [.foreground])
+            options: [.foreground],
+            icon: UNNotificationActionIcon(systemImageName: "bubble.left.and.bubble.right"))
         let dailyLedger = UNNotificationCategory(
             identifier: NotificationCategoryID.dailyLedger,
             actions: [addEntry], intentIdentifiers: [], options: [])
@@ -544,7 +544,8 @@ final class NotificationScheduler {
         await removeAllBillRequests()
         let center = UNUserNotificationCenter.current()
         for candidate in selected {
-            guard let trigger = billTriggerComponents(dueDate: candidate.dueDate) else { continue }
+            guard let components = billTriggerComponents(dueDate: candidate.dueDate) else { continue }
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
             let request = UNNotificationRequest(
                 identifier: candidate.identifier,
                 content: billContent(candidate),

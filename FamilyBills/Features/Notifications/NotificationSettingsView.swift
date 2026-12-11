@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 // 通知与提醒设置页（docs/specs/ios-notifications-spec.md §4）
 // 系统权限状态卡 + 每日习惯提醒（开关 + 时间）+ 财务与聊天提醒 + 测试与维护。
@@ -179,6 +180,7 @@ final class NotificationSettingsModel {
                 } label: {
                     Text("开启通知权限")
                         .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
@@ -280,7 +282,7 @@ final class NotificationSettingsModel {
         )
     }
 
-    private func handleDailyToggle(_ enabled: Bool, revert: @MainActor () -> Void) {
+    private func handleDailyToggle(_ enabled: Bool, revert: @escaping @MainActor () -> Void) {
         if enabled {
             Task { await model.enableReminder(app: app, revert: revert) }
         } else {
