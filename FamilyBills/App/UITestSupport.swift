@@ -21,11 +21,12 @@ enum UITestSupport {
     /// 登录态就绪后按启动参数摆好界面：外观、Tab、页面、弹层
     @MainActor static func applyLaunchState(_ app: AppModel) {
         guard isActive else { return }
+        // 外观设置会写进 UserDefaults：每个场景都显式设一遍，免得上一个深色场景的设置留到下一个浅色场景
         if let appearance = argument("appearance") {
             if appearance == "dark" {
-                app.settings.colorScheme = .dark
+                app.settings.appearance = .dark
             } else if appearance == "light" {
-                app.settings.colorScheme = .light
+                app.settings.appearance = .light
             }
         }
         if let tab = argument("tab") {
