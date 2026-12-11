@@ -9,9 +9,13 @@ import SwiftUI
     @State private var mode: EditorMode
     @State private var model: EntryEditorModel?
     @State private var showReloadDialog = false
+    /// 日期选择范围（init 算一次；旧实现每次求值都 parse 两遍）
+    private let dateRange: ClosedRange<Date>
 
     init(mode: EditorMode) {
         _mode = State(initialValue: mode)
+        dateRange = (LedgerDate.parse("1900-01-01") ?? Date.distantPast)
+            ...(LedgerDate.parse(LedgerDate.today()) ?? Date())
     }
 
     var body: some View {
@@ -458,13 +462,6 @@ import SwiftUI
             get: { LedgerDate.parse(model.occurredOn) ?? Date() },
             set: { model.occurredOn = LedgerDate.string(from: $0) }
         )
-    }
-
-    /// 可选日期范围 1900-01-01 … 今天
-    private var dateRange: ClosedRange<Date> {
-        let lower = LedgerDate.parse("1900-01-01") ?? Date.distantPast
-        let upper = LedgerDate.parse(LedgerDate.today()) ?? Date()
-        return lower...upper
     }
 
     /// 当前编辑中的账户（已归档也要出现在选择列表里）

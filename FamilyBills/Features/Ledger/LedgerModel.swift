@@ -13,6 +13,8 @@ struct LedgerRange: Hashable, Sendable {
 /// 按日分组（默认排序）；income / expense 为服务端 `days` 小计（nil = 该日无小计）
 struct LedgerDayGroup: Identifiable, Hashable, Sendable {
     let date: String
+    /// 预计算的日头文案（LedgerDate.dayLabel），避免列表滚动时每个 Section 反复解析
+    let dayLabel: String
     let items: [Entry]
     let income: Decimal?
     let expense: Decimal?
@@ -70,11 +72,20 @@ final class LedgerModel {
     var appliedKeyword = ""
     var searchAllDates = false
 
-    var sort: EntrySort = .dateDesc
+    var sort: EntrySort = .dateDesc {
+        didSet { rebuildDayGroups() }
+    }
 
     // —— 列表数据 ——
-    private(set) var result: EntriesPage?
-    private(set) var items: [Entry] = []
+    // setter 开放 internal：仅测试可播种数据（App 内只有 load() / 离线降级写入）
+    var result: EntriesPage? {
+        didSet { rebuildDayGroups() }
+    }
+    var items: [Entry] = [] {
+        didSet { rebuildDayGroups() }
+    }
+    /// 缓存的按日分组：items / result / sort 变化即重建，滚动列表不再每次求值重算
+    private(set) var dayGroups: [LedgerDayGroup] = []
     private(set) var loadedKey = ""
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
@@ -249,9 +260,17 @@ final class LedgerModel {
         return net < 0 ? 0 : net
     }
 
-    /// 按日分组（金额排序时返回空，列表平铺）
-    var dayGroups: [LedgerDayGroup] {
-        guard !isAmountSort else { return [] }
+    /// 按日分组（金额排序时为空，列表平铺）：随 items / result / sort 的 didSet 重建
+    private func rebuildDayGroups() {
+        dayGroups = Self.buildDayGroups(items, days: result?.days ?? [],
+                                        amountSort: isAmountSort)
+    }
+
+    /// 纯函数分组：按出现顺序聚合 occurredOn，日小计取服务端 days（金额排序返回空）
+    nonisolated static func buildDayGroups(
+        _ items: [Entry], days: [DayTotal], amountSort: Bool
+    ) -> [LedgerDayGroup] {
+        guard !amountSort else { return [] }
         var order: [String] = []
         var buckets: [String: [Entry]] = [:]
         for entry in items {
@@ -259,12 +278,12 @@ final class LedgerModel {
             buckets[entry.occurredOn, default: []].append(entry)
         }
         var totals: [String: DayTotal] = [:]
-        if let result {
-            for day in result.days { totals[day.date] = day }
-        }
+        for day in days { totals[day.date] = day }
         return order.map { date in
             let day = totals[date]
-            return LedgerDayGroup(date: date, items: buckets[date] ?? [],
+            return LedgerDayGroup(date: date,
+                                  dayLabel: LedgerDate.dayLabel(date),
+                                  items: buckets[date] ?? [],
                                   income: day?.income, expense: day?.expense)
         }
     }
@@ -593,7 +612,7 @@ final class LedgerModel {
         defer { isExporting = false }
         do {
             let file = try await app.services.entries.export(listQuery(page: 1), format: format)
-            let url = try file.writeToTemporaryDirectory()
+            let url = try await Self.writeExportInBackground(file)
             exportedFile = ExportedFileItem(fileName: file.fileName, url: url)
             app.usage.track(.exportFile)
         } catch {
@@ -609,6 +628,11 @@ final class LedgerModel {
     /// 「取消导出」：中断在途下载
     func cancelExport() {
         exportTask?.cancel()
+    }
+
+    /// 文件落盘移出主线程（写临时目录可能几 MB，Rule 12）
+    nonisolated static func writeExportInBackground(_ file: DownloadedFile) async throws -> URL {
+        try file.writeToTemporaryDirectory()
     }
 
     /// 视图在确认弹层确认后调用：包一层可取消的 Task

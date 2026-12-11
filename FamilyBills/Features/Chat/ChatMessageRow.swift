@@ -4,11 +4,43 @@ import SwiftUI
 // 日期分隔、「以下为新消息」分隔、SYSTEM 居中卡片（机器人 /本月 回复，无头像与已读回执）、
 // 气泡（自己在右、对方在左）+ 元信息（时间 / 已读回执）、底部待确认气泡。
 // onAppear 把 seq 上报给 ChatStore（「亲眼看到」口径的已读游标）。
+// 性能账本：日期分隔与时刻文案由 ChatStore.merge 时预计算成 ChatMessageRowItem，
+// 300 行列表滚动不再逐行解析日期字符串。
+
+/// 一条已入库消息的渲染输入：分隔标记与文案在 merge 时一次性算好（纯函数，可测）
+struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
+    let message: ChatMessage
+    /// 首行或与上一条不是同一天时为 true
+    let showsDayDivider: Bool
+    /// 日头文案（仅分隔行非空）
+    let dayLabel: String
+    /// 气泡下方时刻（HH:mm）
+    let timeLabel: String
+
+    var id: String { message.seq }
+
+    /// 纯函数：把消息数组铺成渲染输入（首行必有日期分隔；跨日切换处分隔）
+    nonisolated static func buildRows(_ messages: [ChatMessage]) -> [ChatMessageRowItem] {
+        var rows: [ChatMessageRowItem] = []
+        var previousDay: String?
+        for message in messages {
+            let day = LedgerDate.string(from: message.createdAt)
+            let showsDivider = previousDay != day
+            rows.append(ChatMessageRowItem(
+                message: message,
+                showsDayDivider: showsDivider,
+                dayLabel: showsDivider ? LedgerDate.dayLabel(day) : "",
+                timeLabel: LedgerDate.clockTime(message.createdAt)
+            ))
+            previousDay = day
+        }
+        return rows
+    }
+}
 
 /// 一条已入库的消息（USER 或 SYSTEM）
 @MainActor struct ChatMessageRow: View {
-    let message: ChatMessage
-    let showsDayDivider: Bool
+    let item: ChatMessageRowItem
     let isMine: Bool
     /// 对方已读到这条（ChatSeq.compare(peerLastReadSeq, seq) >= 0）
     let isReadByPeer: Bool
@@ -18,9 +50,11 @@ import SwiftUI
     let onAcknowledge: () -> Void
     let onPreview: (ChatAttachment) -> Void
 
+    private var message: ChatMessage { item.message }
+
     var body: some View {
         VStack(alignment: isMine ? .trailing : .leading, spacing: 0) {
-            if showsDayDivider {
+            if item.showsDayDivider {
                 dayDivider
             }
             if isFirstUnread {
@@ -47,7 +81,7 @@ import SwiftUI
     // MARK: - 分隔
 
     private var dayDivider: some View {
-        Text(LedgerDate.dayLabel(LedgerDate.string(from: message.createdAt)))
+        Text(item.dayLabel)
             .font(.caption2)
             .monospacedDigit()
             .foregroundColor(Theme.textMuted)
@@ -110,7 +144,7 @@ import SwiftUI
 
     private var meta: some View {
         HStack(spacing: 7) {
-            Text(LedgerDate.clockTime(message.createdAt))
+            Text(item.timeLabel)
                 .font(.caption2)
                 .monospacedDigit()
                 .foregroundColor(Theme.textMuted)

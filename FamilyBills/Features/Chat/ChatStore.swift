@@ -130,14 +130,17 @@ final class ChatStore {
     /// 面板内联错误条；附件选择失败等本地错误由视图直接写入（Web 端 chat.error = …）
     var error = ""
     private(set) var connection: ChatConnection = .connecting
-    private(set) var through = ChatSeq.zero
+    /// 拉取游标：只被状态机内部读写，不驱动 UI
+    @ObservationIgnored private(set) var through = ChatSeq.zero
     private(set) var firstUnread: String?
     private(set) var viewRevision = 0
-    /// 由 ChatSheet 在滚动时写入（追底 / 停在历史位置）
-    var followingLatest = true
+    /// 由 ChatSheet 在滚动时写入（追底 / 停在历史位置）：只在闭包里读，不驱动 UI
+    @ObservationIgnored var followingLatest = true
     private(set) var userId: Int?
     /// 未读数（悬浮聊天按钮角标）
     private(set) var unread = 0
+    /// merge 时预计算的渲染输入：列表滚动 / 逐行渲染不再解析日期与拼接时刻
+    private(set) var messageRows: [ChatMessageRowItem] = []
 
     var maxDraftLength: Int { 2000 }
 
@@ -172,6 +175,8 @@ final class ChatStore {
     @ObservationIgnored private var readTimerTask: Task<Void, Never>?
     /// 面板里「亲眼看到」过的消息 seq（ChatSheet 的 onAppear 上报）
     @ObservationIgnored private var seen: Set<String> = []
+    /// 最近一次上报「亲眼看到」的消息 seq（预览关闭后用它重算已读游标）
+    @ObservationIgnored private var lastAcknowledged: String?
     /// 前台可见（resume / pause 维护；对应 Web 端 visible && hasFocus）
     @ObservationIgnored private var active = false
     /// 在途附件上传任务句柄（stop() 时中止）
@@ -246,6 +251,7 @@ final class ChatStore {
         seen.removeAll()
         state = nil
         messages = []
+        messageRows = []
         pending = []
         draft = ""
         open = false
@@ -325,6 +331,8 @@ final class ChatStore {
     private func merge(_ items: [ChatMessage], direction: ChatWindowState.Direction = .newer) {
         let next = ChatWindowState.mergeChatWindow(messages, items, direction: direction)
         messages = next.items
+        // 日期分隔 / 时刻文案在合并时一次性算好（300 行列表逐行渲染零解析）
+        messageRows = ChatMessageRowItem.buildRows(next.items)
         if next.trimmedBefore {
             hasOlder = true
         }
@@ -543,25 +551,24 @@ final class ChatStore {
 
     // MARK: - 已读回执
 
-    /// 面板把「亲眼看到」的游标上报（ChatSheet 每条消息行 onAppear 调用）：记入 seen 并重算
+    /// 面板把「亲眼看到」的游标上报（消息行 onAppear 调用）：只记 seen，
+    /// visibleReadCursor 全表扫描挪进 400ms 防抖计时器——滚动风暴不再逐行扫描窗口
     func acknowledge(cursor: String) {
         seen.insert(cursor)
-        acknowledgeCursor()
+        lastAcknowledged = cursor
+        scheduleReadFlush()
     }
 
-    /// 重算已读游标并防抖上报（Web 端 acknowledgeCursor）
-    private func acknowledgeCursor() {
-        guard open, active else { return }
-        let cursor = ChatWindowState.visibleReadCursor(
-            messages, userId: userId, previous: state?.lastReadSeq ?? ChatSeq.zero,
-            through: through, firstUnread: state?.firstUnreadSeq, seen: seen)
-        markRead(cursor)
+    /// 预览关闭后用「已看到」的 seq 重算游标（对应 Web 端 watch previewOpen → acknowledgeCursor）
+    func reacknowledgeLast() {
+        guard let seq = lastAcknowledged else { return }
+        seen.insert(seq)
+        scheduleReadFlush()
     }
 
-    /// 记录已读目标（仅面板打开且 App 在前台），400ms 防抖后上报（Web 端 markRead）
-    func markRead(_ seq: String) {
+    /// 已读游标扫描 + 上报合并进同一个 400ms 防抖（Web 端 acknowledgeCursor → markRead）
+    private func scheduleReadFlush() {
         guard open, active else { return }
-        readTarget = ChatSeq.max(readTarget, seq)
         readTimerToken += 1
         let token = readTimerToken
         readTimerTask?.cancel()
@@ -569,8 +576,17 @@ final class ChatStore {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
             guard let self, self.readTimerToken == token else { return }
+            self.flushVisibleRead()
             await self.flushRead()
         }
+    }
+
+    /// 重算已读游标（Web 端 acknowledgeCursor 的扫描部分）
+    private func flushVisibleRead() {
+        let cursor = ChatWindowState.visibleReadCursor(
+            messages, userId: userId, previous: state?.lastReadSeq ?? ChatSeq.zero,
+            through: through, firstUnread: state?.firstUnreadSeq, seen: seen)
+        readTarget = ChatSeq.max(readTarget, cursor)
     }
 
     /// 上报已读；失败 2 秒后重试，直到追平（Web 端 flushRead）
@@ -796,13 +812,18 @@ final class ChatStore {
             draft.progress = 0
         }
         do {
+            // 进度节流：步进 <3% 的回调不写 store（大文件上传一次回调风暴可打满主线程）
+            var lastPublished = 0.0
             let file = try await chat.uploadAttachment(
                 user: userId, uploadID: uploadID, fileData: fileData, fileName: fileName,
                 mimeType: mimeType) { [weak self] progress in
                 guard let self, rev == self.generation else { return }
                 // 上传中钳在 0.99：100% 只在服务端确认后出现（Web 端 min(99, …)）
+                let clamped = min(progress, 0.99)
+                guard clamped - lastPublished >= 0.03 else { return }
+                lastPublished = clamped
                 self.updateDraft(uploadID) { draft in
-                    draft.progress = min(progress, 0.99)
+                    draft.progress = clamped
                 }
             }
             guard rev == generation else { return }

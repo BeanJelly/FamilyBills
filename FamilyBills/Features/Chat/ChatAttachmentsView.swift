@@ -156,13 +156,36 @@ private func chatFileSize(_ bytes: Int) -> String {
         downloadError = ""
         do {
             let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
-            downloaded[file.id] = try downloadedFile.writeToTemporaryDirectory()
+            downloaded[file.id] = try await Self.writeDownloadInBackground(downloadedFile)
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 downloadError = APIError.message(error)
             }
         }
         downloadingID = nil
+    }
+
+    /// 落盘写临时目录移出主线程（可能几 MB，Rule 12）
+    nonisolated private static func writeDownloadInBackground(_ file: DownloadedFile) async throws -> URL {
+        try file.writeToTemporaryDirectory()
+    }
+}
+
+/// 缩略图内存缓存：NSCache 自动响应内存告警；解码已走后台，取用限定主线程
+@MainActor private enum ChatThumbnailCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 60 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(_ key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    static func store(_ image: UIImage, key: String) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1
+        cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 }
 
@@ -209,11 +232,18 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 
     private func load() async {
+        // 命中缓存直接显示：滚动列表时同一张缩略图不再重复下载 + 解码
+        if let cached = ChatThumbnailCache.image(taskKey) {
+            image = cached
+            return
+        }
         image = nil
         do {
             let data = try await app.services.chat.attachmentContent(
                 id: attachment.id, user: user, thumb: stage == .thumb)
-            if let decoded = UIImage(data: data) {
+            // 解码（含位图准备）在后台做，大图不再卡主线程
+            if let decoded = await ImageCompression.decodeInBackground(data) {
+                ChatThumbnailCache.store(decoded, key: taskKey)
                 image = decoded
             } else {
                 advanceStage()

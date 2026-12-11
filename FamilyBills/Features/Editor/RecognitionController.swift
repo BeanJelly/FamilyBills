@@ -12,7 +12,7 @@ enum RecognitionController {
         defer { model.isRecognizing = false }
         do {
             let compressed = await ImageCompression.compressInBackground(image) ?? image
-            let base64 = ImageCompression.base64(compressed)
+            let base64 = await RecognitionController.encodeBase64InBackground(compressed)
             let result = try await app.services.entries.recognize(imageBase64: base64)
             let items = result.items
             guard let first = items.first else {
@@ -35,5 +35,10 @@ enum RecognitionController {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.show(APIError.message(error))
         }
+    }
+
+    /// 大图 base64 编码移出主线程（一张截图几 MB，Rule 12）
+    nonisolated static func encodeBase64InBackground(_ data: Data) async -> String {
+        data.base64EncodedString()
     }
 }

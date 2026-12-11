@@ -4,16 +4,23 @@ import SwiftUI
 // 管理模式下行首是选择圆圈（点击行为由外层 Button 处理）；金额排序平铺时在副行显示日期。
 // UI-05B：备注与时刻分行展示（长备注不再被「 · 时刻」拦腰截断）；日分组装入实底卡片，
 // 行上提供长按菜单（查看详情 / 编辑 / 再记一笔）。
+// 性能账本：日头文案在 LedgerModel 分组时预计算（dayLabel），行只接收 ownerMemberID
+// 一个标量，不再每行读环境 AppModel。
 
 /// 账单明细里的一笔账目
 @MainActor struct LedgerRow: View {
     let entry: Entry
     let isSelected: Bool
     let isManageMode: Bool
-    /// 付款人配色：成员序号 0 → .owner（金），否则 .partner（玫）
-    let tone: BeneficiaryTone
+    /// 付款人配色基准：账单主人（成员序号 0）的成员 id；nil 时一律 .partner
+    let ownerMemberID: Int?
     /// 金额排序平铺时显示日期（默认排序按日分组已有分组头）
     var showsDate: Bool = false
+
+    /// 成员序号 0 → .owner（金），否则 .partner（玫）
+    private var tone: BeneficiaryTone {
+        entry.memberId == ownerMemberID ? .owner : .partner
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -103,13 +110,13 @@ import SwiftUI
     }
 }
 
-/// 日分组头：日期标签 + 服务端小计（收入 / 支出为 0 时不显示对应项）
-@MainActor private struct LedgerDayHeader: View {
+/// 日分组头：日期标签（分组时预计算的 dayLabel）+ 服务端小计（收入 / 支出为 0 时不显示对应项）
+@MainActor struct LedgerDayHeader: View {
     let group: LedgerDayGroup
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(LedgerDate.dayLabel(group.date))
+            Text(group.dayLabel)
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(Theme.textSecondary)
             Text(group.date)
@@ -131,81 +138,5 @@ import SwiftUI
             }
         }
         .padding(.vertical, 2)
-    }
-}
-
-/// 一个日分组：分组头放卡片上方，该日全部账目行装入一张实底卡片；供账单列表按日拼装。
-/// 付款人配色读环境 AppModel：成员序号 0 → .owner（金），其余 → .partner（玫）。
-/// onEdit / onCopy 非空时提供长按菜单「编辑 / 再记一笔」。
-@MainActor struct LedgerDaySection: View {
-    @Environment(AppModel.self) private var app
-    let group: LedgerDayGroup
-    let isManageMode: Bool
-    let selectedIDs: Set<Int>
-    var showsDate: Bool = false
-    let onTap: (Entry) -> Void
-    var onEdit: ((Entry) -> Void)? = nil
-    var onCopy: ((Entry) -> Void)? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LedgerDayHeader(group: group)
-                .padding(.horizontal, 4)
-                .padding(.bottom, 6)
-            VStack(spacing: 0) {
-                ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Theme.borderLight)
-                            .frame(height: 1)
-                            .padding(.leading, 56)
-                    }
-                    rowButton(entry)
-                }
-            }
-            .cardSurface()
-        }
-    }
-
-    private func rowButton(_ entry: Entry) -> some View {
-        Button {
-            onTap(entry)
-        } label: {
-            LedgerRow(
-                entry: entry,
-                isSelected: selectedIDs.contains(entry.id),
-                isManageMode: isManageMode,
-                tone: tone(for: entry),
-                showsDate: showsDate
-            )
-        }
-        .buttonStyle(.plain)
-        .foregroundColor(Theme.text)
-        .padding(.horizontal, 14)
-        .contextMenu {
-            Button {
-                onTap(entry)
-            } label: {
-                Label("查看详情", systemImage: "doc.text.magnifyingglass")
-            }
-            if entry.businessKind == .normal, let onEdit {
-                Button {
-                    onEdit(entry)
-                } label: {
-                    Label("编辑", systemImage: "pencil")
-                }
-            }
-            if entry.businessKind == .normal, let onCopy {
-                Button {
-                    onCopy(entry)
-                } label: {
-                    Label("再记一笔", systemImage: "plus.square.on.square")
-                }
-            }
-        }
-    }
-
-    private func tone(for entry: Entry) -> BeneficiaryTone {
-        app.session.memberIndex(id: entry.memberId) == 0 ? .owner : .partner
     }
 }

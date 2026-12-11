@@ -19,6 +19,24 @@ struct DuplicatePrompt: Identifiable, Hashable {
     var text: String
 }
 
+/// 脏检查快照：Equatable 逐字段比较（旧版把 14 个字段拼成「|」分隔串，isDirty 每次求值都拼接分配一遍）
+private struct EditorSnapshot: Equatable {
+    var type: EditorFormType
+    var amount: String
+    var categoryID: Int
+    var memberID: Int
+    var beneficiary: String
+    var accountID: Int?
+    var outAccountID: Int
+    var inAccountID: Int
+    var occurredOn: String
+    var occurredTime: String
+    var note: String
+    var discountAmount: String
+    var feeAmount: String
+    var markAfterSave: MarkAfterSave?
+}
+
 // 任务 B2 · 记账编辑器的全部表单状态与保存逻辑（逐段移植 EntryEditor.vue 的 script）。
 // 「随手记是第一场景」：打开即聚焦金额，金额 → 分类 → 付款人 → 保存；
 // 新建保存成功后不关闭弹层（连续记账），编辑 / 转账保存成功后关闭。
@@ -31,7 +49,9 @@ final class EntryEditorModel {
 
     // MARK: - 表单状态
 
-    var type: EditorFormType = .expense
+    var type: EditorFormType = .expense {
+        didSet { refreshTemplates() }
+    }
     var amount = ""
     var categoryID = 1
     var memberID = 0
@@ -74,7 +94,9 @@ final class EntryEditorModel {
     var recognizedItems: [RecognizedItem]?
     var isRecognizing = false
     /// 最近组合的版本号：增删 / 置顶 / 新保存后 +1，驱动胶囊重算
-    var templateRevision = 0
+    var templateRevision = 0 {
+        didSet { refreshTemplates() }
+    }
 
     // 触觉与焦点
     var successTick = 0
@@ -92,8 +114,11 @@ final class EntryEditorModel {
 
     /// 最近一次识别成功的压缩图，保存成功后自动上传为票据附件
     private(set) var recognizedImage: Data?
-    /// 打开时的表单签名：isDirty = 当前签名 != 它
-    private var originalSignature = ""
+    /// 打开时的表单快照：isDirty = 当前快照 != 它
+    private var originalSnapshot = EditorSnapshot(
+        type: .expense, amount: "", categoryID: 1, memberID: 0, beneficiary: "",
+        accountID: nil, outAccountID: 0, inAccountID: 0, occurredOn: "", occurredTime: "",
+        note: "", discountAmount: "", feeAmount: "", markAfterSave: nil)
 
     // 编辑目标（reloadLatest 会以最新数据替换）。
     // 这三个都带默认值：init 里要先调用实例方法回填表单，而 Swift 要求全部存储属性初始化完才能使用 self。
@@ -150,7 +175,7 @@ final class EntryEditorModel {
             fillTransfer(transfer)
             details = true
         }
-        let blankSignature = signature()
+        let blankSnapshot = snapshot()
         // 新建：这位用户上次被登出时留了没保存的草稿 → 恢复出来（换账号的草稿不恢复）
         if case .newEntry = mode, let parked = app.editor.parkedDraft, parked.ownerUserID != nil,
            parked.ownerUserID == ownerUserID {
@@ -162,7 +187,7 @@ final class EntryEditorModel {
         // 复制带备注时用户意图是补全信息；新建收起（高频路径 = 金额 → 分类 → 付款人 → 保存）
         detailsOpen = restoredFromParked || details
         // 恢复出来的草稿算「有未保存的修改」：直接下滑关闭时要照常确认
-        originalSignature = restoredFromParked ? blankSignature : signature()
+        originalSnapshot = restoredFromParked ? blankSnapshot : snapshot()
     }
 
     // MARK: - 派生状态
@@ -179,7 +204,7 @@ final class EntryEditorModel {
         return "记下这一笔"
     }
 
-    var isDirty: Bool { signature() != originalSignature }
+    var isDirty: Bool { snapshot() != originalSnapshot }
 
     /// 收支类型（转账为 nil）
     var entryType: EntryType? {
@@ -218,22 +243,28 @@ final class EntryEditorModel {
     }
 
     /// 「最近」组合胶囊：仅新建，按当前类型过滤并剔除分类已删的组合
-    var templates: [RecentTemplate] {
-        _ = templateRevision
-        if isEditing || isTransfer { return [] }
-        guard let entryType else { return [] }
-        return app.quickEntry.recentTemplates().filter { item in
+    /// （缓存为存储属性：旧实现每次求值都读 UserDefaults + JSON 解码，打字时每个字符两遍）
+    private(set) var templates: [RecentTemplate] = []
+    /// 管理面板里的全部组合（当前类型，剔除分类已删的）
+    private(set) var managedTemplates: [RecentTemplate] = []
+
+    /// 重建组合胶囊缓存：init（type 回填触发）、类型切换、最近组合增删 / 新保存、分类重载
+    func refreshTemplates() {
+        if isEditing || isTransfer {
+            templates = []
+            managedTemplates = []
+            return
+        }
+        guard let entryType else {
+            templates = []
+            managedTemplates = []
+            return
+        }
+        templates = app.quickEntry.recentTemplates().filter { item in
             item.type == entryType
                 && app.session.categories.contains { $0.id == item.categoryID && $0.type == item.type }
         }
-    }
-
-    /// 管理面板里的全部组合（当前类型，剔除分类已删的）
-    var managedTemplates: [RecentTemplate] {
-        _ = templateRevision
-        if isEditing || isTransfer { return [] }
-        guard let entryType else { return [] }
-        return app.quickEntry.allTemplates().filter { item in
+        managedTemplates = app.quickEntry.allTemplates().filter { item in
             item.type == entryType
                 && app.session.categories.contains { $0.id == item.categoryID && $0.type == item.type }
         }
@@ -324,6 +355,8 @@ final class EntryEditorModel {
         categoryLoading = true
         defer { categoryLoading = false }
         await app.session.loadCategories(force: true)
+        // 分类列表变化会影响组合胶囊的「分类已删」过滤
+        refreshTemplates()
         formError = ""
     }
 
@@ -824,7 +857,7 @@ final class EntryEditorModel {
         version = nil
         occurredOn = LedgerDate.today()
         occurredTime = LedgerDate.nowTime()
-        originalSignature = signature()
+        originalSnapshot = snapshot()
         app.editor.isDirty = false
     }
 
@@ -923,25 +956,24 @@ final class EntryEditorModel {
         accountID = nil
     }
 
-    /// 脏检查签名（同一表单一致即可，格式无关紧要）
-    private func signature() -> String {
-        let parts: [String] = [
-            type == .expense ? "EXPENSE" : (type == .income ? "INCOME" : "TRANSFER"),
-            amount,
-            String(categoryID),
-            String(memberID),
-            beneficiary,
-            accountID.map(String.init) ?? "",
-            String(outAccountID),
-            String(inAccountID),
-            occurredOn,
-            occurredTime,
-            note,
-            discountAmount,
-            feeAmount,
-            markAfterSave?.rawValue ?? "",
-        ]
-        return parts.joined(separator: "|")
+    /// 脏检查快照（同一表单一致即可；旧版拼字符串已换 Equatable 结构体）
+    private func snapshot() -> EditorSnapshot {
+        EditorSnapshot(
+            type: type,
+            amount: amount,
+            categoryID: categoryID,
+            memberID: memberID,
+            beneficiary: beneficiary,
+            accountID: accountID,
+            outAccountID: outAccountID,
+            inAccountID: inAccountID,
+            occurredOn: occurredOn,
+            occurredTime: occurredTime,
+            note: note,
+            discountAmount: discountAmount,
+            feeAmount: feeAmount,
+            markAfterSave: markAfterSave
+        )
     }
 
     static func newRequestID() -> String {

@@ -15,15 +15,16 @@ import SwiftUI
     @State private var showBatchDeleteConfirm = false
     /// 其它页面请求聚焦搜索框（Router.requestLedgerSearchFocus）
     @FocusState private var searchFocused: Bool
+    /// 搜索框本地草稿：打字不再写回 model（避免每个字符触发 queryKey 级联重算）
+    @State private var searchDraft = ""
 
     var body: some View {
-        @Bindable var model = model
         listContent
             .navigationTitle("家庭账单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .searchable(
-                text: $model.searchDraft,
+                text: $searchDraft,
                 placement: .navigationBarDrawer(displayMode: .automatic),
                 prompt: "搜索备注或 #标签"
             )
@@ -35,7 +36,14 @@ import SwiftUI
                 searchFocused = true
             }
             .onSubmit(of: .search) {
+                model.searchDraft = searchDraft
                 model.applySearch(app)
+            }
+            .onChange(of: model.searchDraft, initial: true) { _, value in
+                // 外部改动（清空搜索 / applyFilterRequest）同步进本地草稿，双向一致
+                if searchDraft != value {
+                    searchDraft = value
+                }
             }
             .refreshable { await model.refresh(app) }
             .task { await model.onAppear(app) }
@@ -467,6 +475,11 @@ import SwiftUI
         .listRowInsets(rowInsets)
     }
 
+    /// 付款人配色基准：成员序号 0（账单主人）的 id；行只接收这个标量，不再每行读环境
+    private var ownerMemberID: Int? {
+        app.session.members.first?.id
+    }
+
     @ViewBuilder
     private var entriesSection: some View {
         if model.isAmountSort {
@@ -475,42 +488,98 @@ import SwiftUI
                 entryRow(entry, showsDate: true)
             }
         } else {
+            // 默认排序：每个日期一个真实 List Section（dayGroups 已缓存，滚动零重算）
+            let owner = ownerMemberID
             ForEach(model.dayGroups) { group in
-                LedgerDaySection(
-                    group: group,
-                    isManageMode: model.isManageMode,
-                    selectedIDs: model.selectedIDs,
-                    onTap: { entry in
-                        handleRowTap(entry)
-                    },
-                    onEdit: { entry in
-                        app.sheets.present(.editor(.editEntry(entry)))
-                    },
-                    onCopy: { entry in
-                        app.sheets.present(.editor(.copyEntry(EntrySeed(
-                            type: entry.type,
-                            amount: Money.plain(entry.amount),
-                            categoryID: entry.categoryId,
-                            note: entry.noteText))))
+                Section {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
+                        groupedEntryRow(group: group, index: index, entry: entry,
+                                        ownerMemberID: owner)
                     }
-                )
-                .listRowSeparator(.hidden)
-                .listRowInsets(rowInsets)
+                } header: {
+                    LedgerDayHeader(group: group)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(rowInsets)
+                }
             }
         }
         paginationRows
     }
 
+    /// 日分组卡片内的一行：listRowBackground 用分段圆角拼成一张实底卡片，
+    /// 行间细线只在 index > 0 时出现；长按菜单提供查看详情 / 编辑 / 再记一笔。
+    private func groupedEntryRow(group: LedgerDayGroup, index: Int, entry: Entry,
+                                 ownerMemberID: Int?) -> some View {
+        Button {
+            handleRowTap(entry)
+        } label: {
+            VStack(spacing: 0) {
+                if index > 0 {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                        .padding(.leading, 56)
+                }
+                LedgerRow(
+                    entry: entry,
+                    isSelected: model.selectedIDs.contains(entry.id),
+                    isManageMode: model.isManageMode,
+                    ownerMemberID: ownerMemberID
+                )
+                .padding(.horizontal, 14)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(Theme.text)
+        .contextMenu {
+            Button {
+                handleRowTap(entry)
+            } label: {
+                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+            }
+            if entry.businessKind == .normal {
+                Button {
+                    app.sheets.present(.editor(.editEntry(entry)))
+                } label: {
+                    Label("编辑", systemImage: "pencil")
+                }
+                Button {
+                    app.sheets.present(.editor(.copyEntry(EntrySeed(
+                        type: entry.type,
+                        amount: Money.plain(entry.amount),
+                        categoryID: entry.categoryId,
+                        note: entry.noteText))))
+                } label: {
+                    Label("再记一笔", systemImage: "plus.square.on.square")
+                }
+            }
+        }
+        .listRowBackground(sectionPiece(index: index, count: group.items.count))
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowSeparator(.hidden)
+    }
+
+    /// 分组卡片的一段背景：首行上圆角、末行下圆角、中间直角（多行拼成一张实底卡片）
+    private func sectionPiece(index: Int, count: Int) -> some View {
+        UnevenRoundedRectangle(
+            topLeadingRadius: index == 0 ? Theme.cardRadius : 0,
+            bottomLeadingRadius: index == count - 1 ? Theme.cardRadius : 0,
+            bottomTrailingRadius: index == count - 1 ? Theme.cardRadius : 0,
+            topTrailingRadius: index == 0 ? Theme.cardRadius : 0,
+            style: .continuous
+        )
+        .fill(Theme.panel)
+    }
+
     private func entryRow(_ entry: Entry, showsDate: Bool) -> some View {
-        let tone: BeneficiaryTone = app.session.memberIndex(id: entry.memberId) == 0 ? .owner : .partner
-        return Button {
+        Button {
             handleRowTap(entry)
         } label: {
             LedgerRow(
                 entry: entry,
                 isSelected: model.selectedIDs.contains(entry.id),
                 isManageMode: model.isManageMode,
-                tone: tone,
+                ownerMemberID: ownerMemberID,
                 showsDate: showsDate
             )
         }
