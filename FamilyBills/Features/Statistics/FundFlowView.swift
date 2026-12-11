@@ -50,9 +50,19 @@ struct FundFlowLayout {
     var ribbons: [Ribbon]
 }
 
-/// 渲染时缓存的最近一次布局（命中测试用；类属性变更不触发观察）
+/// 渲染时缓存的最近一次布局（命中测试用；类属性变更不触发观察）。
+/// 布局与色带 Path 按（尺寸 + 数据）缓存：点色带只重填已缓存的 Path，不再整幅重算 / 重建贝塞尔。
 private final class FundFlowLayoutBox {
+    struct CacheKey: Equatable {
+        let width: CGFloat
+        let height: CGFloat
+        let flow: FundFlowResponse
+    }
+
+    var key: CacheKey?
     var layout: FundFlowLayout?
+    /// 与 layout.ribbons 一一对应的预建 Path
+    var ribbonPaths: [Path] = []
 }
 
 @MainActor struct FundFlowView: View {
@@ -81,9 +91,8 @@ private final class FundFlowLayoutBox {
 
     private var canvas: some View {
         Canvas { context, size in
-            let layout = makeLayout(width: size.width, height: size.height)
-            layoutBox.layout = layout
-            for ribbon in layout.ribbons {
+            let layout = cachedLayout(width: size.width, height: size.height)
+            for (index, ribbon) in layout.ribbons.enumerated() {
                 // 选中色带高亮，其余降暗；未选择时统一中等透明度
                 let alpha: CGFloat
                 if let selected = selectedLinkIndex {
@@ -91,7 +100,7 @@ private final class FundFlowLayoutBox {
                 } else {
                     alpha = 0.32
                 }
-                context.fill(ribbon.path(), with: .color(ribbon.color.opacity(alpha)))
+                context.fill(layoutBox.ribbonPaths[index], with: .color(ribbon.color.opacity(alpha)))
             }
             for column in layout.columns {
                 for node in column {
@@ -145,6 +154,19 @@ private final class FundFlowLayoutBox {
 
     // MARK: - 布局计算
 
+    /// 同一（尺寸 + 数据）复用缓存布局与色带 Path；只有真的变了才重算
+    private func cachedLayout(width: CGFloat, height: CGFloat) -> FundFlowLayout {
+        let key = FundFlowLayoutBox.CacheKey(width: width, height: height, flow: flow)
+        if layoutBox.key == key, let layout = layoutBox.layout {
+            return layout
+        }
+        let layout = makeLayout(width: width, height: height)
+        layoutBox.key = key
+        layoutBox.layout = layout
+        layoutBox.ribbonPaths = layout.ribbons.map { $0.path() }
+        return layout
+    }
+
     /// 三列横向占比（收入 / 账户 / 支出）；左右列收进 22% / 78%，中文标签不再被画布边缘裁切
     private let columnXs: [CGFloat] = [0.22, 0.5, 0.78]
 
@@ -154,15 +176,18 @@ private final class FundFlowLayoutBox {
         let accountNodes = flow.accountNodes
         let expenseNodes = flow.expenseNodes
 
+        // 节点流入 / 流出一次 O(L) 遍历算好（原来是每个节点两次全量 filter → O(L²)）
+        var nodeInflow: [String: Decimal] = [:]
+        var nodeOutflow: [String: Decimal] = [:]
+        for link in flow.links {
+            nodeOutflow[link.source, default: 0] += link.value
+            nodeInflow[link.target, default: 0] += link.value
+        }
         // 节点流量 = 吞吐量（流入 / 流出取大者；账户列流入 ≈ 流出，列间高度可比）
         func nodeValue(_ name: String) -> Decimal {
-            let asSource = flow.links
-                .filter { $0.source == name }
-                .reduce(Decimal(0)) { $0 + $1.value }
-            let asTarget = flow.links
-                .filter { $0.target == name }
-                .reduce(Decimal(0)) { $0 + $1.value }
-            return Swift.max(asSource, asTarget)
+            let inflow = nodeInflow[name] ?? 0
+            let outflow = nodeOutflow[name] ?? 0
+            return inflow > outflow ? inflow : outflow
         }
 
         func columnTotal(_ names: [String]) -> Decimal {
@@ -266,9 +291,11 @@ private final class FundFlowLayoutBox {
             selectedLinkIndex = nil
             return
         }
+        // 复用预建 Path（与 ribbons 一一对应），点选不再重建贝塞尔曲线
         var found: Int?
-        for ribbon in layout.ribbons {
-            if ribbon.path().contains(location) {
+        for (index, ribbon) in layout.ribbons.enumerated() {
+            if layoutBox.ribbonPaths.indices.contains(index),
+               layoutBox.ribbonPaths[index].contains(location) {
                 found = ribbon.linkIndex
                 break
             }

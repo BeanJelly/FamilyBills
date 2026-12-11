@@ -25,6 +25,8 @@ final class NetWorthModel {
     private(set) var loadError = ""
     /// 离线降级数据的时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
+    /// 走势数据点（数据到达时构建一次，图表 / 表格渲染不再逐帧 map）
+    fileprivate private(set) var trendPoints: [NetWorthTrendPoint] = []
 
     @ObservationIgnored private var generation = 0
 
@@ -45,6 +47,7 @@ final class NetWorthModel {
             guard request == generation else { return }
             data = result
             offlineSince = nil
+            rebuildTrendPoints()
             if let cacheKey {
                 // 形状校验（同 Web 端 Array.isArray）：Codable 保证 accounts / history 是数组，解码失败不会走到这里
                 app.offlineCache.save(result, key: cacheKey)
@@ -57,6 +60,7 @@ final class NetWorthModel {
                 data = cached.data
                 offlineSince = cached.savedAt
                 loadError = ""
+                rebuildTrendPoints()
             } else {
                 offlineSince = nil
                 loadError = APIError.message(error)
@@ -64,10 +68,12 @@ final class NetWorthModel {
         }
     }
 
-    /// fileprivate：同文件的 NetWorthView 也要读（NetWorthTrendPoint 是 private struct）
-    fileprivate var trendPoints: [NetWorthTrendPoint] {
-        guard let data else { return [] }
-        return data.history.enumerated().map { index, point in
+    private func rebuildTrendPoints() {
+        guard let data else {
+            trendPoints = []
+            return
+        }
+        trendPoints = data.history.enumerated().map { index, point in
             NetWorthTrendPoint(
                 index: index,
                 // "2024-01" → "24/01"（同 Web 端 month.slice(2).replace('-', '/')）
@@ -86,7 +92,6 @@ struct NetWorthView: View {
     @Environment(AppModel.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 34
     @State private var model = NetWorthModel()
-    @State private var historyExpanded = false
 
     var body: some View {
         ScrollView {
@@ -146,7 +151,8 @@ struct NetWorthView: View {
                     Text("资产")
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
-                    Text("¥" + Money.format(data.assets)).privacyRedacted()
+                    // 行级不重复加：下方 HStack 的容器级 .privacyRedacted() 覆盖全部后代文本
+                    Text("¥" + Money.format(data.assets))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.income)
@@ -177,7 +183,8 @@ struct NetWorthView: View {
                 trendLegend
                 trendChart(points)
                     .padding(.trailing, 4)
-                trendTable(points)
+                // 折叠表格单独成视图、展开状态自己持有：展开 / 收起不再重算整张 Chart
+                NetWorthHistoryTable(points: points)
                 Text("历史曲线按当前有效账目回放：删除或修改历史账目、账户「对账」校准，都会按新口径刷新历史。")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
@@ -286,45 +293,7 @@ struct NetWorthView: View {
         .frame(height: 220)
     }
 
-    private func trendTable(_ points: [NetWorthTrendPoint]) -> some View {
-        DisclosureGroup("查看完整月度数据", isExpanded: $historyExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                trendTableHeader
-                ForEach(points) { point in
-                    trendTableRow(point)
-                }
-            }
-            .font(.caption)
-            .monospacedDigit()
-            .padding(.top, 8)
-            .privacyRedacted()
-        }
-        .font(.subheadline)
-        .foregroundColor(Theme.textSecondary)
-    }
-
-    private var trendTableHeader: some View {
-        HStack(spacing: 8) {
-            Text("月份").frame(width: 64, alignment: .leading)
-            Text("资产").frame(maxWidth: .infinity, alignment: .trailing)
-            Text("负债").frame(maxWidth: .infinity, alignment: .trailing)
-            Text("净资产").frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .foregroundColor(Theme.textMuted)
-    }
-
-    private func trendTableRow(_ point: NetWorthTrendPoint) -> some View {
-        HStack(spacing: 8) {
-            Text(point.month).frame(width: 64, alignment: .leading)
-            Text("¥" + Money.format(point.assets)).privacyRedacted().frame(maxWidth: .infinity, alignment: .trailing)
-            Text("¥" + Money.format(point.liabilities)).privacyRedacted().frame(maxWidth: .infinity, alignment: .trailing)
-            Text("¥" + Money.format(point.net)).privacyRedacted().frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .foregroundColor(Theme.textSecondary)
-    }
-
     // MARK: - 账户构成
-
     private func accountsPanel(_ data: NetWorth) -> some View {
         PanelCard(title: "账户构成", caption: "当前时点的余额明细（归档账户不计入）") {
             VStack(alignment: .leading, spacing: 10) {
@@ -373,17 +342,18 @@ struct NetWorthView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 欠款 = 危险色「欠款 ¥…」；信用卡正余额标注「（有溢存）」
+    /// 欠款 = 危险色「欠款 ¥…」；信用卡正余额标注「（有溢存）」。
+    /// 金额文本不加行级 privacyRedacted：调用方 accountRow 已有容器级遮蔽
     private func accountBalanceText(_ account: NetWorthAccount) -> some View {
         Group {
             if account.balance < 0 {
-                Text("欠款 ¥" + Money.format(account.balance.absolute)).privacyRedacted()
+                Text("欠款 ¥" + Money.format(account.balance.absolute))
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundColor(Theme.danger)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text("¥" + Money.format(account.balance)).privacyRedacted()
+                    Text("¥" + Money.format(account.balance))
                     if account.type == .credit {
                         Text("（有溢存）")
                     }
@@ -393,5 +363,51 @@ struct NetWorthView: View {
                 .foregroundColor(account.type == .credit ? Theme.income : Theme.text)
             }
         }
+    }
+}
+
+/// 近 12 个月历史表格（可折叠）：独立视图持有展开状态，
+/// 展开 / 收起只重算本表格，不再让整张走势 Chart 跟着重评估。
+@MainActor
+private struct NetWorthHistoryTable: View {
+    let points: [NetWorthTrendPoint]
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup("查看完整月度数据", isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                header
+                ForEach(points) { point in
+                    row(point)
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .padding(.top, 8)
+            .privacyRedacted()
+        }
+        .font(.subheadline)
+        .foregroundColor(Theme.textSecondary)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("月份").frame(width: 64, alignment: .leading)
+            Text("资产").frame(maxWidth: .infinity, alignment: .trailing)
+            Text("负债").frame(maxWidth: .infinity, alignment: .trailing)
+            Text("净资产").frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .foregroundColor(Theme.textMuted)
+    }
+
+    /// 单元格不加行级 privacyRedacted：外层容器级已覆盖全部后代文本
+    private func row(_ point: NetWorthTrendPoint) -> some View {
+        HStack(spacing: 8) {
+            Text(point.month).frame(width: 64, alignment: .leading)
+            Text("¥" + Money.format(point.assets)).frame(maxWidth: .infinity, alignment: .trailing)
+            Text("¥" + Money.format(point.liabilities)).frame(maxWidth: .infinity, alignment: .trailing)
+            Text("¥" + Money.format(point.net)).frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .foregroundColor(Theme.textSecondary)
     }
 }

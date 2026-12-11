@@ -11,6 +11,8 @@ final class ReviewModel {
     private(set) var data: ReviewData?
     /// 已成功加载的月份；与 month 不一致时 current 返回 nil（切月即重载）
     private(set) var loadedMonth = ""
+    /// 「生成于 … · 已缓存 · …」元信息缓存（数据到达时拼好一次，渲染不再分配 DateFormatter）
+    private(set) var summaryMeta = ""
     private(set) var isLoading = false
     private(set) var isRegenerating = false
     private(set) var loadError = ""
@@ -68,6 +70,7 @@ final class ReviewModel {
             guard request == generation else { return }
             data = next
             loadedMonth = month
+            summaryMeta = Self.summaryMetaText(for: next)
             // regenerate 是唯一会打模型的路径：失败时后端仍 200（summary = nil + summaryError），不能误报成功
             if regenerate {
                 if next.summary != nil {
@@ -82,6 +85,10 @@ final class ReviewModel {
             await loadHealthIfNeeded(app)
         } catch {
             guard request == generation else { return }
+            // 失败 / 取消时：切了月的场景把元信息清空（同旧 current == nil 时的空串口径）
+            if loadedMonth != month {
+                summaryMeta = ""
+            }
             if (error as? APIError)?.isCancelled == true { return }
             if regenerate {
                 errorTick += 1
@@ -104,10 +111,10 @@ final class ReviewModel {
 
     // MARK: - 摘要元信息
 
-    /// 「生成于 yyyy-MM-dd HH:mm · 已缓存 · 账目有更新，点「重新生成」刷新」
-    var summaryMeta: String {
-        guard let data = current, let generatedAt = data.summaryGeneratedAt else { return "" }
-        var parts = ["生成于 " + Self.localStamp(generatedAt)]
+    /// 「生成于 yyyy-MM-dd HH:mm · 已缓存 · 账目有更新，点「重新生成」刷新」（数据到达时拼好缓存）
+    private static func summaryMetaText(for data: ReviewData) -> String {
+        guard let generatedAt = data.summaryGeneratedAt else { return "" }
+        var parts = ["生成于 " + localStamp(generatedAt)]
         if data.summaryCached {
             parts.append("已缓存")
         }
@@ -117,11 +124,17 @@ final class ReviewModel {
         return parts.joined(separator: " · ")
     }
 
-    /// 设备本地时区 "yyyy-MM-dd HH:mm"（后端给 UTC Instant，展示前转本地，同 Web 端 r5 P2-6）
+    /// 设备本地时区 "yyyy-MM-dd HH:mm"（后端给 UTC Instant，展示前转本地，同 Web 端 r5 P2-6）。
+    /// Calendar.dateComponents 手工拼位，body 渲染零 DateFormatter 分配
     private static func localStamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        func two(_ value: Int?) -> String {
+            let number = value ?? 0
+            return number >= 10 ? String(number) : "0" + String(number)
+        }
+        let year = String(parts.year ?? 0)
+        return year + "-" + two(parts.month) + "-" + two(parts.day)
+            + " " + two(parts.hour) + ":" + two(parts.minute)
     }
 
     var statementStatusLabel: String {

@@ -422,20 +422,20 @@ import SwiftUI
 
     // MARK: - 面板流
 
+    /// 直接作为外层 LazyVStack 的子节点：真正的懒加载滚动，year 模式下重面板不进屏不构建
+    @ViewBuilder
     private var panels: some View {
-        VStack(alignment: .leading, spacing: Theme.spacing) {
-            if model.mode != .custom {
-                trendPanel
-            }
-            if model.mode == .year {
-                yearlyBudgetPanel
-                comparePanel
-                heatmapPanel
-                fundFlowPanel
-            }
-            rankingPanel
-            memberPanel
+        if model.mode != .custom {
+            trendPanel
         }
+        if model.mode == .year {
+            yearlyBudgetPanel
+            comparePanel
+            heatmapPanel
+            fundFlowPanel
+        }
+        rankingPanel
+        memberPanel
     }
 
     // MARK: - 趋势面板（月 / 年）
@@ -711,7 +711,6 @@ import SwiftUI
                     .foregroundColor(Theme.textMuted)
             } else {
                 HeatmapView(grid: model.heatGrid,
-                            max: model.heatMax,
                             year: model.trendYear,
                             totalExpense: model.heatTotal)
             }
@@ -769,10 +768,13 @@ import SwiftUI
     }
 
     private func rankingRow(_ index: Int, _ category: CategoryTotal) -> some View {
-        let hasDelta = model.trendDelta(categoryID: category.categoryId) != nil
-        let hasBudget = model.categoryBudgetPct(app, categoryID: category.categoryId) != nil
+        // 派生值各算一次，行内三处使用不再重复计算
+        let figure = model.categoryFigure(category)
+        let pct = model.categoryPct(category)
+        let delta = model.trendDelta(categoryID: category.categoryId)
+        let budgetPct = model.categoryBudgetPct(app, categoryID: category.categoryId)
         return Button {
-            if let trend = model.trends.first(where: { $0.categoryId == category.categoryId }) {
+            if let trend = model.trendByID[category.categoryId] {
                 model.trendSelection = trend
             }
         } label: {
@@ -791,9 +793,9 @@ import SwiftUI
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 8)
-                        MoneyText(model.categoryFigure(category), font: .subheadline.weight(.semibold))
+                        MoneyText(figure, font: .subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(String(format: "%.1f", model.categoryPct(category)) + "%")
+                        Text(String(format: "%.1f", pct) + "%")
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
@@ -801,15 +803,15 @@ import SwiftUI
                     }
                     // 第二行：占满整行的占比条
                     ProgressBar(
-                        progress: model.categoryPct(category) / 100,
+                        progress: pct / 100,
                         tint: Theme.categoryColor(category.color),
                         height: 6
                     )
                     // 第三行：环比 / 预算进度，有才出现
-                    if hasDelta || hasBudget {
+                    if delta != nil || budgetPct != nil {
                         HStack(spacing: 8) {
-                            rankingDelta(category)
-                            rankingBudgetChip(category)
+                            rankingDelta(delta)
+                            rankingBudgetChip(budgetPct)
                         }
                     }
                 }
@@ -833,8 +835,8 @@ import SwiftUI
 
     /// 环比小字：「较上月 +¥x / −¥x」（消费口径，1 月或无数据不显示）
     @ViewBuilder
-    private func rankingDelta(_ category: CategoryTotal) -> some View {
-        if let delta = model.trendDelta(categoryID: category.categoryId) {
+    private func rankingDelta(_ delta: TrendDelta?) -> some View {
+        if let delta {
             Text("较上月 " + (delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute))
                 .font(.caption2)
                 .monospacedDigit()
@@ -846,8 +848,8 @@ import SwiftUI
 
     /// 预算 chip「已用 n%」；≥100% 用危险色
     @ViewBuilder
-    private func rankingBudgetChip(_ category: CategoryTotal) -> some View {
-        if let pct = model.categoryBudgetPct(app, categoryID: category.categoryId) {
+    private func rankingBudgetChip(_ pct: Double?) -> some View {
+        if let pct {
             let rounded = Int(pct.rounded())
             StatusChip(
                 "已用 \(String(rounded))%",
@@ -945,7 +947,7 @@ import SwiftUI
 
     @ViewBuilder
     private var beneficiarySection: some View {
-        if let segments = model.beneficiarySegments(app) {
+        if !model.beneficiarySegmentList.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     // 成员行与「钱为谁花」之间拉开层级：小标题用次级标题字重
@@ -958,12 +960,12 @@ import SwiftUI
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 16)
-                BeneficiaryTrackView(segments: segments) { segment in
+                BeneficiaryTrackView(segments: model.beneficiarySegmentList) { segment in
                     model.beneficiarySelection = segment
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 6)], spacing: 6) {
-                    // 图例按金额降序，先看到大头
-                    ForEach(segments.sorted { $0.amount > $1.amount }) { segment in
+                    // 图例按金额降序，先看到大头（数据到达时已排好，渲染不再排序）
+                    ForEach(model.beneficiaryLegendList) { segment in
                         beneficiaryLegendItem(segment)
                     }
                 }
@@ -1042,13 +1044,14 @@ import SwiftUI
                         .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        // frame 在 background 之前：白底胶囊撑满整段，而不是只包住文字宽度
+                        // frame 在 background 之前：白底胶囊撑满整段，而不是只包住文字宽度；
+                        // 阴影挂在胶囊上，未选中段不再各自付一次阴影合成
                         .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 34)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(isSelected ? Theme.panel : Color.clear)
+                                .shadow(color: Color.black.opacity(isSelected ? 0.06 : 0), radius: 2, x: 0, y: 1)
                         )
-                        .shadow(color: Color.black.opacity(isSelected ? 0.06 : 0), radius: 2, x: 0, y: 1)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

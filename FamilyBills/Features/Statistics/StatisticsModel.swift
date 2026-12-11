@@ -3,6 +3,8 @@ import Foundation
 // 任务 B4 · 统计页全部状态与逻辑（移植 StatisticsView.vue 的 <script setup>）。
 // 模式：按月 / 按年 / 自定义区间（默认最近 30 天含今天）；维度：家庭 / 各成员。
 // 每个请求用代数（generation）丢弃过期响应；统计与走势写离线缓存降级（键见 01b §4.2）。
+// 性能：热力图网格 / 色阶、排行、归属分段、结构序列等派生集合都在数据到达时重建一次
+// （缓存进存储属性），body 渲染不再逐次排序、过滤、做 Decimal 除法。
 
 /// 统计周期模式
 enum StatisticsMode: Hashable, Sendable { case month, year, custom }
@@ -54,11 +56,12 @@ struct StructureSeries: Identifiable, Hashable, Sendable {
     var id: String { name }
 }
 
-/// 热力图网格单元
+/// 热力图网格单元（level = 色阶 0–4，建网格时算好，渲染零 Decimal 除法）
 struct HeatCell: Identifiable, Hashable, Sendable {
     let date: String
     let expense: Decimal
     let inYear: Bool
+    let level: Int
 
     var id: String { date }
 }
@@ -93,6 +96,30 @@ final class StatisticsModel {
     private(set) var flow: FundFlowResponse?
     private(set) var lastYearExpense: Decimal?
     private(set) var previousRangeExpense: Decimal?
+
+    // —— 派生缓存（数据到达时重建一次，渲染零排序 / 零重复查找）——
+    /// 排行（按消费口径 net，缺失回退 amount，降序）
+    private(set) var rankedCategories: [CategoryTotal] = []
+    /// 消费口径净支出（categoryId → net），排行金额 / 预算进度共用
+    private(set) var consumptionNet: [Int: Decimal] = [:]
+    /// 排行占比分母（消费口径 netExpense，缺省 totals.expense）
+    private(set) var categoryDenominator: Decimal = 0
+    /// 分类走势（categoryId → trend），环比小字与下钻抽屉 O(1) 查找
+    private(set) var trendByID: [Int: CategoryTrend] = [:]
+    /// 月份支出（month → expense），环比 / 同比 O(1) 查找
+    private(set) var monthExpenseLookup: [Int: Decimal] = [:]
+    /// 「钱为谁花」分段（接口顺序，占比条用）
+    private(set) var beneficiarySegmentList: [BeneficiarySegment] = []
+    /// 「钱为谁花」按金额降序（图例先看到大头）
+    private(set) var beneficiaryLegendList: [BeneficiarySegment] = []
+    /// 结构视图序列：总额 TOP5 + 「其他」聚合；trends 更新时重建
+    private(set) var structureSeries: [StructureSeries] = []
+    /// 两年对比行：金额 > 0 的前 10 个分类；compare 更新时重建
+    private(set) var compareVisible: [YearCompareCategory] = []
+    /// 全年周历网格（周一起始的周列）；heat 更新时一次重建
+    private(set) var heatGrid: [[HeatCell]] = []
+    /// 全年单日支出峰值（色阶分母）
+    private(set) var heatMax: Decimal = 0
 
     // —— 下钻抽屉与图表选中 ——
     var trendSelection: CategoryTrend?
@@ -192,7 +219,7 @@ final class StatisticsModel {
 
     /// 排行金额：消费口径 net（缺失回退 amount）
     func categoryFigure(_ category: CategoryTotal) -> Decimal {
-        if let net = consumptionCategories?.first(where: { $0.categoryId == category.categoryId })?.net {
+        if let net = consumptionNet[category.categoryId] {
             return net
         }
         return category.amount
@@ -200,21 +227,9 @@ final class StatisticsModel {
 
     /// 排行占比：分母 = netExpense（消费口径）或 totals.expense（资金流）
     func categoryPct(_ category: CategoryTotal) -> Double {
-        let total: Decimal
-        if consumptionCategories != nil {
-            total = current?.consumption?.summary.netExpense ?? 0
-        } else {
-            total = current?.totals.expense ?? 0
-        }
-        guard total > 0 else { return 0 }
-        let pct = categoryFigure(category) / total * 100
+        guard categoryDenominator > 0 else { return 0 }
+        let pct = categoryFigure(category) / categoryDenominator * 100
         return min(max(pct.doubleValue, 0), 100)
-    }
-
-    /// 排行（按消费口径 net，缺失回退 amount，降序）
-    var rankedCategories: [CategoryTotal] {
-        let list = current?.categories ?? []
-        return list.sorted { categoryFigure($0) > categoryFigure($1) }
     }
 
     var visibleCategories: [CategoryTotal] {
@@ -226,20 +241,16 @@ final class StatisticsModel {
         guard mode == .month, case .family = scope else { return nil }
         guard let budget = app.session.budgetCategories.first(where: { $0.categoryId == categoryID }) else { return nil }
         guard budget.amount > 0, let current else { return nil }
-        let spent: Decimal
-        if let categories = current.consumption?.categories {
-            spent = categories.first(where: { $0.categoryId == categoryID })?.net ?? 0
-        } else {
-            spent = current.categories.first(where: { $0.categoryId == categoryID })?.amount ?? 0
-        }
+        let spent = consumptionNet[categoryID]
+            ?? current.categories.first(where: { $0.categoryId == categoryID })?.amount
+            ?? 0
         let value = max(spent, 0) / budget.amount * 100
         return value.doubleValue
     }
 
     /// 排行行的环比小字：本月 vs 上月净支出差；1 月或无数据显示
     func trendDelta(categoryID: Int) -> TrendDelta? {
-        guard mode == .month else { return nil }
-        guard let trend = trends.first(where: { $0.categoryId == categoryID }) else { return nil }
+        guard mode == .month, let trend = trendByID[categoryID] else { return nil }
         let month = LedgerDate.monthNumber(of: period)
         guard month > 1 else { return nil }
         let now = monthValue(trend.monthly, index: month - 1)
@@ -255,8 +266,8 @@ final class StatisticsModel {
         guard mode == .month, let current else { return nil }
         let month = LedgerDate.monthNumber(of: period)
         guard month > 1 else { return nil }
-        let now = monthExpense(current, month: month)
-        let before = monthExpense(current, month: month - 1)
+        let now = monthExpenseLookup[month] ?? 0
+        let before = monthExpenseLookup[month - 1] ?? 0
         guard before > 0 else { return nil }
         if now == before { return StatDelta(flat: true, pct: 0, up: false) }
         let pct = Int(((now - before) / before * 100).rounded(toPlaces: 0).doubleValue)
@@ -267,7 +278,7 @@ final class StatisticsModel {
     var yearDelta: StatDelta? {
         guard mode == .month, let current, let lastYearExpense else { return nil }
         let month = LedgerDate.monthNumber(of: period)
-        let now = monthExpense(current, month: month)
+        let now = monthExpenseLookup[month] ?? 0
         guard lastYearExpense > 0 else { return nil }
         if now == lastYearExpense { return StatDelta(flat: true, pct: 0, up: false) }
         let pct = Int(((now - lastYearExpense) / lastYearExpense * 100).rounded(toPlaces: 0).doubleValue)
@@ -307,52 +318,7 @@ final class StatisticsModel {
         return expense / Decimal(days)
     }
 
-    /// 「钱为谁花」分段；无支出时返回 nil 不渲染
-    func beneficiarySegments(_ app: AppModel) -> [BeneficiarySegment]? {
-        let list = current?.beneficiaries ?? []
-        let total = list.reduce(Decimal(0)) { $0 + $1.expense }
-        guard total > 0 else { return nil }
-        return list.map { item in
-            let amount = item.expense
-            let pct = (amount / total * 100).doubleValue
-            return BeneficiarySegment(
-                key: item.key,
-                label: Beneficiary.label(item.key, members: app.session.members),
-                amount: amount,
-                pct: pct,
-                tone: Beneficiary.tone(item.key, members: app.session.members)
-            )
-        }
-    }
-
-    // MARK: - 派生：趋势面板
-
-    /// 结构视图序列：总额 TOP5 + 「其他」聚合（净支出消费口径）；不足 6 类不设「其他」
-    var structureSeries: [StructureSeries] {
-        let sorted = trends.sorted { $0.total > $1.total }
-        var series = sorted.prefix(5).map { trend in
-            StructureSeries(name: trend.name, color: trend.color, monthly: trend.monthly)
-        }
-        let rest = sorted.dropFirst(5)
-        if !rest.isEmpty {
-            var monthly = Array(repeating: Decimal(0), count: 12)
-            for trend in rest {
-                for index in 0..<12 {
-                    monthly[index] += monthValue(trend.monthly, index: index)
-                }
-            }
-            series.append(StructureSeries(name: "其他", color: nil, monthly: monthly))
-        }
-        return series
-    }
-
     // MARK: - 派生：年模式附加
-
-    /// 两年对比行：金额 > 0 的前 10 个分类
-    var compareVisible: [YearCompareCategory] {
-        let categories = compare?.categories ?? []
-        return categories.filter { $0.thisYear > 0 || $0.lastYear > 0 }.prefix(10).map { $0 }
-    }
 
     /// 两年对比总数增减；去年无数据不显示
     var compareTotalPct: Int? {
@@ -372,41 +338,145 @@ final class StatisticsModel {
 
     // MARK: - 派生：热力图
 
-    /// 全年周历网格：从 1 月 1 日所在周的周一起，到 12 月 31 日止（周一起始的周列）
-    var heatGrid: [[HeatCell]] {
-        guard let heat else { return [] }
+    var heatTotal: Decimal { heat?.totalExpense ?? 0 }
+
+    // MARK: - 派生缓存重建
+
+    /// data 更新后重建排行、占比分母、月份支出与「钱为谁花」分段（一次遍历，不再逐帧排序）
+    private func rebuildDerived(members: [Member]) {
+        let statistics = data
+        let consumption = statistics?.consumption
+        var netLookup: [Int: Decimal] = [:]
+        for category in consumption?.categories ?? [] {
+            netLookup[category.categoryId] = category.net
+        }
+        consumptionNet = netLookup
+        if consumption != nil {
+            categoryDenominator = consumption?.summary.netExpense ?? 0
+        } else {
+            categoryDenominator = statistics?.totals.expense ?? 0
+        }
+        let categories = statistics?.categories ?? []
+        rankedCategories = categories.sorted { categoryFigure($0) > categoryFigure($1) }
+        var months: [Int: Decimal] = [:]
+        for month in statistics?.months ?? [] {
+            months[month.month] = month.expense
+        }
+        monthExpenseLookup = months
+
+        // 「钱为谁花」：无支出不渲染；图例按金额降序（占比条保持接口顺序）
+        let beneficiaries = statistics?.beneficiaries ?? []
+        let total = beneficiaries.reduce(Decimal(0)) { $0 + $1.expense }
+        if total > 0 {
+            let segments = beneficiaries.map { item in
+                BeneficiarySegment(
+                    key: item.key,
+                    label: Beneficiary.label(item.key, members: members),
+                    amount: item.expense,
+                    pct: (item.expense / total * 100).doubleValue,
+                    tone: Beneficiary.tone(item.key, members: members)
+                )
+            }
+            beneficiarySegmentList = segments
+            beneficiaryLegendList = segments.sorted { $0.amount > $1.amount }
+        } else {
+            beneficiarySegmentList = []
+            beneficiaryLegendList = []
+        }
+    }
+
+    /// trends 更新后重建结构视图序列（总额 TOP5 + 「其他」聚合）
+    private func rebuildStructureSeries() {
+        let sorted = trends.sorted { $0.total > $1.total }
+        var series = sorted.prefix(5).map { trend in
+            StructureSeries(name: trend.name, color: trend.color, monthly: trend.monthly)
+        }
+        let rest = sorted.dropFirst(5)
+        if !rest.isEmpty {
+            var monthly = Array(repeating: Decimal(0), count: 12)
+            for trend in rest {
+                for index in 0..<12 {
+                    monthly[index] += monthValue(trend.monthly, index: index)
+                }
+            }
+            series.append(StructureSeries(name: "其他", color: nil, monthly: monthly))
+        }
+        structureSeries = series
+    }
+
+    /// compare 更新后重建两年对比行
+    private func rebuildCompareVisible() {
+        let categories = compare?.categories ?? []
+        compareVisible = categories.filter { $0.thisYear > 0 || $0.lastYear > 0 }.prefix(10).map { $0 }
+    }
+
+    /// heat 更新后重建全年周历网格与峰值：本地 Calendar 逐日步进（不再 371 次 shiftDays 解析重建日历），
+    /// 并顺手预计算每格色阶，HeatmapView 渲染零 Decimal 除法
+    private func rebuildHeatGrid() {
+        guard let heat else {
+            heatGrid = []
+            heatMax = 0
+            return
+        }
         let year = trendYear
-        let byDate = Dictionary(uniqueKeysWithValues: heat.days.map { ($0.date, $0.expense) })
+        var byDate: [String: Decimal] = [:]
+        for day in heat.days {
+            byDate[day.date] = day.expense
+        }
         guard let first = LedgerDate.parse(String(year) + "-01-01"),
-              let last = LedgerDate.parse(String(year) + "-12-31") else { return [] }
+              let last = LedgerDate.parse(String(year) + "-12-31") else {
+            heatGrid = []
+            heatMax = 0
+            return
+        }
+        var peak = Decimal(0)
+        for day in heat.days where day.expense > peak {
+            peak = day.expense
+        }
+        let quarter = Swift.max(peak / 4, Decimal(string: "0.01") ?? 0)
+
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = LedgerDate.shanghai
+
         // 回退到周一（weekday：周日 = 1）
-        let weekday = Calendar(identifier: .gregorian).component(.weekday, from: first)
+        let weekday = gregorian.component(.weekday, from: first)
         let back = (weekday + 5) % 7
-        var cursor = LedgerDate.shiftDays(String(year) + "-01-01", -back)
+        guard var cursor = gregorian.date(byAdding: .day, value: -back, to: first) else {
+            heatGrid = []
+            heatMax = 0
+            return
+        }
         let startBound = String(year) + "-01-01"
         let endBound = String(year) + "-12-31"
         var weeks: [[HeatCell]] = []
         var steps = 0
-        while (LedgerDate.parse(cursor) ?? first) <= last, steps < 400 {
+        while cursor <= last, steps < 400 {
             var days: [HeatCell] = []
             for _ in 0..<7 {
-                let expense = byDate[cursor] ?? 0
-                let inYear = cursor >= startBound && cursor <= endBound
-                days.append(HeatCell(date: cursor, expense: expense, inYear: inYear))
-                cursor = LedgerDate.shiftDays(cursor, 1)
+                let key = LedgerDate.string(from: cursor)
+                let expense = byDate[key] ?? 0
+                let inYear = key >= startBound && key <= endBound
+                days.append(HeatCell(date: key, expense: expense, inYear: inYear,
+                                     level: Self.heatLevel(expense, quarter: quarter)))
+                cursor = gregorian.date(byAdding: .day, value: 1, to: cursor) ?? cursor
             }
             weeks.append(days)
             steps += 1
         }
-        return weeks
+        heatGrid = weeks
+        heatMax = peak
     }
 
-    var heatMax: Decimal {
-        let days = heat?.days ?? []
-        return days.reduce(Decimal(0)) { value, day in Swift.max(value, day.expense) }
+    /// 色阶 0–4：支出 ÷（峰值 1/4）四舍五入封顶 4；先按 Double 预判封顶，避免超界转换
+    private static func heatLevel(_ expense: Decimal, quarter: Decimal) -> Int {
+        guard expense > 0 else { return 0 }
+        guard quarter > 0 else { return 4 }
+        let ratio = (expense / quarter).doubleValue
+        if ratio >= 4 {
+            return 4
+        }
+        return Int(ratio.rounded())
     }
-
-    var heatTotal: Decimal { heat?.totalExpense ?? 0 }
 
     // MARK: - 翻页
 
@@ -450,27 +520,38 @@ final class StatisticsModel {
 
     // MARK: - 加载
 
-    /// 页面首次出现：预算缓存 + 主统计 + 同比 + 走势 + 年面板
+    /// 页面首次出现：预算缓存 + 主统计 + 同比 + 走势 + 年面板。
+    /// 相互独立的请求并发发起（Task { } 继承主线程隔离，挂起在网络 await 上时互相让位），
+    /// 各段 @Observable 状态改动聚成更少的渲染批次。
     func onAppear(_ app: AppModel) async {
         await app.session.loadBudget()
         await load(app)
-        await loadYoY(app)
-        await loadTrends(app)
-        await loadYearExtras(app)
-        await loadVisuals(app)
+        let yoyTask = Task { await loadYoY(app) }
+        let trendsTask = Task { await loadTrends(app) }
+        let extrasTask = Task { await loadYearExtras(app) }
+        let visualsTask = Task { await loadVisuals(app) }
+        await yoyTask.value
+        await trendsTask.value
+        await extrasTask.value
+        await visualsTask.value
     }
 
     /// queryKey / revision 变化后的全量重载
     func reloadAll(_ app: AppModel) async {
+        let customDeltaTask = Task { await loadCustomDelta(app) }
         await load(app)
-        await loadYoY(app)
-        await loadCustomDelta(app)
         trendsLoadedKey = ""
         extrasLoadedKey = ""
         visualsLoadedKey = ""
-        await loadTrends(app)
-        await loadYearExtras(app)
-        await loadVisuals(app)
+        let yoyTask = Task { await loadYoY(app) }
+        let trendsTask = Task { await loadTrends(app) }
+        let extrasTask = Task { await loadYearExtras(app) }
+        let visualsTask = Task { await loadVisuals(app) }
+        await customDeltaTask.value
+        await yoyTask.value
+        await trendsTask.value
+        await extrasTask.value
+        await visualsTask.value
     }
 
     /// 主统计（离线降级：失败且有缓存 → 缓存 + offlineSince）
@@ -496,6 +577,7 @@ final class StatisticsModel {
             data = next
             loadedKey = key
             offlineSince = nil
+            rebuildDerived(members: app.session.members)
             if let familyId = app.session.family?.id {
                 app.offlineCache.save(next, key: "stats:\(String(familyId)):\(key)",
                                       group: "stats:\(String(familyId)):", maxGroupEntries: 6)
@@ -509,6 +591,7 @@ final class StatisticsModel {
                 loadedKey = key
                 offlineSince = cached.savedAt
                 self.error = ""
+                rebuildDerived(members: app.session.members)
             } else {
                 offlineSince = nil
                 self.error = APIError.message(error)
@@ -583,6 +666,7 @@ final class StatisticsModel {
             guard request == trendsGeneration else { return }
             trends = next
             trendsLoadedKey = key
+            rebuildStructureSeries()
             if let familyId, let cacheKey {
                 app.offlineCache.save(next, key: cacheKey,
                                       group: "stats-trends:\(String(familyId)):", maxGroupEntries: 4)
@@ -597,6 +681,7 @@ final class StatisticsModel {
                 trends = []
             }
             trendsLoadedKey = key
+            rebuildStructureSeries()
         }
     }
 
@@ -604,6 +689,7 @@ final class StatisticsModel {
     func loadYearExtras(_ app: AppModel) async {
         guard mode == .year else {
             compare = nil
+            compareVisible = []
             yearlyBudget = nil
             return
         }
@@ -615,10 +701,12 @@ final class StatisticsModel {
             let cmp = try await app.services.statistics.yearCompare(year: trendYear, memberID: scopeMemberID)
             guard request == extrasGeneration else { return }
             compare = cmp
+            rebuildCompareVisible()
         } catch {
             guard request == extrasGeneration else { return }
             if (error as? APIError)?.isCancelled == true { return }
             compare = nil
+            rebuildCompareVisible()
         }
         do {
             let yearly = try await app.services.budgets.yearly(year: trendYear)
@@ -637,6 +725,7 @@ final class StatisticsModel {
         guard mode == .year else {
             heat = nil
             flow = nil
+            rebuildHeatGrid()
             return
         }
         let key = trendScopeKey
@@ -647,10 +736,12 @@ final class StatisticsModel {
             let nextHeat = try await app.services.statistics.heatmap(year: trendYear, memberID: scopeMemberID)
             guard request == visualsGeneration else { return }
             heat = nextHeat
+            rebuildHeatGrid()
         } catch {
             guard request == visualsGeneration else { return }
             if (error as? APIError)?.isCancelled == true { return }
             heat = nil
+            rebuildHeatGrid()
         }
         do {
             let nextFlow = try await app.services.statistics.fundFlow(year: trendYear, memberID: scopeMemberID)
@@ -688,10 +779,6 @@ final class StatisticsModel {
     private var scopeMemberID: Int? {
         if case let .member(id) = scope { return id }
         return nil
-    }
-
-    private func monthExpense(_ statistics: Statistics, month: Int) -> Decimal {
-        statistics.months.first(where: { $0.month == month })?.expense ?? 0
     }
 
     private func monthValue(_ values: [Decimal], index: Int) -> Decimal {

@@ -98,6 +98,16 @@ final class ReportModel {
     private(set) var isSharing = false
     var sharedFile: ReportShareFile?
 
+    // —— 派生缓存（数据 / 对账单到达时重建一次，渲染不再逐帧拼 12 个月）——
+    /// 12 根柱（服务端不足 12 个月的补零）
+    private(set) var monthBars: [ReportMonthBar] = []
+    /// 月度柱峰值（下限 1，避免除零；同原计算属性口径）
+    private(set) var maxMonthExpense: Decimal = 1
+    /// 支出最高的月份（并列取第一个；全部为 0 时 = nil）
+    private(set) var topMonth: ReportMonthBar?
+    /// 该年 12 个月的对账单格（无对账单 → row = nil）
+    private(set) var yearStatementCells: [ReportStatementCell] = []
+
     init(year: Int) {
         // 年份合法范围 2000…2100，否则回退当前年（同 Web 端 year computed）
         self.year = (2000...2100).contains(year) ? year : LedgerDate.currentYear()
@@ -117,6 +127,7 @@ final class ReportModel {
             let last = try? await lastTask.value
             data = current
             previous = last
+            rebuildDerived()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)
@@ -131,14 +142,16 @@ final class ReportModel {
         guard statementsEnabled else { return }
         let rows = (try? await app.services.statements.list()) ?? []
         statements = rows.filter { $0.yearMonth.hasPrefix(String(year)) }
+        rebuildDerived()
     }
 
-    /// 渲染分享长图 → PNG 写临时目录 → 本地 Sheet 分享；失败 toast（不打断页面）
+    /// 渲染分享长图 → PNG 写临时目录 → 本地 Sheet 分享；失败 toast（不打断页面）。
+    /// 视图光栅化在主线程，PNG 编码与落盘在后台（ReportCardRenderer.render 内部完成）。
     func share(_ app: AppModel) async {
         guard let report = data, !isSharing else { return }
         isSharing = true
         defer { isSharing = false }
-        if let url = ReportCardRenderer.render(report: report, year: year) {
+        if let url = await ReportCardRenderer.render(report: report, year: year) {
             sharedFile = ReportShareFile(fileName: "小家账本_\(String(year))年度账单.png", url: url)
         } else {
             app.toast.show("当前设备无法生成图片")
@@ -155,19 +168,27 @@ final class ReportModel {
         LedgerDate.monthNumber(of: LedgerDate.currentMonth())
     }
 
-    /// 12 根柱（服务端不足 12 个月的补零）
-    var monthBars: [ReportMonthBar] {
+    /// 数据 / 对账单变化后重建月度柱、峰值、最高月与对账网格（一次遍历）
+    private func rebuildDerived() {
         var byMonth: [Int: ReportData.MonthExpense] = [:]
         for item in data?.months ?? [] {
             byMonth[item.month] = item
         }
-        return (1...12).map { month in
+        let bars = (1...12).map { month in
             ReportMonthBar(month: month, expense: byMonth[month]?.expense ?? 0)
         }
-    }
+        monthBars = bars
+        let peak = max(bars.map(\.expense).max() ?? 0, 1)
+        maxMonthExpense = peak
+        topMonth = bars.first(where: { $0.expense == peak })
 
-    var maxMonthExpense: Decimal {
-        max(monthBars.map(\.expense).max() ?? 0, 1)
+        var rowByMonth: [Int: StatementRow] = [:]
+        for row in statements {
+            rowByMonth[Int(row.yearMonth.suffix(2)) ?? 0] = row
+        }
+        yearStatementCells = (1...12).map { month in
+            ReportStatementCell(month: month, row: rowByMonth[month])
+        }
     }
 
     var yearDeltas: ReportYearDeltas? {
@@ -182,17 +203,6 @@ final class ReportModel {
             incomePct: pct(now.totals.income, last.totals.income),
             balanceDelta: now.totals.balance - last.totals.balance
         )
-    }
-
-    /// 该年 12 个月的对账单格（无对账单 → row = nil）
-    var yearStatementCells: [ReportStatementCell] {
-        var byMonth: [Int: StatementRow] = [:]
-        for row in statements {
-            byMonth[Int(row.yearMonth.suffix(2)) ?? 0] = row
-        }
-        return (1...12).map { month in
-            ReportStatementCell(month: month, row: byMonth[month])
-        }
     }
 }
 
@@ -419,8 +429,8 @@ struct ReportView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            // 12 根柱子太窄，柱顶放不下金额：最高的月份写在柱子下面
-            if let top = model.monthBars.first(where: { $0.expense == peak }) {
+            // 12 根柱子太窄，柱顶放不下金额：最高的月份写在柱子下面（数据到达时已算好）
+            if let top = model.topMonth {
                 Text("最高 " + String(top.month) + " 月 · ¥" + Money.format(top.expense))
                     .privacyRedacted()
                     .font(.caption2)
@@ -458,8 +468,8 @@ struct ReportView: View {
         }
         return PanelCard(title: "钱花在哪里", caption: "TOP 5 支出分类") {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 {
+                ForEach(rows) { row in
+                    if row.index > 0 {
                         Rectangle()
                             .fill(Theme.borderLight)
                             .frame(height: 1)
@@ -498,7 +508,8 @@ struct ReportView: View {
                 }
                 Spacer(minLength: 8)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("¥" + Money.format(category.amount)).privacyRedacted()
+                    // 行级已有 .privacyRedacted()，容器级会覆盖全部后代文本，这里不再重复
+                    Text("¥" + Money.format(category.amount))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.textHeading)
@@ -608,7 +619,8 @@ struct ReportView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.textHeading)
                     .lineLimit(1)
-                Text("支出 ¥" + Money.format(member.expense) + " · 收入 ¥" + Money.format(member.income)).privacyRedacted()
+                // 行级已有 .privacyRedacted()，容器级会覆盖全部后代文本，这里不再重复
+                Text("支出 ¥" + Money.format(member.expense) + " · 收入 ¥" + Money.format(member.income))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)

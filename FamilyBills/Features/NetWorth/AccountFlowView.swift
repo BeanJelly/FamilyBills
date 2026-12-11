@@ -22,9 +22,10 @@ struct FlowRow: Identifiable, Hashable {
     var id: String { key }
 }
 
-/// 按日分组（日期倒序）
+/// 按日分组（日期倒序；分组时算好日期展示标签，渲染不再逐组调 LedgerDate）
 struct FlowDayGroup: Identifiable {
     let date: String
+    let label: String
     let rows: [FlowRow]
 
     var id: String { date }
@@ -160,13 +161,27 @@ final class AccountFlowModel {
             }
             return lhs.time > rhs.time
         }
+        // 分组一次成型（原来每组一次 `last.rows + [row]` 全量拷贝 → O(k²)），
+        // 日期展示标签同场算好
         var groups: [FlowDayGroup] = []
+        var currentRows: [FlowRow] = []
+        var currentDate = ""
         for row in rows {
-            if let last = groups.last, last.date == row.date {
-                groups[groups.count - 1] = FlowDayGroup(date: last.date, rows: last.rows + [row])
-            } else {
-                groups.append(FlowDayGroup(date: row.date, rows: [row]))
+            if row.date != currentDate {
+                if !currentRows.isEmpty {
+                    groups.append(FlowDayGroup(date: currentDate,
+                                               label: LedgerDate.dayLabel(currentDate),
+                                               rows: currentRows))
+                }
+                currentDate = row.date
+                currentRows = []
             }
+            currentRows.append(row)
+        }
+        if !currentRows.isEmpty {
+            groups.append(FlowDayGroup(date: currentDate,
+                                       label: LedgerDate.dayLabel(currentDate),
+                                       rows: currentRows))
         }
         dayGroups = groups
     }
@@ -302,28 +317,27 @@ struct AccountFlowView: View {
 
     // MARK: - 流水列表
 
+    /// 日分组直接作为外层 LazyVStack 的子节点：~200 行真正懒加载进屏才构建
+    /// （原来一整个非懒 VStack + cardSurface 包住全部行，进场即全量构建）
+    @ViewBuilder
     private var flowList: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(model.dayGroups) { group in
-                dayGroupView(group)
-            }
-            if model.isTruncated {
-                Text("本月流水较多，仅展示最近 100 条收支与 100 条转账；完整列表可用账单页的账户筛选查看。")
-                    .font(.caption)
-                    .foregroundColor(Theme.textMuted)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        ForEach(model.dayGroups) { group in
+            dayGroupView(group)
         }
-        .padding(16)
-        .cardSurface()
+        if model.isTruncated {
+            Text("本月流水较多，仅展示最近 100 条收支与 100 条转账；完整列表可用账单页的账户筛选查看。")
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func dayGroupView(_ group: FlowDayGroup) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(LedgerDate.dayLabel(group.date))
+                Text(group.label)
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Theme.textSecondary)
                 Text(group.date)

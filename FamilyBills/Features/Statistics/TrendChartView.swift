@@ -215,16 +215,18 @@ private struct SegmentValue: Identifiable {
     // MARK: - 堆叠柱
 
     private var bars: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+        // 峰值整个图表只算一次（原来每根柱的每段都重算全表峰值）
+        let peak = maxTotal
+        return HStack(alignment: .bottom, spacing: 6) {
             ForEach(1...12, id: \.self) { month in
-                column(month)
+                column(month, peak: peak)
             }
         }
         .frame(height: chartHeight)
     }
 
     @ViewBuilder
-    private func column(_ month: Int) -> some View {
+    private func column(_ month: Int, peak: Decimal) -> some View {
         let values = segmentValues(month)
         let nonZero = values.filter { $0.value > 0 }
         let total = values.reduce(Decimal(0)) { $0 + $1.value }
@@ -232,7 +234,7 @@ private struct SegmentValue: Identifiable {
         VStack(spacing: 1) {
             Spacer(minLength: 0)
             ForEach(nonZero) { entry in
-                let fraction = maxTotal > 0 ? (entry.value / maxTotal).doubleValue : 0
+                let fraction = peak > 0 ? (entry.value / peak).doubleValue : 0
                 RoundedRectangle(cornerRadius: 2)
                     .fill(seriesColor(entry.series))
                     .frame(height: max(CGFloat(fraction) * (chartHeight - 8), 2))

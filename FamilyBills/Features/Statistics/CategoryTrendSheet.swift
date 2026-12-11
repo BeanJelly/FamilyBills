@@ -21,11 +21,16 @@ private struct TrendPoint: Identifiable {
     @State private var detailExpanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // 派生数据整个抽屉只算一次（原来 points / peakValue / 当前月在图表、明细里各算多遍）
+        let chartPoints = points
+        let peak = peakValue
+        let peakMonthNumber = peakMonth
+        let activeCurrent = activeCurrentMonth
+        return VStack(alignment: .leading, spacing: 12) {
             header
-            summary
-            lineChart
-            monthlyDetail
+            summary(peakValue: peak, peakMonth: peakMonthNumber)
+            lineChart(chartPoints, activeCurrentMonth: activeCurrent)
+            monthlyDetail(chartPoints, peak: peak)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -63,7 +68,7 @@ private struct TrendPoint: Identifiable {
 
     // MARK: - 三格摘要
 
-    private var summary: some View {
+    private func summary(peakValue: Decimal, peakMonth: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             summaryCell(title: "全年累计", value: totalValue)
             summaryCell(title: "有账月均", value: averageValue)
@@ -87,8 +92,8 @@ private struct TrendPoint: Identifiable {
 
     // MARK: - 折线图（配方 (b)，当前月点加大）
 
-    private var lineChart: some View {
-        Chart(points) { point in
+    private func lineChart(_ chartPoints: [TrendPoint], activeCurrentMonth: Int) -> some View {
+        Chart(chartPoints) { point in
             AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
                 .interpolationMethod(.catmullRom)
                 .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), .clear],
@@ -99,16 +104,16 @@ private struct TrendPoint: Identifiable {
                 .foregroundStyle(Theme.primary)
             // 当前月的点加大加深。写成修饰符里的三元而不是 Chart 内容里的 if：
             // Chart 内容里的条件语句在部署目标低于 iOS 27 时有运行时崩溃风险（iOS 27 Release Notes「Swift Charts」）。
-            let isCurrentMonth = point.index + 1 == currentMonthNumber && year == LedgerDate.currentYear()
+            let isCurrentMonth = point.index + 1 == activeCurrentMonth
             PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
                 .foregroundStyle(isCurrentMonth ? Theme.primaryDark : Theme.primary)
                 .symbolSize(isCurrentMonth ? 60 : 30)
         }
         .chartXAxis {
-            AxisMarks(values: stride(from: 0, to: points.count, by: 2).map { Double($0) }) { value in
+            AxisMarks(values: stride(from: 0, to: chartPoints.count, by: 2).map { Double($0) }) { value in
                 AxisValueLabel {
-                    if let i = value.as(Double.self), points.indices.contains(Int(i)) {
-                        Text(points[Int(i)].label)
+                    if let i = value.as(Double.self), chartPoints.indices.contains(Int(i)) {
+                        Text(chartPoints[Int(i)].label)
                     }
                 }
             }
@@ -128,11 +133,11 @@ private struct TrendPoint: Identifiable {
 
     // MARK: - 逐月明细
 
-    private var monthlyDetail: some View {
+    private func monthlyDetail(_ chartPoints: [TrendPoint], peak: Decimal) -> some View {
         DisclosureGroup(isExpanded: $detailExpanded) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(points) { point in
-                    row(point)
+                ForEach(chartPoints) { point in
+                    row(point, peak: peak)
                 }
             }
             .padding(.vertical, 4)
@@ -150,8 +155,8 @@ private struct TrendPoint: Identifiable {
         .padding(.top, 4)
     }
 
-    private func row(_ point: TrendPoint) -> some View {
-        let fraction = peakValue > 0 ? (point.value / peakValue).doubleValue : 0
+    private func row(_ point: TrendPoint, peak: Decimal) -> some View {
+        let fraction = peak > 0 ? (point.value / peak).doubleValue : 0
         return HStack(alignment: .center, spacing: 12) {
             Text("\(String(point.index + 1)) 月")
                 .font(.caption)
@@ -214,5 +219,10 @@ private struct TrendPoint: Identifiable {
 
     private var currentMonthNumber: Int {
         LedgerDate.monthNumber(of: LedgerDate.currentMonth())
+    }
+
+    /// 当前查看年就是今年时才加大「本月」点（0 = 无当前月）
+    private var activeCurrentMonth: Int {
+        year == LedgerDate.currentYear() ? currentMonthNumber : 0
     }
 }
