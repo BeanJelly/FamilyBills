@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct FamilyBillsApp: App {
+    @UIApplicationDelegateAdaptor(FamilyBillsAppDelegate.self) private var appDelegate
     @State private var app = AppModel()
 
     var body: some Scene {

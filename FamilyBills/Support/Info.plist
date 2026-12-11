@@ -81,5 +81,50 @@
 			</array>
 		</dict>
 	</array>
+
+	<!-- 主屏长按图标快捷功能（最多 4 项，静态注册安装即生效） -->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>net.wangmazi.familybills.quick.addEntry</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>记一笔</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>快速记录一笔收支</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>plus.circle</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>net.wangmazi.familybills.quick.recordWeight</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>记体重</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>记录今日体重与体脂</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>scalemass</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>net.wangmazi.familybills.quick.openChat</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>家庭聊天</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>查看与发送家庭消息</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>bubble.left.and.bubble.right</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>net.wangmazi.familybills.quick.openStatistics</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>本月统计</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>查看收支趋势与占比</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>chart.bar.xaxis</string>
+		</dict>
+	</array>
 </dict>
 </plist>

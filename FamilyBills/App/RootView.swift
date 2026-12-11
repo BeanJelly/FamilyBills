@@ -71,6 +71,21 @@ import SwiftUI
         .onOpenURL { url in
             app.handleURL(url)
         }
+        .onChange(of: QuickActionBridge.shared.pending, initial: true) { _, action in
+            if action != nil {
+                app.consumePendingQuickActionIfReady()
+            }
+        }
+        .onChange(of: app.isLocked) { _, locked in
+            if !locked {
+                app.consumePendingQuickActionIfReady()
+            }
+        }
+        .onChange(of: app.session.phase) { _, phase in
+            if phase == .signedIn {
+                app.consumePendingQuickActionIfReady()
+            }
+        }
     }
 
     /// 顶层遮罩窗口该显示什么：

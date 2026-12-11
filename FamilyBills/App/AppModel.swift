@@ -42,6 +42,7 @@ final class AppModel {
 
     @ObservationIgnored private var isVerifyingUnlock = false
     @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private var hasBootstrapped = false
 
     init() {
         let settings = AppSettings()
@@ -86,15 +87,21 @@ final class AppModel {
     func bootstrap() async {
         connectivity.start()
         await session.initialize()
-        guard session.phase == .signedIn else { return }
+        guard session.phase == .signedIn else {
+            hasBootstrapped = true
+            return
+        }
         await didSignIn()
         #if DEBUG
         UITestSupport.applyLaunchState(self)
         #endif
         lockIfNeeded()
+        hasBootstrapped = true
         if isLocked {
-            // 锁定后立即触发系统验证
+            // 锁定后立即触发系统验证；解锁成功后由 RootView 触发 consumePendingQuickActionIfReady()
             Task { await unlock() }
+        } else {
+            consumePendingQuickActionIfReady()
         }
     }
 
@@ -136,6 +143,7 @@ final class AppModel {
     /// 同一账号重新登录后自动恢复；这里只负责提示一次
     func handleUnauthorized() {
         let wasSignedIn = session.current != nil
+        QuickActionBridge.shared.clear()
         chat.stop()
         editor.parksDraftOnSignOut = true
         session.clear()
@@ -146,6 +154,7 @@ final class AppModel {
 
     /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态
     func signOut() async {
+        QuickActionBridge.shared.clear()
         try? await services.auth.logout()
         // 注销请求可能没到达服务器（断网 / 超时）：本地会话 Cookie 也必须删掉，
         // 否则下次启动 GET /auth/me 带着旧 Cookie 又自动登录
@@ -330,6 +339,75 @@ final class AppModel {
         }
         if unlocked {
             isLocked = false
+        }
+    }
+
+    // MARK: - 主屏快捷功能
+
+    /// 当启动完成、已登录且未锁定时消费待执行的快捷动作
+    func consumePendingQuickActionIfReady() {
+        guard hasBootstrapped, session.phase == .signedIn, !isLocked else { return }
+        guard let action = QuickActionBridge.shared.takePending() else { return }
+        performQuickAction(action)
+    }
+
+    /// 执行主屏长按快捷功能（供测试与内部复用）
+    func performQuickAction(_ action: QuickAction) {
+        if demo {
+            if action == .openStatistics {
+                router.popToRoot(.statistics)
+                router.selectedTab = .statistics
+            } else {
+                toast.show("示例模式下暂不支持该快捷操作", style: .warning)
+            }
+            return
+        }
+
+        switch action {
+        case .addEntry:
+            if sheets.current == .editor(.newEntry) {
+                return
+            }
+            guard ensureNoUnsavedEditor() else { return }
+            presentOrReplaceSheet(.editor(.newEntry))
+
+        case .recordWeight:
+            guard ensureNoUnsavedEditor() else { return }
+            if sheets.current != nil {
+                sheets.dismissAll()
+            }
+            router.open(.weight)
+
+        case .openChat:
+            if sheets.current == .chat {
+                return
+            }
+            guard ensureNoUnsavedEditor() else { return }
+            presentOrReplaceSheet(.chat)
+
+        case .openStatistics:
+            guard ensureNoUnsavedEditor() else { return }
+            if sheets.current != nil {
+                sheets.dismissAll()
+            }
+            router.popToRoot(.statistics)
+            router.selectedTab = .statistics
+        }
+    }
+
+    private func ensureNoUnsavedEditor() -> Bool {
+        if editor.isDirty || editor.isBusy {
+            toast.show("当前有未保存的记账草稿，请先处理", style: .warning)
+            return false
+        }
+        return true
+    }
+
+    private func presentOrReplaceSheet(_ sheet: AppSheet) {
+        if sheets.current != nil {
+            sheets.replace(with: sheet)
+        } else {
+            sheets.present(sheet)
         }
     }
 }
