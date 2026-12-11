@@ -2,7 +2,7 @@ import SwiftUI
 
 // 任务 A4 · 首字头像（docs/02-DESIGN-SYSTEM.md §6.6）
 
-/// 首字头像：圆形 tone.color 底 + onPrimary 首字（空名回退 "?"）
+/// 首字头像：圆形 tone.color 底 + 纯白首字（金 / 玫底色配白字更清晰；空名回退 "?"）
 @MainActor struct AvatarView: View {
     private let name: String
     private let tone: BeneficiaryTone
@@ -21,7 +21,7 @@ import SwiftUI
                 .fill(tone.color)
             Text(letter)
                 .font(.system(size: max(size * 0.42, 11), weight: .semibold))
-                .foregroundColor(Theme.onPrimary)
+                .foregroundColor(Color.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .padding(size * 0.15)

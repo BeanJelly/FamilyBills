@@ -268,7 +268,12 @@ struct ReviewView: View {
                     .foregroundColor(Theme.textMuted)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(data.movers.prefix(8))) { mover in
+                    ForEach(Array(data.movers.prefix(8).enumerated()), id: \.element.id) { index, mover in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Theme.borderLight)
+                                .frame(height: 1)
+                        }
                         moverRow(mover)
                     }
                 }
@@ -300,6 +305,7 @@ struct ReviewView: View {
                 .monospacedDigit()
                 .foregroundColor(moverChangeColor(mover))
         }
+        .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
     }
 
@@ -410,7 +416,8 @@ struct ReviewView: View {
 
     private func healthCards(_ health: HealthReport) -> some View {
         let latest = health.savings.last
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 10)], spacing: 10) {
+        // 三行对称卡片列表：每张卡上「圆点 + 指标名 | 粗体数值」、下说明，高度一致不再参差
+        return VStack(alignment: .leading, spacing: 10) {
             healthCard(label: "应急金覆盖",
                        value: health.emergency.level == "unknown" ? "—" : Money.compact(health.emergency.value) + " 个月",
                        hint: health.emergency.hint,
@@ -429,17 +436,20 @@ struct ReviewView: View {
     private func healthCard(label: String, value: String, hint: String, level: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
-                Text(label)
-                    .font(.caption)
-                    .foregroundColor(Theme.textMuted)
-                Circle()
-                    .fill(levelColor(level))
-                    .frame(width: 8, height: 8)
+                HStack(alignment: .center, spacing: 6) {
+                    Circle()
+                        .fill(levelColor(level))
+                        .frame(width: 8, height: 8)
+                    Text(label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                }
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.subheadline.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textHeading)
             }
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(Theme.textHeading)
             Text(hint)
                 .font(.caption)
                 .foregroundColor(Theme.textMuted)

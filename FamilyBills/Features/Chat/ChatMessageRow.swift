@@ -33,6 +33,9 @@ import SwiftUI
                 meta
             }
         }
+        .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
+        // 消息与下方时间戳 / 下一条消息之间留出间距
+        .padding(.bottom, 14)
         .onAppear {
             // SYSTEM 卡片与 Web 端一致不参与「亲眼看到」口径（无 data-chat-end）
             if !message.isSystem {
@@ -89,15 +92,17 @@ import SwiftUI
         .overlay(
             bubbleShape.strokeBorder(isMine ? Color.clear : Theme.borderLight, lineWidth: 1)
         )
+        // 限制气泡最大宽度，符合原生 IM 的阅读宽度
+        .padding(isMine ? .leading : .trailing, 48)
     }
 
-    /// 对方气泡小角在右下，自己的在左下（对应 Web 端 17/5px 圆角）；
+    /// 自己的气泡在右、尖角在右下；对方的在左、尖角在左下（对应 Web 端 17/5px 圆角）；
     /// strokeBorder 是 InsettableShape 的方法，所以要声明成 some InsettableShape
     private var bubbleShape: some InsettableShape {
         UnevenRoundedRectangle(
             topLeadingRadius: 17,
-            bottomLeadingRadius: isMine ? 5 : 17,
-            bottomTrailingRadius: isMine ? 17 : 5,
+            bottomLeadingRadius: isMine ? 17 : 5,
+            bottomTrailingRadius: isMine ? 5 : 17,
             topTrailingRadius: 17,
             style: .continuous
         )
@@ -157,6 +162,8 @@ import SwiftUI
             bubble
             meta
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.bottom, 14)
         .opacity(0.8)
     }
 
@@ -178,13 +185,14 @@ import SwiftUI
         .background(
             UnevenRoundedRectangle(
                 topLeadingRadius: 17,
-                bottomLeadingRadius: 5,
-                bottomTrailingRadius: 17,
+                bottomLeadingRadius: 17,
+                bottomTrailingRadius: 5,
                 topTrailingRadius: 17,
                 style: .continuous
             )
             .fill(Theme.primary)
         )
+        .padding(.leading, 48)
     }
 
     @ViewBuilder

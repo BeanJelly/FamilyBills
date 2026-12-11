@@ -169,30 +169,24 @@ struct GoalSettingsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
-                PanelCard(title: "储蓄目标",
-                          caption: "共同存钱的小目标，记进度不动钱",
-                          systemImage: "piggy.bank",
-                          action: newGoalButton) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("只在这里记「为这个目标存了多少」作为进度追踪；真正的资金移动（比如转去储蓄卡）请照常用「转账」记账，两边互不影响。")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if model.isLoading && model.goals.isEmpty {
-                            AsyncStateView(kind: .loading, title: "正在加载目标")
-                        } else if !model.loadError.isEmpty && model.goals.isEmpty {
-                            ErrorBanner(message: model.loadError,
-                                        actionTitle: "重试",
-                                        action: { Task { await model.load(app) } })
-                        } else if model.goals.isEmpty {
-                            emptyState
-                        } else {
-                            ForEach(model.activeGoals) { goal in
-                                goalItem(goal)
-                            }
-                            archivedSection()
-                        }
+                hintBar
+                if model.isLoading && model.goals.isEmpty {
+                    AsyncStateView(kind: .loading, title: "正在加载目标")
+                        .cardSurface()
+                } else if !model.loadError.isEmpty && model.goals.isEmpty {
+                    ErrorBanner(message: model.loadError,
+                                actionTitle: "重试",
+                                action: { Task { await model.load(app) } })
+                } else if model.goals.isEmpty {
+                    emptyState
+                } else {
+                    // 每个进行中的目标单独成张圆角卡片
+                    ForEach(model.activeGoals) { goal in
+                        goalItem(goal)
+                            .padding(16)
+                            .cardSurface()
                     }
+                    archivedPanel()
                 }
             }
             .padding(.horizontal, 16)
@@ -201,6 +195,11 @@ struct GoalSettingsView: View {
         .background(Theme.pageBackground)
         .navigationTitle(Route.goals.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                newGoalButton
+            }
+        }
         .task(id: app.revision) {
             await model.load(app)
         }
@@ -264,6 +263,23 @@ struct GoalSettingsView: View {
         }
     }
 
+    // MARK: - 引导提示条
+
+    /// 轻量引导：说明「只记进度不动钱」，不再占用一张大标题卡
+    private var hintBar: some View {
+        Text("只在这里记「为这个目标存了多少」作为进度追踪；真正的资金移动（比如转去储蓄卡）请照常用「转账」记账，两边互不影响。")
+            .font(.caption)
+            .foregroundStyle(Theme.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.subtleBackground)
+            )
+    }
+
     // MARK: - 头部「新建目标」
 
     private var newGoalButton: some View {
@@ -271,9 +287,7 @@ struct GoalSettingsView: View {
             formTarget = GoalFormTarget(goal: nil)
         } label: {
             Label("新建目标", systemImage: "plus")
-                .font(.footnote.weight(.semibold))
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
     }
 
     // MARK: - 空态
@@ -290,13 +304,16 @@ struct GoalSettingsView: View {
             } label: {
                 Label("定第一个目标", systemImage: "plus")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onPrimary)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
             }
-            .buttonStyle(.glass(.regular.tint(Theme.primary)))
+            .buttonStyle(.glassProminent)
+            .tint(Theme.primary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 24)
+        .cardSurface()
     }
 
     // MARK: - 目标项
@@ -330,7 +347,7 @@ struct GoalSettingsView: View {
                     Button {
                         archiving = goal
                     } label: {
-                        Image(systemName: "xmark")
+                        Image(systemName: "archivebox")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -381,13 +398,6 @@ struct GoalSettingsView: View {
                 historyList(goal, contributions: contributions)
             }
         }
-        .padding(.vertical, 6)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Theme.borderLight)
-                .frame(height: 1)
-                .opacity(model.activeGoals.first?.id == goal.id ? 0 : 1)
-        }
     }
 
     // MARK: - 底部操作（记一笔存入 / 存入历史）
@@ -398,14 +408,14 @@ struct GoalSettingsView: View {
                 Button {
                     openContribute(goal)
                 } label: {
-                    Label("记一笔存入", systemImage: "piggy.bank")
+                    Label("记一笔存入", systemImage: "plus.circle.fill")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Theme.subtleBackground))
+                        .background(Capsule().fill(Theme.primarySoft))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.primary)
                 .disabled(model.busy)
             }
             if let contributions = goal.contributions, !contributions.isEmpty {
@@ -464,11 +474,13 @@ struct GoalSettingsView: View {
                         }
                         Text(model.busy ? "存入中…" : "确认存入")
                             .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .disabled(model.busy)
             }
         }
@@ -530,50 +542,49 @@ struct GoalSettingsView: View {
     // MARK: - 已归档
 
     @ViewBuilder
-    private func archivedSection() -> some View {
+    private func archivedPanel() -> some View {
         if !model.archivedGoals.isEmpty {
-            Text("已归档（\(String(model.archivedGoals.count))）")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.textMuted)
-                .padding(.top, 4)
-            ForEach(model.archivedGoals) { goal in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(goal.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.textHeading)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Button {
-                            deletingGoal = goal
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.footnote)
-                                .foregroundStyle(Theme.danger)
+            PanelCard(title: "已归档（\(String(model.archivedGoals.count))）") {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(model.archivedGoals) { goal in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(goal.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.textHeading)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Button {
+                                    deletingGoal = goal
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.footnote)
+                                        .foregroundStyle(Theme.danger)
+                                }
+                                .buttonStyle(.plain)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .disabled(model.busy)
+                                .accessibilityLabel("删除目标")
+                                Button("恢复") {
+                                    Task { await model.restore(app, goal: goal) }
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.primary)
+                                .buttonStyle(.plain)
+                                .frame(minHeight: 44)
+                                .disabled(model.busy)
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                MoneyText(goal.contributedTotal, showsCurrency: true, font: .caption)
+                                Text("/")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.textSecondary)
+                                MoneyText(goal.targetAmount, showsCurrency: true, font: .caption)
+                            }
+                            .opacity(0.65)
                         }
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(model.busy)
-                        .accessibilityLabel("删除目标")
-                        Button("恢复") {
-                            Task { await model.restore(app, goal: goal) }
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.primary)
-                        .buttonStyle(.plain)
-                        .frame(minHeight: 44)
-                        .disabled(model.busy)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        MoneyText(goal.contributedTotal, showsCurrency: true, font: .caption)
-                        Text("/")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textSecondary)
-                        MoneyText(goal.targetAmount, showsCurrency: true, font: .caption)
-                    }
-                    .opacity(0.65)
                 }
-                .padding(.vertical, 6)
             }
         }
     }

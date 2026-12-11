@@ -81,6 +81,7 @@ import SwiftUI
     }
 
     var body: some View {
+        // 整块装进实底卡片：与下方详情卡呼应，表单层次更清晰
         VStack(alignment: .leading, spacing: 8) {
             Text("选择分类")
                 .font(.subheadline)
@@ -117,6 +118,9 @@ import SwiftUI
                 }
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 
     private func cell(_ category: Category) -> some View {
@@ -251,6 +255,8 @@ import SwiftUI
             }
             .foregroundStyle(Theme.textSecondary)
         }
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        .contentShape(Rectangle())
         .buttonStyle(.plain)
     }
 }

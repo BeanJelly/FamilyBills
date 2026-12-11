@@ -121,6 +121,8 @@ import SwiftUI
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.pageBackground)
+        // 底部避让：内容不再被悬浮 / 下滑折叠的 TabBar 挡住
+        .contentMargins(.bottom, 96, for: .scrollContent)
     }
 
     private var rowInsets: EdgeInsets {
@@ -226,6 +228,8 @@ import SwiftUI
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(Theme.primary)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .cardSurface()
             .listRowSeparator(.hidden)
             .listRowInsets(rowInsets)
@@ -295,6 +299,8 @@ import SwiftUI
                 .font(.caption.weight(.semibold))
                 .foregroundColor(Theme.primary)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .cardSurface(radius: Theme.chipRadius)
             .listRowSeparator(.hidden)
             .listRowInsets(rowInsets)
@@ -476,6 +482,16 @@ import SwiftUI
                     selectedIDs: model.selectedIDs,
                     onTap: { entry in
                         handleRowTap(entry)
+                    },
+                    onEdit: { entry in
+                        app.sheets.present(.editor(.editEntry(entry)))
+                    },
+                    onCopy: { entry in
+                        app.sheets.present(.editor(.copyEntry(EntrySeed(
+                            type: entry.type,
+                            amount: Money.plain(entry.amount),
+                            categoryID: entry.categoryId,
+                            note: entry.noteText))))
                     }
                 )
                 .listRowSeparator(.hidden)
@@ -500,6 +516,8 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
+        .padding(.horizontal, 14)
+        .cardSurface()
         .listRowSeparator(.hidden)
         .listRowInsets(rowInsets)
     }
@@ -613,7 +631,7 @@ import SwiftUI
             }
             ToolbarItem(placement: .topBarTrailing) {
                 // 筛选、更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
                     filterButton
                     moreMenu
                     ChatToolbarButton()
@@ -694,7 +712,7 @@ import SwiftUI
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(model.filterCount > 0 ? Theme.primary : Theme.text)
-                .frame(width: 40, height: 36)
+                .frame(width: 34, height: 36)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if model.filterCount > 0 {
@@ -756,7 +774,7 @@ import SwiftUI
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.text)
-                .frame(width: 40, height: 36)
+                .frame(width: 34, height: 36)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")

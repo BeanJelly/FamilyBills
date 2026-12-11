@@ -28,6 +28,7 @@ import SwiftUI
             }
             .pickerStyle(.menu)
         }
+        .frame(minHeight: 38)
     }
 
     private func displayName(_ member: Member) -> String {
@@ -80,6 +81,7 @@ import SwiftUI
             }
             .pickerStyle(.menu)
         }
+        .frame(minHeight: 38)
     }
 
     private func displayName(_ option: AccountOption) -> String {
@@ -111,7 +113,14 @@ import SwiftUI
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .keyboardType(.decimalPad)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.insetBackground)
+                )
         }
+        .frame(minHeight: 38)
     }
 }
 
@@ -141,6 +150,7 @@ import SwiftUI
                     .labelsHidden()
             }
         }
+        .frame(minHeight: 38)
     }
 }
 
@@ -163,6 +173,7 @@ import SwiftUI
             DatePicker("", selection: $date, displayedComponents: .hourAndMinute)
                 .labelsHidden()
         }
+        .frame(minHeight: 38)
         .onAppear { date = toDate(time.wrappedValue) }
         .onChange(of: date) { _, newValue in
             let text = LedgerDate.clockTime(newValue)

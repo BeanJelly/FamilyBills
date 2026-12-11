@@ -12,7 +12,7 @@ private struct SegmentValue: Identifiable {
     var id: String { series.id }
 }
 
-/// 总量视图：全年 12 个月收支双柱，选中月高亮；图下方一行选中月摘要
+/// 总量视图：全年 12 个月收支双柱，选中月高亮；图上方图例、图下方选中月摘要卡
 @MainActor struct TrendChartView: View {
     let months: [MonthTotal]
     /// 月模式下高亮当前查看月（0 = 不高亮）
@@ -21,26 +21,56 @@ private struct SegmentValue: Identifiable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            legendRow
             chart
             summaryLine
         }
     }
 
+    // MARK: - 图例（自定义：Charts 默认图例没有收支双色的可读性）
+
+    private var legendRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Theme.income)
+                    .frame(width: 8, height: 8)
+                Text("收入")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Theme.primary)
+                    .frame(width: 8, height: 8)
+                Text("支出")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            Spacer(minLength: 8)
+            Text("点按柱子查看月明细")
+                .font(.caption2)
+                .foregroundColor(Theme.textFaint)
+        }
+    }
+
+    // MARK: - 双柱图
+
     private var chart: some View {
         Chart {
             ForEach(months, id: \.month) { item in
-                // x 用月序号 ±0.2 的数值 + 固定柱宽实现并排双柱
-                // （ClosedRange 不符合 Plottable，不能直接当 x 的值；12 个月每月约 25pt，柱 14pt）
-                BarMark(x: .value("月", Double(item.month) - 0.2),
+                // x 用月序号 ±0.16 的数值 + 固定柱宽 7 实现并排双柱
+                // （ClosedRange 不符合 Plottable，不能直接当 x 的值；12 个月每月约 23pt，柱 7pt 才不相压）
+                BarMark(x: .value("月", Double(item.month) - 0.16),
                         y: .value("收入", item.income.doubleValue),
-                        width: .fixed(14))
+                        width: .fixed(7))
                     .foregroundStyle(barColor(item.month, base: Theme.income))
-                    .cornerRadius(3, style: .continuous)
-                BarMark(x: .value("月", Double(item.month) + 0.2),
+                    .cornerRadius(2.5, style: .continuous)
+                BarMark(x: .value("月", Double(item.month) + 0.16),
                         y: .value("支出", item.expense.doubleValue),
-                        width: .fixed(14))
+                        width: .fixed(7))
                     .foregroundStyle(barColor(item.month, base: Theme.primary))
-                    .cornerRadius(3, style: .continuous)
+                    .cornerRadius(2.5, style: .continuous)
             }
             // 选中线用 ForEach 而不用 if：Chart 内容里的条件语句在部署目标低于 iOS 27 时有运行时崩溃风险
             // （iOS 27 Release Notes「Swift Charts」）；数组为空时什么都不画。
@@ -50,9 +80,11 @@ private struct SegmentValue: Identifiable {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
             }
         }
+        // 左右各留 0.4 个月宽的呼吸边距：1 月与 12 月的柱子不再贴边
+        .chartXScale(domain: 0.4...12.6)
         .chartXAxis {
-            // 12 根柱只标 6 个刻度，避免相邻两个月的标签挤在一起
-            AxisMarks(values: [1, 3, 5, 7, 9, 11].map { Double($0) }) { value in
+            // 首尾刻度齐全：1 月到 12 月，共 6 个刻度不重叠
+            AxisMarks(values: [1, 3, 5, 7, 9, 12].map { Double($0) }) { value in
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel {
                     if let m = value.as(Double.self) {
@@ -74,35 +106,67 @@ private struct SegmentValue: Identifiable {
         }
         .chartXSelection(value: $selectedMonth)
         .chartLegend(.hidden)
-        .frame(height: 220)
+        .frame(height: 230)
         .frame(maxWidth: .infinity)
     }
 
-    /// 月模式高亮当前查看月（双柱同用 primaryDark 强调）
+    /// 高亮月保持原色（100% 饱和），其余月降透明度；收支双色对比始终保留
     private func barColor(_ month: Int, base: Color) -> Color {
-        month == highlightMonth ? Theme.primaryDark : base
+        if highlightMonth <= 0 {
+            return base
+        }
+        return month == highlightMonth ? base : base.opacity(0.45)
     }
 
-    /// 图下方选中月摘要：「{m}月 支出 ¥x · 收入 ¥y · 结余 ±¥z」；月模式默认选中当前查看月
+    // MARK: - 选中月摘要卡（月份胶囊 + 支出 / 收入 / 结余 三等分）
+
     private var summaryLine: some View {
         let month = Int(selectedMonth ?? (highlightMonth > 0 ? Double(highlightMonth) : 1))
         let item = months.first(where: { $0.month == month })
         let income = item?.income ?? 0
         let expense = item?.expense ?? 0
         let balance = income - expense
-        let balanceText = (balance < 0 ? "−¥" : "+¥") + Money.format(balance.absolute)
-        return Text(
-            String(month) + "月 支出 ¥" + Money.format(expense)
-                + " · 收入 ¥" + Money.format(income)
-                + " · 结余 " + balanceText
-        ).privacyRedacted()
-        .font(.caption)
-        .monospacedDigit()
-        .foregroundColor(Theme.textMuted)
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
+        return HStack(alignment: .center, spacing: 10) {
+            Text(String(month) + "月")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.primary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Theme.primarySoft))
+            HStack(alignment: .center, spacing: 0) {
+                summaryCell("支出", "¥" + Money.format(expense), color: Theme.textHeading)
+                summaryCell("收入", "¥" + Money.format(income), color: Theme.income)
+                summaryCell(
+                    "结余",
+                    (balance < 0 ? "−¥" : "+¥") + Money.format(balance.absolute),
+                    color: balance < 0 ? Theme.danger : Theme.income
+                )
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .privacyRedacted()
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.insetBackground)
+        )
+    }
+
+    private func summaryCell(_ title: String, _ value: String, color: Color) -> some View {
+        VStack(alignment: .center, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+            Text(value)
+                .privacyRedacted()
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -151,7 +215,7 @@ private struct SegmentValue: Identifiable {
     // MARK: - 堆叠柱
 
     private var bars: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+        HStack(alignment: .bottom, spacing: 6) {
             ForEach(1...12, id: \.self) { month in
                 column(month)
             }
@@ -199,8 +263,10 @@ private struct SegmentValue: Identifiable {
     private var monthLabels: some View {
         HStack(spacing: 4) {
             ForEach(1...12, id: \.self) { month in
-                Text("\(String(month))月")
+                // 只标数字：两位数的「10月 / 11月 / 12月」在窄屏会折行
+                Text(String(month))
                     .font(.caption2)
+                    .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                     .frame(maxWidth: .infinity)
             }
@@ -243,6 +309,12 @@ private struct SegmentValue: Identifiable {
             }
             .privacyRedacted()
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.insetBackground)
+        )
         .padding(.top, 6)
     }
 

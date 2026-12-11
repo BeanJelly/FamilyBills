@@ -13,6 +13,8 @@ struct FlowRow: Identifiable, Hashable {
     let sub: String
     /// 收支行 = 分类图标键；转支行 = nil
     let icon: String?
+    /// 收支行 = 分类颜色；转支行 = nil
+    let color: String?
     let amount: Decimal
     let positive: Bool
     let isTransfer: Bool
@@ -125,6 +127,7 @@ final class AccountFlowModel {
                 label: entry.categoryName,
                 sub: joined.isEmpty ? (entry.type == .expense ? "日常支出" : "一份收入") : joined,
                 icon: entry.categoryIcon,
+                color: entry.categoryColor,
                 amount: entry.amount,
                 positive: entry.type == .income,
                 isTransfer: false
@@ -144,6 +147,7 @@ final class AccountFlowModel {
                 label: isOut ? "转至 " + transfer.inAccountName : "来自 " + transfer.outAccountName,
                 sub: joined.isEmpty ? fallback : joined,
                 icon: nil,
+                color: nil,
                 amount: isOut ? transfer.amount + (transfer.feeAmount ?? 0) : transfer.amount,
                 positive: transfer.inAccountId == accountID,
                 isTransfer: true
@@ -199,6 +203,12 @@ struct AccountFlowView: View {
         .background(Theme.pageBackground)
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 月份胶囊放导航栏中间（与账单 / 复盘页一致），头部卡不再浪费一整行
+            ToolbarItem(placement: .principal) {
+                MonthPicker(month: $model.month, allowFuture: false)
+            }
+        }
         .task(id: model.month) {
             await model.load(app)
         }
@@ -207,8 +217,7 @@ struct AccountFlowView: View {
     // MARK: - 头部卡
 
     private var headerCard: some View {
-        @Bindable var model = model
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
                 if let account = model.account {
                     CategoryIconView(name: account.icon, size: 22)
@@ -237,10 +246,6 @@ struct AccountFlowView: View {
                 Spacer(minLength: 8)
             }
             .privacyRedacted()
-            HStack {
-                Spacer(minLength: 0)
-                MonthPicker(month: $model.month, allowFuture: false)
-            }
             summaryGrid
         }
         .padding(16)
@@ -249,33 +254,33 @@ struct AccountFlowView: View {
 
     /// 四格：本月支出 / 本月收入 / 本月转入 / 本月转出
     private var summaryGrid: some View {
-        let cells: [(String, String)] = [
-            ("本月支出", "¥" + Money.format(model.entryTotals?.expense ?? 0)),
-            ("本月收入", "¥" + Money.format(model.entryTotals?.income ?? 0)),
-            ("本月转入", "+¥" + Money.format(model.transferIn)),
-            ("本月转出", "−¥" + Money.format(model.transferOut)),
+        let cells: [(String, String, Color)] = [
+            ("本月支出", "¥" + Money.format(model.entryTotals?.expense ?? 0), Theme.text),
+            ("本月收入", "¥" + Money.format(model.entryTotals?.income ?? 0), Theme.income),
+            ("本月转入", "+¥" + Money.format(model.transferIn), Theme.income),
+            ("本月转出", "−¥" + Money.format(model.transferOut), Theme.text),
         ]
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(cells.indices, id: \.self) { index in
-                    summaryCell(cells[index].0, value: cells[index].1)
+                    summaryCell(cells[index].0, value: cells[index].1, color: cells[index].2)
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
-                    summaryCell(cells[0].0, value: cells[0].1)
-                    summaryCell(cells[1].0, value: cells[1].1)
+                    summaryCell(cells[0].0, value: cells[0].1, color: cells[0].2)
+                    summaryCell(cells[1].0, value: cells[1].1, color: cells[1].2)
                 }
                 HStack(alignment: .top, spacing: 8) {
-                    summaryCell(cells[2].0, value: cells[2].1)
-                    summaryCell(cells[3].0, value: cells[3].1)
+                    summaryCell(cells[2].0, value: cells[2].1, color: cells[2].2)
+                    summaryCell(cells[3].0, value: cells[3].1, color: cells[3].2)
                 }
             }
         }
         .privacyRedacted()
     }
 
-    private func summaryCell(_ label: String, value: String) -> some View {
+    private func summaryCell(_ label: String, value: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(.caption2)
@@ -283,7 +288,7 @@ struct AccountFlowView: View {
             Text(value)
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
-                .foregroundColor(Theme.text)
+                .foregroundColor(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
         }
@@ -298,7 +303,7 @@ struct AccountFlowView: View {
     // MARK: - 流水列表
 
     private var flowList: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(model.dayGroups) { group in
                 dayGroupView(group)
             }
@@ -327,13 +332,13 @@ struct AccountFlowView: View {
                     .foregroundColor(Theme.textFaint)
             }
             .padding(.vertical, 6)
-            ForEach(group.rows) { row in
-                flowRowView(row)
+            ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
+                flowRowView(row, showSeparator: index > 0)
             }
         }
     }
 
-    private func flowRowView(_ row: FlowRow) -> some View {
+    private func flowRowView(_ row: FlowRow, showSeparator: Bool) -> some View {
         HStack(alignment: .center, spacing: 12) {
             flowIcon(row)
             VStack(alignment: .leading, spacing: 2) {
@@ -344,7 +349,8 @@ struct AccountFlowView: View {
                 Text(rowSub(row))
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Text((row.positive ? "+" : "−") + Money.format(row.amount))
@@ -353,15 +359,23 @@ struct AccountFlowView: View {
                 .foregroundColor(row.positive ? Theme.income : Theme.text)
         }
         .padding(.vertical, 9)
+        // 行间细分隔线：左缩进到文字起点（图标 18×1.7 + 间距 12 ≈ 43）
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+                .padding(.leading, 43)
+                .opacity(showSeparator ? 1 : 0)
+        }
         .privacyRedacted()
         .accessibilityElement(children: .combine)
     }
 
-    /// 收支行 = 分类图标；转支行 = 中性底双向箭头
+    /// 收支行 = 彩色分类图标；转支行 = 中性底双向箭头
     private func flowIcon(_ row: FlowRow) -> some View {
         Group {
             if let icon = row.icon {
-                CategoryIconView(name: icon, size: 18)
+                CategoryIconView(name: icon, color: row.color, size: 18)
             } else {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.system(size: 14, weight: .medium))

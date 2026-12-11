@@ -122,11 +122,6 @@ struct RecurringSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                EmptyView()
-            } header: {
-                Text("房贷、车贷等每月固定收支，到点自动记")
-            }
             if !model.loadError.isEmpty && model.items.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -163,6 +158,10 @@ struct RecurringSettingsView: View {
                     ForEach(model.visibleList) { item in
                         ruleRow(item)
                     }
+                } footer: {
+                    Text("房贷、车贷等每月固定收支，到点自动记")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
                 }
             }
         }
@@ -228,9 +227,10 @@ struct RecurringSettingsView: View {
 
     private func ruleRow(_ item: Recurring) -> some View {
         let status = RecurringMath.status(item)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                CategoryIconView(name: item.categoryIcon, color: item.categoryColor, size: 22)
+        // 左图标、右内容：副标题与标题左对齐，不再顶在图标下方
+        return HStack(alignment: .top, spacing: 12) {
+            CategoryIconView(name: item.categoryIcon, color: item.categoryColor, size: 20)
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(displayTitle(item))
                         .font(.body.weight(.semibold))
@@ -247,15 +247,15 @@ struct RecurringSettingsView: View {
                     if status == .completed {
                         StatusChip("已完结")
                     }
+                    Spacer(minLength: 8)
+                    amountText(item)
                 }
                 .lineLimit(1)
-                Spacer(minLength: 8)
-                amountText(item)
-            }
-            cycleLine(item, status: status)
-            datesLine(item)
-            if let progress = RecurringMath.progress(item) {
-                progressBlock(item, progress)
+                cycleLine(item, status: status)
+                datesLine(item)
+                if let progress = RecurringMath.progress(item) {
+                    progressBlock(item, progress)
+                }
             }
         }
         .padding(.vertical, 2)

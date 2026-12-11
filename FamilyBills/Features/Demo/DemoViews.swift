@@ -98,7 +98,7 @@ private struct DemoDayGroup: Identifiable {
                 .fill(Theme.borderLight)
                 .frame(height: 1)
             HStack(alignment: .top, spacing: 7) {
-                Image(systemName: "piggy.bank")
+                Image(systemName: "target")
                     .font(.system(size: 13))
                     .foregroundStyle(over ? Theme.danger : Theme.textSecondary)
                 Text("本月预算 " + Money.format(DemoData.budgetTotal) + "，已用 " + String(DemoData.budgetSpentPercent)

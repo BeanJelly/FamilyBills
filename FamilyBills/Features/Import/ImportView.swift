@@ -101,7 +101,7 @@ final class ImportModel {
         }
         let result = await CSVImportParser.parseInBackground(data)
         if result.format == .unknown {
-            app.toast.show("无法识别这份 CSV：请确认是微信/支付宝/随手记/钱迹导出，或本站导出的账单文件")
+            app.toast.show("无法识别这份 CSV：请确认是微信/支付宝/随手记/钱迹导出，或本应用导出的账单文件")
             return
         }
         if result.rows.isEmpty {
@@ -323,10 +323,12 @@ struct ImportView: View {
                         Image(systemName: "square.and.arrow.up")
                         Text("选择 CSV 文件")
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 Text("说明：中性资金流转（零钱通、余额宝转入等）会自动跳过；分类按名称自动匹配，匹配不到归入「其他」，导入后可再编辑。")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
@@ -334,7 +336,7 @@ struct ImportView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            sectionHeader("导入历史账单", caption: "微信 / 支付宝 / 随手记·钱迹 / 本站导出的 CSV")
+            sectionHeader("导入历史账单", caption: "微信 / 支付宝 / 随手记·钱迹 / 本应用导出的 CSV")
         }
     }
 
@@ -466,10 +468,12 @@ struct ImportView: View {
                         Image(systemName: "arrow.down.circle")
                         Text("导入 \(String(model.importableRows.count)) 条")
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .disabled(model.importableRows.isEmpty)
             }
         }
@@ -543,10 +547,12 @@ struct ImportView: View {
                             Image(systemName: "checkmark")
                             Text("去账单看看")
                                 .font(.body.weight(.semibold))
+                                .foregroundStyle(Theme.onPrimary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 40)
                     }
-                    .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                 }
             }
             .padding(.vertical, 4)

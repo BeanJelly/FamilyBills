@@ -325,6 +325,7 @@ struct SystemSettingsView: View {
     private func toggleRow(title: String, isOn: Binding<Bool>, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(title, isOn: isOn)
+                .tint(Theme.primary)
                 .disabled(model.isSaving)
             Text(hint)
                 .font(.caption)
@@ -367,10 +368,12 @@ struct SystemSettingsView: View {
                 }
                 Text(model.isSaving ? "保存中…" : "保存设置")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onPrimary)
             }
             .frame(maxWidth: .infinity, minHeight: 40)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(model.isSaving)
     }
 

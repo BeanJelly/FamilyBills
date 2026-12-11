@@ -86,6 +86,10 @@ enum Theme {
     static let creditTagBackground = dynamicColor(light: 0x7A6CA8, dark: 0xA99BD4,
                                                   lightAlpha: 0.16, darkAlpha: 0.18)
     static let beneficiaryChild = dynamicColor(light: 0x5F7D8C, dark: 0x8FB0BF)
+    // —— 主摘要大卡（SummaryCards）专用：沉稳深浅色渐变（暗黑模式不再荧光刺眼） ——
+    static let heroStart = dynamicColor(light: 0x0C6B52, dark: 0x0E4E3C)
+    static let heroEnd = dynamicColor(light: 0x0E7A5E, dark: 0x166A52)
+    static let onHero = Color.white
 
     /// 分类 / 账户颜色串 → 颜色；nil 或无法解析 → Theme.primary
     static func categoryColor(_ hex: String?) -> Color {

@@ -84,11 +84,11 @@ final class SettingsHomeModel {
                 Section("记账设置") {
                     navigationRow(.categories, icon: "square.grid.2x2", title: "分类管理", value: categoryCountText)
                     navigationRow(.tags, icon: "tag", title: "标签管理", value: "备注 #词 归集")
-                    navigationRow(.budget, icon: "wallet.pass.fill", title: "预算管理", value: budgetText)
+                    navigationRow(.budget, icon: "wallet.pass", title: "预算管理", value: budgetText)
                     navigationRow(.subscriptions, icon: "calendar", title: "订阅与日历", value: "固定支出 · 财务日历")
                     navigationRow(.recurring, icon: "repeat", title: "周期账单", value: recurringText)
-                    navigationRow(.accounts, icon: "creditcard.fill", title: "资金账户", value: accountText)
-                    navigationRow(.goals, icon: "piggy.bank", title: "储蓄目标", value: "共同存钱计划")
+                    navigationRow(.accounts, icon: "creditcard", title: "资金账户", value: accountText)
+                    navigationRow(.goals, icon: "target", title: "储蓄目标", value: "共同存钱计划")
                 }
                 Section("通用") {
                     navigationRow(.receivables, icon: "banknote", title: "待收回（报销）", value: nil)
@@ -139,6 +139,7 @@ final class SettingsHomeModel {
             }
         }
         .listStyle(.insetGrouped)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle("我的家庭")
         .toolbar {
             // 聊天、记一笔：导航栏右上角一组（示例模式下不显示）
@@ -244,8 +245,10 @@ final class SettingsHomeModel {
                                 .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(Theme.onPrimary)
                     }
-                    .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(model.isSavingProfile || nickname.wrappedValue == displayName)
                 }
                 .padding(.vertical, 4)

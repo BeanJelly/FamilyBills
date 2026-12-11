@@ -63,8 +63,8 @@ private final class FundFlowLayoutBox {
     @State private var layoutBox = FundFlowLayoutBox()
 
     private let nodeWidth: CGFloat = 10
-    private let nodeGap: CGFloat = 8
-    private let canvasHeight: CGFloat = 260
+    private let nodeGap: CGFloat = 10
+    private let canvasHeight: CGFloat = 280
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -84,7 +84,14 @@ private final class FundFlowLayoutBox {
             let layout = makeLayout(width: size.width, height: size.height)
             layoutBox.layout = layout
             for ribbon in layout.ribbons {
-                context.fill(ribbon.path(), with: .color(ribbon.color.opacity(0.3)))
+                // 选中色带高亮，其余降暗；未选择时统一中等透明度
+                let alpha: CGFloat
+                if let selected = selectedLinkIndex {
+                    alpha = ribbon.linkIndex == selected ? 0.62 : 0.18
+                } else {
+                    alpha = 0.32
+                }
+                context.fill(ribbon.path(), with: .color(ribbon.color.opacity(alpha)))
             }
             for column in layout.columns {
                 for node in column {
@@ -127,13 +134,19 @@ private final class FundFlowLayoutBox {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
             .privacyRedacted()
     }
 
     // MARK: - 布局计算
 
-    /// 三列横向占比（收入 / 账户 / 支出）
-    private let columnXs: [CGFloat] = [0.14, 0.5, 0.86]
+    /// 三列横向占比（收入 / 账户 / 支出）；左右列收进 22% / 78%，中文标签不再被画布边缘裁切
+    private let columnXs: [CGFloat] = [0.22, 0.5, 0.78]
 
     private func makeLayout(width: CGFloat, height: CGFloat) -> FundFlowLayout {
         let usableHeight = height - nodeGap * 2

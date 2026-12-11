@@ -241,7 +241,12 @@ private func paddedDay(_ day: Int) -> String {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.upcoming) { item in
+                    ForEach(Array(model.upcoming.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Theme.borderLight)
+                                .frame(height: 1)
+                        }
                         upcomingRow(item)
                     }
                 }
@@ -251,14 +256,7 @@ private func paddedDay(_ day: Int) -> String {
 
     private func upcomingRow(_ item: SubscriptionItem) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(String(item.categoryName.prefix(1)))
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(Theme.categoryColor(item.categoryColor))
-                .frame(width: 36, height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Theme.categoryColor(item.categoryColor).opacity(0.16))
-                )
+            CategoryIconView(name: item.categoryIcon, color: item.categoryColor, size: 18)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(item.categoryName)
@@ -401,16 +399,17 @@ private struct FinanceCalendar: View {
         if index < lead {
             Text("")
                 .font(.caption2)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
         } else {
             let day = index - lead + 1
             let date = month + "-" + paddedDay(day)
             let dayEvents = byDate[date] ?? []
-            VStack(alignment: .leading, spacing: 3) {
+            // 数字与圆点居中：不再挤在左上角；今日加粗 + 主色高亮
+            VStack(alignment: .center, spacing: 4) {
                 Text(String(day))
-                    .font(.caption2)
+                    .font(.caption2.weight(date == today ? .bold : .regular))
                     .monospacedDigit()
-                    .foregroundColor(Theme.textSecondary)
+                    .foregroundColor(date == today ? Theme.primary : Theme.textHeading)
                 HStack(alignment: .center, spacing: 4) {
                     ForEach(Array(dayEvents.prefix(4).enumerated()), id: \.offset) { _, event in
                         Circle()
@@ -420,7 +419,7 @@ private struct FinanceCalendar: View {
                 }
             }
             .padding(4)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(date == today ? Theme.primary.opacity(0.1) : Theme.insetBackground)
@@ -478,6 +477,9 @@ private struct FinanceCalendar: View {
                     Divider()
                     ForEach(events, id: \.self) { event in
                         HStack(alignment: .center, spacing: 10) {
+                            Circle()
+                                .fill(dotColor(event))
+                                .frame(width: 7, height: 7)
                             Text(dayLabel(event.date))
                                 .font(.caption)
                                 .monospacedDigit()

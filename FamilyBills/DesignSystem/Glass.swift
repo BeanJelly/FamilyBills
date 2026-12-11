@@ -21,13 +21,13 @@ extension View {
     /// 内容层实底卡面：Theme.panel 填充 + 细描边 + 轻阴影（不加 glassEffect）
     func cardSurface(radius: CGFloat = Theme.cardRadius) -> some View {
         background(
-            RoundedRectangle(cornerRadius: radius)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(Theme.panel)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: radius)
-                .strokeBorder(Theme.borderLight, lineWidth: 1)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Theme.border.opacity(0.75), lineWidth: 0.75)
         )
-        .shadow(color: Color.black.opacity(0.04), radius: 8, x: 0, y: 2)
+        .shadow(color: Color.black.opacity(0.045), radius: 10, x: 0, y: 3)
     }
 }

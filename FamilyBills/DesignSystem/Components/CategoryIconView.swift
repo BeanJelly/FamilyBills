@@ -26,7 +26,7 @@ enum CategorySymbols {
         case "banknote": return "banknote"
         case "smartphone": return "iphone"
         case "message-circle": return "message.fill"
-        case "piggy-bank": return "piggy.bank"
+        case "piggy-bank": return "target"
         case "landmark": return "building.columns.fill"
         case "plane": return "airplane"
         case "film": return "film.fill"
@@ -57,7 +57,7 @@ enum CategorySymbols {
             .foregroundColor(color == nil ? Theme.textSecondary : Color.white)
             .frame(width: side, height: side)
             .background(
-                RoundedRectangle(cornerRadius: size * 0.32)
+                RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
                     .fill(color == nil ? Theme.subtleBackground : Theme.categoryColor(color))
             )
             .accessibilityHidden(true)

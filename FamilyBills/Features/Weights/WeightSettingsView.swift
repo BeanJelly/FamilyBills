@@ -272,7 +272,12 @@ struct WeightSettingsView: View {
     private var metricsCard: some View {
         PanelCard(title: "关键指标") {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(memberSummaries) { summary in
+                ForEach(Array(memberSummaries.enumerated()), id: \.element.id) { index, summary in
+                    if index > 0 {
+                        Rectangle()
+                            .fill(Theme.borderLight)
+                            .frame(height: 1)
+                    }
                     memberSummary(summary)
                 }
             }
@@ -431,10 +436,12 @@ struct WeightSettingsView: View {
                         }
                         Text("记下")
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .disabled(model.isSaving || model.weightDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                 Text("重记同一天直接覆盖；改日期可补记历史")
                     .font(.caption2)
@@ -588,10 +595,12 @@ struct WeightSettingsView: View {
                 }
                 Text(myProfile == nil ? "保存" : "更新")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onPrimary)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(model.isProfileSaving)
     }
 
@@ -602,7 +611,7 @@ struct WeightSettingsView: View {
         let dates = dedupedDates
         PanelCard(title: "趋势", caption: "单位：kg") {
             if dates.count > 1 {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     legend
                     trendChart(dates: dates)
                 }
@@ -656,8 +665,10 @@ struct WeightSettingsView: View {
                         .foregroundStyle(.linearGradient(
                             colors: [series.color.opacity(0.25), .clear],
                             startPoint: .top, endPoint: .bottom))
+                    // 折线同样按成员分系列：否则两位成员的线首尾会硬连成一条大斜线
                     LineMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value.doubleValue))
+                             y: .value("体重", point.value.doubleValue),
+                             series: .value("成员", series.memberID))
                         .interpolationMethod(.catmullRom)
                         .lineStyle(StrokeStyle(lineWidth: 2.5))
                         .foregroundStyle(series.color)
@@ -668,6 +679,10 @@ struct WeightSettingsView: View {
                 }
             }
         }
+        // Y 轴不从 0 起步：54–90 kg 的区间才能舒展展开，趋势变化一目了然
+        .chartYScale(domain: .automatic(includesZero: false))
+        // 两侧各留 0.3 的边距，最右的数据点不贴边
+        .chartXScale(domain: -0.3...Double(max(dates.count - 1, 1)) + 0.3)
         .chartXAxis {
             AxisMarks(values: stride(from: 0, to: dates.count, by: 2).map { Double($0) }) { value in
                 AxisValueLabel {

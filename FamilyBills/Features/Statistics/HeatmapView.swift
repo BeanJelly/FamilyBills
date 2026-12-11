@@ -11,8 +11,8 @@ import SwiftUI
 
     @State private var selectedDate: String?
 
-    private let cellSize: CGFloat = 11
-    private let cellGap: CGFloat = 3
+    private let cellSize: CGFloat = 13
+    private let cellGap: CGFloat = 3.5
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -42,11 +42,17 @@ import SwiftUI
     @ViewBuilder
     private func cellView(_ cell: HeatCell) -> some View {
         if cell.inYear {
-            RoundedRectangle(cornerRadius: 2)
+            RoundedRectangle(cornerRadius: 3)
                 .fill(Theme.insetBackground)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 2)
+                    RoundedRectangle(cornerRadius: 3)
                         .fill(cellColor(level(for: cell.expense)))
+                )
+                .overlay(
+                    // 选中格子：细描边高亮
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(selectedDate == cell.date ? Theme.textHeading : Color.clear,
+                                      lineWidth: 1)
                 )
                 .frame(width: cellSize, height: cellSize)
                 .onTapGesture {
@@ -84,7 +90,14 @@ import SwiftUI
             .font(.caption)
             .monospacedDigit()
             .foregroundColor(Theme.textSecondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Capsule().fill(Theme.insetBackground)
+            )
             .privacyRedacted()
     }
 
@@ -107,10 +120,10 @@ import SwiftUI
 
     /// 与格子一致的色样（insetBackground 底 + 主色叠加）
     private func swatch(_ level: Int) -> some View {
-        RoundedRectangle(cornerRadius: 2)
+        RoundedRectangle(cornerRadius: 3)
             .fill(Theme.insetBackground)
             .overlay(
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: 3)
                     .fill(cellColor(level))
             )
             .frame(width: cellSize, height: cellSize)

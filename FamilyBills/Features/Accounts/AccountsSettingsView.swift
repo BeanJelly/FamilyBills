@@ -114,6 +114,8 @@ struct AccountsSettingsView: View {
                 EmptyView()
             } header: {
                 Text("微信、支付宝、银行卡…按账户看余额")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
             }
             if let offlineSince = model.offlineSince {
                 Section {
@@ -219,10 +221,13 @@ struct AccountsSettingsView: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 8)
                 accountBalance(account)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textFaint)
             }
             .padding(.vertical, 2)
             .contentShape(Rectangle())
@@ -291,7 +296,8 @@ struct AccountsSettingsView: View {
             parts.append("期初 " + Money.signed(account.initialBalance))
         }
         if let reconciledAt = account.lastReconciledAt {
-            parts.append("对账 " + LedgerDate.timestamp(reconciledAt))
+            // 简短对账时间（今年 → "12-11 14:06"），完整时间戳会挤掉账单日信息
+            parts.append("对账 " + LedgerDate.shortStamp(reconciledAt))
         }
         return parts.joined(separator: " · ")
     }

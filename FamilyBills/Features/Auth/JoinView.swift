@@ -161,9 +161,11 @@ import SwiftUI
                 Text(joiningExisting ? "正在加入…" : "以 " + nicknameText + " 加入这个家")
                     .font(.body.weight(.semibold))
             }
+            .foregroundStyle(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(joiningExisting || busy)
         if !existingError.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
@@ -238,9 +240,11 @@ import SwiftUI
                 Text(busy ? "正在加入…" : "加入我们的家")
                     .font(.body.weight(.semibold))
             }
+            .foregroundStyle(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(busy)
     }
 

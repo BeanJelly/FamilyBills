@@ -332,7 +332,7 @@ final class EntryDetailModel {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.bottom, 32)
             }
             .background(Theme.pageBackground)
             .navigationTitle("账目详情")
@@ -348,9 +348,18 @@ final class EntryDetailModel {
                     .disabled(model.deleting)
                     .accessibilityLabel("关闭详情")
                 }
+                if !model.isSpecial {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("编辑") {
+                            model.editEntry(app)
+                        }
+                        .disabled(model.deleting || model.isLoadingDetail)
+                    }
+                }
             }
         }
-        .presentationDetents([.medium, .large])
+        // 默认以大弹层打开；下拉可收到半屏
+        .presentationDetents([.large, .medium])
         .interactiveDismissDisabled(model.deleting)
         .task {
             await model.prepare(app)
@@ -512,7 +521,7 @@ final class EntryDetailModel {
                 if model.deleting {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(Color.white)
+                        .tint(Theme.danger)
                 } else {
                     Image(systemName: "trash")
                         .font(.footnote)
@@ -525,9 +534,9 @@ final class EntryDetailModel {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.danger)
+                .fill(Theme.dangerBackground)
         )
-        .foregroundColor(Color.white)
+        .foregroundColor(Theme.danger)
         .disabled(model.deleting || model.isLoadingDetail)
     }
 
@@ -560,6 +569,7 @@ final class EntryDetailModel {
                 if model.isLoadingDetail {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(Theme.onPrimary)
                 } else {
                     Image(systemName: "pencil")
                         .font(.footnote)
@@ -572,9 +582,9 @@ final class EntryDetailModel {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.primarySoft)
+                .fill(Theme.primary)
         )
-        .foregroundColor(Theme.primary)
+        .foregroundColor(Theme.onPrimary)
         .disabled(model.deleting || model.isLoadingDetail)
     }
 }

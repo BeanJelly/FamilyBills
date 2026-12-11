@@ -131,6 +131,7 @@ final class ReceivablesModel {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacing) {
                 summaryCard
+                filterBar
                 content
             }
             .padding(.horizontal, 16)
@@ -140,17 +141,6 @@ final class ReceivablesModel {
         .background(Theme.pageBackground)
         .navigationTitle(Route.receivables.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                kindPicker
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                progressPicker
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                overdueButton
-            }
-        }
         .task {
             await model.load(app)
         }
@@ -171,45 +161,112 @@ final class ReceivablesModel {
         }
     }
 
-    // MARK: - 筛选工具栏
+    // MARK: - 筛选胶囊条（导航栏放不下 3 个筛选控件，改为列表内的横向滚动胶囊）
 
-    private var kindPicker: some View {
-        Picker("类型", selection: Binding(
-            get: { model.kindFilter },
-            set: { model.kindFilter = $0 }
-        )) {
-            Text("全部类型").tag("")
-            Text("报销").tag(APIConstants.receivableReimbursement)
-            Text("代垫").tag(APIConstants.receivableAdvance)
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                kindFilterCapsule
+                progressFilterCapsule
+                overdueCapsule
+            }
         }
-        .pickerStyle(.menu)
     }
 
-    private var progressPicker: some View {
-        Picker("进度", selection: Binding(
-            get: { model.progressFilter },
-            set: { model.progressFilter = $0 }
-        )) {
-            Text("未收齐（进行中）").tag("open")
-            Text("未收回").tag("pending")
-            Text("部分收回").tag("partial")
-            Text("已收齐").tag("settled")
-            Text("已取消").tag("cancelled")
-            Text("全部").tag("all")
+    /// 筛选胶囊：面板底 + 细描边；选中态主色浅底 + 主色字
+    private func filterCapsuleLabel(_ text: String, selected: Bool,
+                                    systemImage: String?, showsChevron: Bool) -> some View {
+        HStack(spacing: 5) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.footnote)
+            }
+            Text(text)
+                .font(.footnote.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            if showsChevron {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
         }
-        .pickerStyle(.menu)
+        .foregroundStyle(selected ? Theme.primary : Theme.textSecondary)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(
+            Capsule().fill(selected ? Theme.primarySoft : Theme.panel)
+        )
+        .overlay(
+            Capsule().strokeBorder(selected ? Theme.primary : Theme.border, lineWidth: 1)
+        )
     }
 
-    /// 「只看逾期」Toggle 样式按钮
-    private var overdueButton: some View {
+    private var kindFilterCapsule: some View {
+        Menu {
+            Picker("类型", selection: Binding(
+                get: { model.kindFilter },
+                set: { model.kindFilter = $0 }
+            )) {
+                Text("全部类型").tag("")
+                Text("报销").tag(APIConstants.receivableReimbursement)
+                Text("代垫").tag(APIConstants.receivableAdvance)
+            }
+        } label: {
+            filterCapsuleLabel(kindLabel, selected: !model.kindFilter.isEmpty,
+                               systemImage: nil, showsChevron: true)
+        }
+    }
+
+    private var progressFilterCapsule: some View {
+        Menu {
+            Picker("进度", selection: Binding(
+                get: { model.progressFilter },
+                set: { model.progressFilter = $0 }
+            )) {
+                Text("未收齐（进行中）").tag("open")
+                Text("未收回").tag("pending")
+                Text("部分收回").tag("partial")
+                Text("已收齐").tag("settled")
+                Text("已取消").tag("cancelled")
+                Text("全部").tag("all")
+            }
+        } label: {
+            filterCapsuleLabel(progressLabel, selected: model.progressFilter != "open",
+                               systemImage: nil, showsChevron: true)
+        }
+    }
+
+    /// 「只看逾期」开关胶囊
+    private var overdueCapsule: some View {
         Button {
             model.overdueOnly.toggle()
         } label: {
-            Label("只看逾期",
-                  systemImage: model.overdueOnly
-                      ? "line.3.horizontal.decrease.circle.fill"
-                      : "line.3.horizontal.decrease.circle")
-                .foregroundColor(model.overdueOnly ? Theme.danger : Theme.textSecondary)
+            filterCapsuleLabel("只看逾期",
+                               selected: model.overdueOnly,
+                               systemImage: model.overdueOnly
+                                   ? "line.3.horizontal.decrease.circle.fill"
+                                   : "line.3.horizontal.decrease.circle",
+                               showsChevron: false)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var kindLabel: String {
+        switch model.kindFilter {
+        case APIConstants.receivableReimbursement: return "报销"
+        case APIConstants.receivableAdvance: return "代垫"
+        default: return "全部类型"
+        }
+    }
+
+    private var progressLabel: String {
+        switch model.progressFilter {
+        case "open": return "未收齐（进行中）"
+        case "pending": return "未收回"
+        case "partial": return "部分收回"
+        case "settled": return "已收齐"
+        case "cancelled": return "已取消"
+        default: return "全部"
         }
     }
 
@@ -285,12 +342,15 @@ final class ReceivablesModel {
             )
         } else if !model.items.isEmpty {
             // 懒加载：待收回会越翻越多，普通 VStack 每翻一页都要把全部行重新排版
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(model.items) { item in
                     Button {
                         selectedItem = item
                     } label: {
                         receivableRow(item)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .cardSurface()
                     }
                     .buttonStyle(.plain)
                     .foregroundColor(Theme.text)
@@ -361,14 +421,17 @@ final class ReceivablesModel {
             VStack(alignment: .trailing, spacing: 4) {
                 progressChip(item)
                 if let expectedOn = item.expectedOn {
-                    Text(expectedOn)
+                    Text("约定 " + expectedOn)
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
                 }
             }
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundColor(Theme.textFaint)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .privacyRedacted()
     }

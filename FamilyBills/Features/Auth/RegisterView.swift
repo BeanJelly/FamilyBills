@@ -179,9 +179,11 @@ import SwiftUI
                 Text(busy ? "正在创建…" : "创建我们的账本")
                     .font(.body.weight(.semibold))
             }
+            .foregroundStyle(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(busy)
     }
 

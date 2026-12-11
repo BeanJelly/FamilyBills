@@ -205,7 +205,8 @@ import SwiftUI
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
-                .padding(.bottom, 10)
+                // 底部留足避让：有未读时「↓ 查看未读消息」悬浮胶囊不再压住图片消息卡片
+                .padding(.bottom, chat.unread > 0 ? 60 : 18)
             }
             .overlay(alignment: .bottom) {
                 jumpToUnreadButton(chat, proxy: proxy)
@@ -369,26 +370,41 @@ import SwiftUI
 
     // MARK: - 输入区
 
+    /// 输入区：附件 + 输入框 + 发送整合为单行主栏，字数计数只在有草稿时出现，减少底栏占高
     private func composer(_ chat: ChatStore, draft: Binding<String>) -> some View {
         VStack(spacing: 9) {
             if !chat.attachmentDrafts.isEmpty {
                 uploadList(chat)
             }
-            TextField("和对方说点什么…", text: draft)
-                .submitLabel(.send)
-                .onSubmit {
-                    sendDraft(chat)
-                }
-                .disabled(chat.state?.available != true)
-                .font(.subheadline)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.insetBackground))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-            composeActions(chat)
+            HStack(alignment: .center, spacing: 8) {
+                ChatAttachmentPicker(
+                    disabled: !canPickAttachments(chat),
+                    onError: { message in
+                        chat.error = message
+                    },
+                    onFiles: { files in
+                        Task { await chat.addAttachments(app, files: files) }
+                    })
+                TextField("和对方说点什么…", text: draft)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        sendDraft(chat)
+                    }
+                    .disabled(chat.state?.available != true)
+                    .font(.subheadline)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.insetBackground))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Theme.border, lineWidth: 1)
+                    )
+                sendButton(chat)
+            }
+            if chat.draft.count > 0 {
+                counter(chat)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -415,41 +431,17 @@ import SwiftUI
         }
     }
 
-    private func composeActions(_ chat: ChatStore) -> some View {
-        HStack(spacing: 8) {
-            ChatAttachmentPicker(
-                disabled: !canPickAttachments(chat),
-                onError: { message in
-                    chat.error = message
-                },
-                onFiles: { files in
-                    Task { await chat.addAttachments(app, files: files) }
-                })
-            Spacer(minLength: 8)
-            counter(chat)
-            sendButton(chat)
-        }
-    }
-
     private func canPickAttachments(_ chat: ChatStore) -> Bool {
         chat.state?.available == true && chat.attachmentsEnabled && chat.attachmentDrafts.count < 5
     }
 
-    /// 右下角计数：有草稿字数时显示 n/2000（超长变红），否则显示附件上限提示
+    /// 右下角计数：n/2000，超长变红（只在有草稿时显示）
     private func counter(_ chat: ChatStore) -> some View {
         let length = chat.draft.count
-        return Group {
-            if length > 0 {
-                Text("\(String(length))/\(String(chat.maxDraftLength))")
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundColor(length > chat.maxDraftLength ? Theme.danger : Theme.textMuted)
-            } else {
-                Text("单个附件 ≤20 MB")
-                    .font(.caption2)
-                    .foregroundColor(Theme.textMuted)
-            }
-        }
+        return Text("\(String(length))/\(String(chat.maxDraftLength))")
+            .font(.caption2)
+            .monospacedDigit()
+            .foregroundColor(length > chat.maxDraftLength ? Theme.danger : Theme.textMuted)
     }
 
     private func sendButton(_ chat: ChatStore) -> some View {
@@ -462,8 +454,10 @@ import SwiftUI
                 Text("发送")
                     .font(.footnote.weight(.semibold))
             }
+            .foregroundStyle(Theme.onPrimary)
         }
         .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(!chat.canSend)
         .accessibilityLabel("发送消息")
     }

@@ -32,9 +32,11 @@ import SwiftUI
                 } label: {
                     Text("用面容 ID / 密码解锁")
                         .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
                         .padding(.horizontal, 10)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .padding(.top, 6)
             }
             .padding(.horizontal, 24)

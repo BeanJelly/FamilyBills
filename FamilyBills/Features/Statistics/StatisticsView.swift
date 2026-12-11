@@ -73,6 +73,8 @@ import SwiftUI
             .padding(.horizontal, 16)
             .padding(.top, 8)
         }
+        // 底部避让：内容不再被 TabBar / 下滑折叠的 TabBar 挡住
+        .contentMargins(.bottom, 96, for: .scrollContent)
     }
 
     // MARK: - 导航栏
@@ -256,48 +258,58 @@ import SwiftUI
 
     private var summarySection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let discount = model.current?.totals.discountTotal, discount > 0 {
-                Text("本期优惠券抵扣 ¥" + Money.format(discount))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundColor(Theme.income)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .privacyRedacted()
-            }
             SummaryCards(
                 totals: model.current?.totals,
                 pending: model.pending,
                 expenseLabel: model.scopeLabel(app) + "支出"
             )
             if model.current != nil && !model.pending {
-                metaRow
+                metaCard
             }
             budgetBar
             consumptionDetail
         }
     }
 
+    /// 摘要卡下方：第一行环比 / 同比变化，第二行优惠券抵扣胶囊 + 笔数 + 日均（双行不再挤缩）
     @ViewBuilder
-    private var metaRow: some View {
-        HStack(spacing: 14) {
-            deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
-            deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
-            deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
-            if let count = model.current?.totals.count, count > 0 {
-                Text("\(String(count)) 笔")
+    private var metaCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if model.monthDelta != nil || model.yearDelta != nil || model.customDelta != nil {
+                HStack(spacing: 14) {
+                    deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
+                    deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
+                    deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
+                }
             }
-            if let dailyAvg = model.dailyAvg {
-                Text("日均 ¥" + Money.format(dailyAvg)).privacyRedacted()
+            HStack(spacing: 10) {
+                if let discount = model.current?.totals.discountTotal, discount > 0 {
+                    Text("本期优惠券抵扣 ¥" + Money.format(discount))
+                        .privacyRedacted()
+                        .font(.caption)
+                        .monospacedDigit()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.insetBackground))
+                        .foregroundColor(Theme.income)
+                        .lineLimit(1)
+                }
+                if let count = model.current?.totals.count, count > 0 {
+                    Text("\(String(count)) 笔")
+                }
+                if let dailyAvg = model.dailyAvg {
+                    Text("日均 ¥" + Money.format(dailyAvg)).privacyRedacted()
+                }
+                Spacer(minLength: 0)
             }
         }
         .font(.caption)
         .monospacedDigit()
         .foregroundColor(Theme.textMuted)
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 2)
-        .privacyRedacted()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .cardSurface(radius: Theme.chipRadius)
     }
 
     @ViewBuilder
@@ -649,7 +661,7 @@ import SwiftUI
                         color: Theme.textSecondary)
             compareDeltaCell(category)
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Theme.borderLight)
@@ -683,6 +695,8 @@ import SwiftUI
             .font(.caption)
             .monospacedDigit()
             .foregroundColor(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.78)
             .frame(maxWidth: .infinity, alignment: alignment)
     }
 
@@ -801,18 +815,27 @@ import SwiftUI
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
+            .overlay(alignment: .top) {
+                // 非首行加细分隔线，缩进与文字对齐
+                if index > 0 {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                        .padding(.leading, 29)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .privacyRedacted()
     }
 
-    /// 环比小字：+¥x / −¥x（消费口径，1 月或无数据不显示）
+    /// 环比小字：「较上月 +¥x / −¥x」（消费口径，1 月或无数据不显示）
     @ViewBuilder
     private func rankingDelta(_ category: CategoryTotal) -> some View {
         if let delta = model.trendDelta(categoryID: category.categoryId) {
-            Text((delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute))
+            Text("较上月 " + (delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute))
                 .font(.caption2)
                 .monospacedDigit()
                 .foregroundStyle(delta.up ? Theme.danger : Theme.income)
@@ -925,20 +948,22 @@ import SwiftUI
         if let segments = model.beneficiarySegments(app) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // 成员行与「钱为谁花」之间拉开层级：小标题用次级标题字重
                     Text("钱为谁花")
-                        .font(.caption)
-                        .foregroundColor(Theme.textMuted)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textHeading)
                     Text("点击查看明细")
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 14)
+                .padding(.top, 16)
                 BeneficiaryTrackView(segments: segments) { segment in
                     model.beneficiarySelection = segment
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 6)], spacing: 6) {
-                    ForEach(segments) { segment in
+                    // 图例按金额降序，先看到大头
+                    ForEach(segments.sorted { $0.amount > $1.amount }) { segment in
                         beneficiaryLegendItem(segment)
                     }
                 }
@@ -971,8 +996,8 @@ import SwiftUI
                     .font(.caption2)
                     .foregroundColor(Theme.textMuted)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 9)
                     .fill(Theme.subtleBackground)
@@ -1006,7 +1031,9 @@ import SwiftUI
             ForEach(items.indices, id: \.self) { index in
                 let isSelected = selection == index
                 Button {
-                    selection = index
+                    withAnimation(.snappy) {
+                        selection = index
+                    }
                 } label: {
                     Text(items[index])
                         .font(.caption)
@@ -1015,11 +1042,13 @@ import SwiftUI
                         .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
+                        // frame 在 background 之前：白底胶囊撑满整段，而不是只包住文字宽度
+                        .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 34)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(isSelected ? Theme.panel : Color.clear)
                         )
-                        .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 30)
+                        .shadow(color: Color.black.opacity(isSelected ? 0.06 : 0), radius: 2, x: 0, y: 1)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

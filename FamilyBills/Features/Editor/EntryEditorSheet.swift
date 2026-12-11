@@ -105,20 +105,31 @@ import SwiftUI
                     }
                     AmountInputView(model: model)
                     if model.isTransfer {
-                        transferRows(model)
+                        // 转账模式：转出 / 转入 / 手续费 / 经手人 收进一张卡
+                        detailCard {
+                            transferRows(model)
+                        }
                     } else {
                         CategoryGridView(model: model)
-                        MemberPicker(
-                            title: model.type == .expense ? "支出人" : "收款人",
-                            selection: memberBinding(model),
-                            members: app.session.members
-                        )
-                    }
-                    if !model.isTransfer && !model.isEditing {
-                        DetailsDisclosure(model: model)
-                    }
-                    if model.detailsVisible {
-                        detailsRows(model)
+                        // 详情卡：经手人 + 详情展开开关 + 详情行，项与项之间细线分隔
+                        detailCard {
+                            MemberPicker(
+                                title: model.type == .expense ? "支出人" : "收款人",
+                                selection: memberBinding(model),
+                                members: app.session.members
+                            )
+                            Divider()
+                            if model.isEditing {
+                                // 编辑模式：详情行直接平铺（无展开开关）
+                                detailsRows(model)
+                            } else {
+                                DetailsDisclosure(model: model)
+                                if model.detailsVisible {
+                                    Divider()
+                                    detailsRows(model)
+                                }
+                            }
+                        }
                     }
                     noteSection(model)
                     if !model.fieldHint.isEmpty {
@@ -133,8 +144,9 @@ import SwiftUI
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, 16)
+                .padding(.bottom, 28)
             }
+            .background(Theme.pageBackground)
             .safeAreaInset(edge: .bottom) {
                 saveBar(model)
             }
@@ -155,12 +167,6 @@ import SwiftUI
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button(model.savedOnce ? "完成" : "取消") {
-                        model.requestClose()
-                    }
-                    .disabled(model.isSaving)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
                         model.requestClose()
                     }
                     .disabled(model.isSaving)
@@ -196,9 +202,19 @@ import SwiftUI
         }
     }
 
-    /// 转账行：转出 / 转入账户、手续费（选填）、经手人
+    /// 实底卡片：编辑器下半区的表单行装进卡面，项与项之间用细线分隔
+    @MainActor private func detailCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    /// 转账行：转出 / 转入账户、手续费（选填）、经手人（项间细线分隔）
     @MainActor private func transferRows(_ model: EntryEditorModel) -> some View {
-        VStack(alignment: .leading, spacing: Theme.spacing) {
+        VStack(alignment: .leading, spacing: 12) {
             AccountPicker(
                 title: "转出账户",
                 selection: Binding(
@@ -209,6 +225,7 @@ import SwiftUI
                 allowNone: false,
                 includeArchivedIDs: archivedEditingIDs(model)
             )
+            Divider()
             AccountPicker(
                 title: "转入账户",
                 selection: Binding(
@@ -219,10 +236,12 @@ import SwiftUI
                 allowNone: false,
                 includeArchivedIDs: archivedEditingIDs(model)
             )
+            Divider()
             AmountField("手续费（选填）", text: Binding(
                 get: { model.feeAmount },
                 set: { model.feeAmount = String($0.prefix(11)) }
             ), placeholder: "0.00（无则留空）")
+            Divider()
             MemberPicker(title: "经手人", selection: memberBinding(model), members: app.session.members)
         }
     }
@@ -310,19 +329,20 @@ import SwiftUI
         .buttonStyle(.plain)
     }
 
-    /// 优惠券（支出，选填）与备注（≤ 200 字 + 计数 + 高频备注胶囊）
+    /// 优惠券（支出，选填）单独一张卡；备注（≤ 200 字 + 计数 + 高频备注胶囊）单独一张卡，
+    /// 高频胶囊放在「备注」标题下方，不再紧贴优惠券引起误解
     @MainActor private func noteSection(_ model: EntryEditorModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.spacing) {
             if model.type == .expense {
                 AmountField("优惠券（选填）", text: Binding(
                     get: { model.discountAmount },
                     set: { model.discountAmount = String($0.prefix(11)) }
                 ), placeholder: "如 5.00")
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface()
             }
-            VStack(alignment: .leading, spacing: 8) {
-                if model.type == .expense && !model.quickTags.isEmpty {
-                    QuickTagRow(model: model)
-                }
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "text.alignleft")
                         .font(.footnote)
@@ -333,6 +353,9 @@ import SwiftUI
                     Text("选填")
                         .font(.caption)
                         .foregroundStyle(Theme.textMuted)
+                }
+                if model.type == .expense && !model.quickTags.isEmpty {
+                    QuickTagRow(model: model)
                 }
                 TextField(
                     model.isTransfer ? "比如：还信用卡、给对方转零花钱" : "比如：周末一起去超市买菜",
@@ -352,6 +375,9 @@ import SwiftUI
                     .font(.caption2)
                     .foregroundStyle(Theme.textFaint)
             }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardSurface()
         }
     }
 
@@ -390,8 +416,10 @@ import SwiftUI
                 Text(model.saveButtonTitle)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(Theme.onPrimary)
         }
         .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(model.isSaving || (!model.isTransfer && model.categoryList.isEmpty))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

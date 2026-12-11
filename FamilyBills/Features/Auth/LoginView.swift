@@ -210,9 +210,11 @@ import UIKit
                 Text(busy ? "正在登录…" : "进入小家账本")
                     .font(.body.weight(.semibold))
             }
+            .foregroundStyle(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass(.regular.tint(Theme.primary)))
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(busy || username.isEmpty || password.isEmpty)
     }
 

@@ -94,7 +94,7 @@ import SwiftUI
                 VStack(alignment: .leading, spacing: 9) {
                     bodyText(Text("付款人 = 这笔钱实际谁掏的；归属 = 这笔账算") + heading("家庭公共") + Text("，还是某个人自己的。"))
                     bodyText(Text("默认归属家庭公共，日常开销不用改；给个人的开支（比如一方的爱好）在记账详情里改成对应成员，统计页「钱为谁花」就会分开算。"))
-                    tipText(heading("金色 / 玫色") + Text("首字标记代表两位成员（第一位金色、第二位玫色），全站一致。"))
+                    tipText(heading("金色 / 玫色") + Text("首字标记代表两位成员（第一位金色、第二位玫色），全局一致。"))
                 }
         })
     }
@@ -126,11 +126,11 @@ import SwiftUI
     // MARK: - iOS 快捷指令
 
     private var shortcutCard: some View {
-        PanelCard(title: "iOS 快捷指令：拍照自动记账", systemImage: "camera", content: {
+        PanelCard(title: "iOS 快捷指令：拍照自动记账", systemImage: "bolt.circle", content: {
                 VStack(alignment: .leading, spacing: 9) {
-                    stepRow(1, heading("生成 Token") + Text("：到「我的 → 修改密码与 API 令牌」生成一个 API Token。"))
+                    stepRow(1, heading("生成 Token") + Text("：到「我的 → 账号与安全」生成一个 API Token。"))
                     stepRow(2, heading("配置快捷指令") + Text("：在 iPhone 的「快捷指令」App 里配置拍照识别。"))
-                    stepRow(3, heading("拍照记账") + Text("：拍下小票即可自动入账，不用打开网页。"))
+                    stepRow(3, heading("拍照记账") + Text("：拍下小票即可自动入账，不用打开 App。"))
                     tipText(Text("识别结果会先给你确认再入账，不会静默记账。"))
                 }
         })

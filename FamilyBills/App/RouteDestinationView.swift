@@ -7,45 +7,49 @@ import SwiftUI
     let route: Route
 
     var body: some View {
-        switch route {
-        case .review(let initialMonth):
-            ReviewView(initialMonth: initialMonth)
-        case .report(let year):
-            ReportView(year: year)
-        case .netWorth:
-            NetWorthView()
-        case .accountFlow(let accountID):
-            AccountFlowView(accountID: accountID)
-        case .family:
-            FamilySettingsView()
-        case .categories:
-            CategorySettingsView()
-        case .tags:
-            TagsSettingsView()
-        case .budget:
-            BudgetSettingsView()
-        case .subscriptions:
-            SubscriptionsView()
-        case .recurring:
-            RecurringSettingsView()
-        case .accounts:
-            AccountsSettingsView()
-        case .goals:
-            GoalSettingsView()
-        case .receivables:
-            ReceivablesView()
-        case .trash:
-            TrashView()
-        case .importCSV:
-            ImportView()
-        case .weight:
-            WeightSettingsView()
-        case .security:
-            SecuritySettingsView()
-        case .system:
-            SystemSettingsView()
-        case .help:
-            HelpView()
+        Group {
+            switch route {
+            case .review(let initialMonth):
+                ReviewView(initialMonth: initialMonth)
+            case .report(let year):
+                ReportView(year: year)
+            case .netWorth:
+                NetWorthView()
+            case .accountFlow(let accountID):
+                AccountFlowView(accountID: accountID)
+            case .family:
+                FamilySettingsView()
+            case .categories:
+                CategorySettingsView()
+            case .tags:
+                TagsSettingsView()
+            case .budget:
+                BudgetSettingsView()
+            case .subscriptions:
+                SubscriptionsView()
+            case .recurring:
+                RecurringSettingsView()
+            case .accounts:
+                AccountsSettingsView()
+            case .goals:
+                GoalSettingsView()
+            case .receivables:
+                ReceivablesView()
+            case .trash:
+                TrashView()
+            case .importCSV:
+                ImportView()
+            case .weight:
+                WeightSettingsView()
+            case .security:
+                SecuritySettingsView()
+            case .system:
+                SystemSettingsView()
+            case .help:
+                HelpView()
+            }
         }
+        // 二级推入页一律隐藏底部 TabBar（长页内容 / 头像 / 标题不被悬浮 TabBar 遮挡）
+        .toolbar(.hidden, for: .tabBar)
     }
 }

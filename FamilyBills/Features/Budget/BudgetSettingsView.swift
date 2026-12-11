@@ -338,7 +338,9 @@ struct BudgetSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
-                .disabled(model.isSaving || model.isLoading)
+                // 默认预算层没有「上/下一个月」可切：禁用并弱化，消除误导
+                .opacity(model.scope.isEmpty ? 0.35 : 1)
+                .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
                 scopeChip(model.scope.isEmpty ? "按月设置" : model.scope, active: !model.scope.isEmpty) {
                     requestScope(model.currentMonth)
                 }
@@ -351,7 +353,8 @@ struct BudgetSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
-                .disabled(model.isSaving || model.isLoading)
+                .opacity(model.scope.isEmpty ? 0.35 : 1)
+                .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
             }
         }
     }
@@ -500,7 +503,12 @@ struct BudgetSettingsView: View {
                     .disabled(model.isSaving)
                 }
             }
-            ForEach(model.categoryBudgets, id: \.categoryId) { row in
+            ForEach(Array(model.categoryBudgets.enumerated()), id: \.element.categoryId) { index, row in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
                 budgetRow(row)
             }
             if model.addingCategory {
@@ -603,10 +611,12 @@ struct BudgetSettingsView: View {
                 Text(model.isSaving
                      ? "保存中…"
                      : (model.scope.isEmpty ? "保存默认预算" : "保存 " + model.scope + " 预算"))
+                    .foregroundStyle(Theme.onPrimary)
             }
             .frame(maxWidth: .infinity, minHeight: 40)
         }
         .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(model.isSaving || model.isLoading)
     }
 }

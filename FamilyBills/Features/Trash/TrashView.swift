@@ -265,7 +265,7 @@ final class TrashModel {
     var body: some View {
         List {
             subtitleRow
-            filterRows
+            filterCardRow
             countRow
             contentRows
         }
@@ -306,24 +306,17 @@ final class TrashModel {
     // MARK: - 头部与筛选
 
     private var subtitleRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("误删的账目可随时恢复。")
-                    .font(.footnote)
-                    .foregroundColor(Theme.textMuted)
-            }
-            Spacer(minLength: 12)
-            Image(systemName: "trash")
-                .font(.system(size: 22))
-                .foregroundColor(Theme.textFaint)
-                .accessibilityHidden(true)
-        }
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 4, trailing: 16))
+        Text("误删的账目可随时恢复。")
+            .font(.footnote)
+            .foregroundColor(Theme.textMuted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 4, trailing: 16))
     }
 
-    private var filterRows: some View {
-        Group {
+    /// 三个筛选整合进一张圆角卡片，避免通栏白底的样式断裂
+    private var filterCardRow: some View {
+        VStack(spacing: 0) {
             pickerRow("收支类型") {
                 Picker("收支类型", selection: Binding(
                     get: { model.typeSentinel },
@@ -334,7 +327,9 @@ final class TrashModel {
                     Text("收入").tag(2)
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
+            Divider()
             pickerRow("收付款人") {
                 Picker("收付款人", selection: Binding(
                     get: { model.memberFilter },
@@ -346,7 +341,9 @@ final class TrashModel {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
+            Divider()
             pickerRow("删除人") {
                 Picker("删除人", selection: Binding(
                     get: { model.deleterFilter },
@@ -358,10 +355,14 @@ final class TrashModel {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .cardSurface()
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
 
     private func pickerRow(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
@@ -372,6 +373,7 @@ final class TrashModel {
             Spacer(minLength: 12)
             picker()
         }
+        .padding(.vertical, 8)
         .frame(minHeight: 40)
     }
 
@@ -435,11 +437,14 @@ final class TrashModel {
                     Task { await model.openDetail(app, entry: entry) }
                 } label: {
                     TrashRow(entry: entry)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 4)
+                        .cardSurface()
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(Theme.text)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
             if model.hasMore {
                 Button {
@@ -489,7 +494,7 @@ final class TrashModel {
                 Text(entry.occurredOn + " " + entry.timeText + " · " + (entry.noteText.isEmpty ? "无备注" : entry.noteText))
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 Text(metaLine)
                     .font(.caption2)
                     .foregroundColor(Theme.textFaint)
@@ -509,9 +514,10 @@ final class TrashModel {
     }
 
     private var metaLine: String {
-        var text = entry.memberNickname + " · " + (entry.deletedByNickname ?? "") + "删除于 "
+        // 简短删除时间 + 「删除于」前留空格，不再折行截断
+        var text = entry.memberNickname + " · " + (entry.deletedByNickname ?? "") + " 删除于 "
         if let deletedAt = entry.deletedAt {
-            text += LedgerDate.timestamp(deletedAt)
+            text += LedgerDate.shortStamp(deletedAt)
         }
         return text
     }

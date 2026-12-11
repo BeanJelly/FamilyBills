@@ -165,6 +165,8 @@ struct FamilySettingsView: View {
             .foregroundStyle(Theme.textMuted)
         }
         .padding(.vertical, 3)
+        // 分隔线从列表左边缘起画，不再缩进错位
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 
     // MARK: - 邀请区 / 满员 / 非创建者
@@ -196,10 +198,12 @@ struct FamilySettingsView: View {
                             }
                             Text(model.inviteBusy ? "正在生成…" : (model.invitation != nil ? "重新生成邀请" : "生成邀请链接"))
                                 .font(.body.weight(.semibold))
+                                .foregroundStyle(Theme.onPrimary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 40)
                     }
-                    .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(model.inviteBusy)
                     if let invitation = model.invitation {
                         invitationResult(invitation)
@@ -343,10 +347,12 @@ struct FamilySettingsView: View {
                                     .controlSize(.small)
                             }
                             Text(isRenaming ? "保存中…" : "保存名称")
+                                .foregroundStyle(Theme.onPrimary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 40)
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(isRenaming)
                 }
                 .padding(.horizontal, 16)

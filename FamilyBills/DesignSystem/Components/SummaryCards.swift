@@ -2,7 +2,7 @@ import SwiftUI
 
 // 任务 A4 · 收支摘要卡 + 净支出预算条（移植 Web 端 components/SummaryCards.vue、BudgetBar.vue）
 
-/// 收支摘要：支出大字（品牌渐变实底卡）+ 收入 / 结余；窄屏（或超大字体）自动上下排列
+/// 收支摘要：支出大字（沉稳翡翠渐变实底卡）+ 分隔线 + 收入 / 结余等宽两列
 @MainActor struct SummaryCards: View {
     private let totals: Totals?
     private let pending: Bool
@@ -19,45 +19,48 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 28) {
-                    heroSection
-                    Spacer(minLength: 0)
-                    secondarySection
-                }
-                VStack(alignment: .leading, spacing: 16) {
-                    heroSection
-                    secondarySection
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            heroSection
+                .padding(.bottom, 2)
+            Rectangle()
+                .fill(Theme.onHero.opacity(0.16))
+                .frame(height: 1)
+            HStack(alignment: .top, spacing: 16) {
+                smallColumn(label: incomeLabel, showMinus: false,
+                            value: totals?.income, negative: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                smallColumn(label: "结余", showMinus: balanceIsNegative,
+                            value: totals.map { $0.balance.absolute }, negative: balanceIsNegative)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: Theme.cardRadius)
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .fill(LinearGradient(
-                    colors: [Theme.primaryDark, Theme.primary],
+                    colors: [Theme.heroStart, Theme.heroEnd],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ))
         )
+        .shadow(color: Theme.primaryDark.opacity(0.18), radius: 12, x: 0, y: 6)
     }
 
-    // MARK: - 左侧：支出大字
+    // MARK: - 上层：支出大字
 
     private var heroSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(expenseLabel)
                 .font(.caption)
-                .foregroundColor(Theme.onPrimary.opacity(0.75))
+                .foregroundColor(Theme.onHero.opacity(0.78))
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("¥")
                     .font(.title2)
-                    .foregroundColor(Theme.onPrimary.opacity(0.8))
+                    .foregroundColor(Theme.onHero.opacity(0.85))
                 AnimatedMoneyText(value: totals?.expense,
                                   font: .system(size: heroSize, weight: .semibold))
-                    .foregroundColor(Theme.onPrimary)
+                    .foregroundColor(Theme.onHero)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                     .redacted(reason: pending ? .placeholder : [])
@@ -65,27 +68,18 @@ import SwiftUI
         }
     }
 
-    // MARK: - 右侧：收入 / 结余
-
-    private var secondarySection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 32) {
-            smallColumn(label: incomeLabel, showMinus: false,
-                        value: totals?.income, negative: false)
-            smallColumn(label: "结余", showMinus: balanceIsNegative,
-                        value: totals.map { $0.balance.absolute }, negative: balanceIsNegative)
-        }
-    }
-
     private var balanceIsNegative: Bool {
         (totals?.balance ?? 0) < 0
     }
+
+    // MARK: - 下层：收入 / 结余（等宽两列，加载占位与大金额下都稳定对齐）
 
     private func smallColumn(label: String, showMinus: Bool,
                              value: Decimal?, negative: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption)
-                .foregroundColor(Theme.onPrimary.opacity(0.75))
+                .foregroundColor(Theme.onHero.opacity(0.78))
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 if showMinus {
                     // 负号就用一个减号字符（品牌渐变卡上不用危险色徽标，太重）
@@ -101,9 +95,9 @@ import SwiftUI
         }
     }
 
-    /// 卡面上的金额一律 onPrimary（深浅色下都与品牌渐变有足够对比度）
+    /// 卡面上的金额一律 onHero（纯白，深浅色下都与沉稳翡翠渐变有足够对比度）
     private func amountColor(_ negative: Bool) -> Color {
-        Theme.onPrimary
+        Theme.onHero
     }
 
 }
@@ -143,9 +137,27 @@ import SwiftUI
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
-                    summaryRow
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 6) {
+                            Text(statusLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(Theme.textMuted)
+                            Spacer(minLength: 12)
+                            Text(statusText)
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundColor(statusColor)
+                                .privacyRedacted()
+                            Image(systemName: "chevron.down")
+                                .font(.caption2)
+                                .foregroundColor(Theme.textMuted)
+                                .rotationEffect(.degrees(expanded ? 180 : 0))
+                        }
+                        ProgressBar(progress: pct / 100, tint: fillColor, height: 7)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if expanded {
@@ -156,28 +168,17 @@ import SwiftUI
                     Text(note)
                         .font(.caption)
                         .foregroundColor(Theme.textMuted)
+                        .privacyRedacted()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.top, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .cardSurface(radius: Theme.chipRadius)
         }
     }
 
-    // MARK: - 一行：标签 + 进度条 + 剩余 / 超支
-
-    private var summaryRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(statusLabel)
-                .font(.caption)
-                .foregroundColor(Theme.textMuted)
-            ProgressBar(progress: pct / 100, tint: fillColor, height: 6)
-                .frame(maxWidth: .infinity)
-            Text(statusText)
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundColor(statusColor)
-        }
-    }
+    // MARK: - 第一行：标签 + 剩余 / 超支 + 展开箭头（进度条独占第二行整宽）
 
     private var statusLabel: String {
         carry != 0 ? "净支出预算 · 含结转" : "净支出预算"
@@ -205,19 +206,25 @@ import SwiftUI
     // MARK: - 展开详情
 
     private var detailSection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(detailText)
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            if let onAdjust {
-                Button("调整预算") {
-                    onAdjust()
+        VStack(alignment: .leading, spacing: 10) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(detailText)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .privacyRedacted()
+                    .fixedSize(horizontal: false, vertical: true)
+                if let onAdjust {
+                    Button("调整预算") {
+                        onAdjust()
+                    }
+                    .font(.caption)
+                    .foregroundColor(Theme.primary)
+                    .buttonStyle(.plain)
                 }
-                .font(.caption)
-                .foregroundColor(Theme.primary)
-                .buttonStyle(.plain)
             }
         }
     }

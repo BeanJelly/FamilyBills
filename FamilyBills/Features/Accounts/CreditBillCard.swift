@@ -59,14 +59,18 @@ struct CreditBillCard: View {
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textMuted)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Button(action: onRepay) {
-                    Label("还款", systemImage: "creditcard.fill")
+                    Label("还款", systemImage: "creditcard")
                         .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .controlSize(.small)
+                .fixedSize()
             }
         }
         .padding(14)

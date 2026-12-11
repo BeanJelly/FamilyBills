@@ -195,8 +195,9 @@ final class TransferManagerModel {
     // MARK: - 顶部说明
 
     private var headerRow: some View {
-        Text("按日期范围展示 · 不计入收支")
+        Text(model.range.start + " 至 " + model.range.end + " · 不计入收支")
             .font(.caption)
+            .monospacedDigit()
             .foregroundColor(Theme.textMuted)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
@@ -304,11 +305,19 @@ final class TransferManagerModel {
                         .foregroundColor(Theme.textHeading)
                         .lineLimit(1)
                 }
-                Text(subtitle(item))
+                // 副标题拆两行：时间 + 经手人在第一行，备注（如有）在第二行，中文词组不再被拦腰拆断
+                Text(subtitleMeta(item))
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                if let note = item.note, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 3) {
@@ -319,17 +328,21 @@ final class TransferManagerModel {
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
                 }
-                HStack(alignment: .center, spacing: 2) {
+                HStack(alignment: .center, spacing: 8) {
                     Button {
                         app.sheets.replace(with: .editor(.editTransfer(item)))
                     } label: {
                         Image(systemName: "pencil")
                             .font(.system(size: 13, weight: .medium))
-                            .frame(minWidth: 32, minHeight: 32)
+                            .foregroundColor(Theme.textSecondary)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                                    .fill(Theme.subtleBackground)
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(Theme.textSecondary)
                     .disabled(model.deletingTransferID != nil)
                     .accessibilityLabel("编辑转账")
                     Button {
@@ -337,28 +350,34 @@ final class TransferManagerModel {
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 13, weight: .medium))
-                            .frame(minWidth: 32, minHeight: 32)
+                            .foregroundColor(Theme.danger)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                                    .fill(Theme.dangerBackground)
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(Theme.danger)
                     .disabled(model.deletingTransferID != nil)
                     .accessibilityLabel("删除转账")
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         .contentShape(Rectangle())
     }
 
-    private func subtitle(_ item: Transfer) -> String {
+    /// 副标题第一行：「yyyy-MM-dd HH:mm · 昵称 经手」
+    private func subtitleMeta(_ item: Transfer) -> String {
         var text = item.occurredOn
         let time = LedgerDate.timeLabel(item.occurredTime)
         if !time.isEmpty { text += " " + time }
         text += " · " + item.memberNickname + " 经手"
-        if let note = item.note, !note.isEmpty {
-            text += " · " + note
-        }
         return text
     }
 

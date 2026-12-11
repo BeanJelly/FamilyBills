@@ -174,7 +174,9 @@ struct NetWorthView: View {
         let points = model.trendPoints
         return PanelCard(title: "近 12 个月走势", caption: "每月末时点的资产、负债与净资产") {
             VStack(alignment: .leading, spacing: 12) {
+                trendLegend
                 trendChart(points)
+                    .padding(.trailing, 4)
                 trendTable(points)
                 Text("历史曲线按当前有效账目回放：删除或修改历史账目、账户「对账」校准，都会按新口径刷新历史。")
                     .font(.caption)
@@ -184,7 +186,57 @@ struct NetWorthView: View {
         }
     }
 
-    /// 三条线：净资产 = 主色 + 面积；资产 / 负债 = 虚线（图例 .top）
+    /// 独立图例：实心圆点 + 细线 = 净资产；虚线示意 = 资产 / 负债（系统图例会压住 Y 轴顶部刻度，改自绘）
+    private var trendLegend: some View {
+        HStack(spacing: 16) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Theme.primary)
+                    .frame(width: 7, height: 7)
+                legendLine(Theme.primary, dashed: false)
+                legendText("净资产")
+            }
+            HStack(spacing: 5) {
+                legendLine(Theme.income, dashed: true)
+                legendText("资产")
+            }
+            HStack(spacing: 5) {
+                legendLine(Theme.danger, dashed: true)
+                legendText("负债")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
+    }
+
+    private func legendText(_ label: String) -> some View {
+        Text(label)
+            .font(.caption2)
+            .foregroundColor(Theme.textSecondary)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// 图例细线：实线，或三段小段模拟虚线示意
+    private func legendLine(_ color: Color, dashed: Bool) -> some View {
+        Group {
+            if dashed {
+                HStack(spacing: 2) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        Rectangle()
+                            .fill(color)
+                            .frame(width: 3, height: 2)
+                    }
+                }
+            } else {
+                Rectangle()
+                    .fill(color)
+                    .frame(width: 13, height: 2)
+            }
+        }
+    }
+
+    /// 三条线：净资产 = 主色 + 面积；资产 / 负债 = 虚线（图例在卡片上方自绘）
     private func trendChart(_ points: [NetWorthTrendPoint]) -> some View {
         Chart {
             ForEach(points) { point in
@@ -210,7 +262,9 @@ struct NetWorthView: View {
             }
         }
         .chartForegroundStyleScale(["净资产": Theme.primary, "资产": Theme.income, "负债": Theme.danger])
-        .chartLegend(position: .top)
+        .chartLegend(.hidden)
+        // 两侧各留 0.3 的边距，最右的月份标签（26/11）不贴边
+        .chartXScale(domain: -0.3...Double(max(points.count - 1, 1)) + 0.3)
         .chartXAxis {
             AxisMarks(values: stride(from: 0, to: points.count, by: 2).map { Double($0) }) { value in
                 AxisValueLabel {
@@ -280,10 +334,17 @@ struct NetWorthView: View {
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach(data.accounts) { account in
+                    ForEach(Array(data.accounts.enumerated()), id: \.element.id) { index, account in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Theme.borderLight)
+                                .frame(height: 1)
+                        }
                         accountRow(account)
                     }
                 }
+                Divider()
+                    .padding(.top, 4)
                 Text("家庭共同账户与个人账户一起算——成员间转账只在家庭内部移动钱，不影响净资产。")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)

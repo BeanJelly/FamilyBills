@@ -212,6 +212,7 @@ struct SecuritySettingsView: View {
                 Text(model.deviceAuthAvailable
                      ? "开启后每次回到 App 需要通过面容 ID / 密码解锁（不会登出，会话仍然有效）。"
                      : "这台设备还没有设置锁屏密码，暂时无法使用 Face ID 解锁。")
+                    .padding(.bottom, 6)
             }
             passkeySection
             backupSection
@@ -323,10 +324,12 @@ struct SecuritySettingsView: View {
                         }
                         Text(model.isChangingPassword ? "修改中…" : "确认修改密码")
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .disabled(model.isChangingPassword)
             }
             .padding(.vertical, 4)
@@ -437,10 +440,12 @@ struct SecuritySettingsView: View {
                         }
                         Text(model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）")
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.onPrimary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.glass(.regular.tint(Theme.primary)))
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
                 .disabled(model.isBackingUp)
                 Button {
                     showImportPicker = true
@@ -510,8 +515,10 @@ private struct BackupExportSheet: View {
             ShareLink(item: file.url) {
                 Text("分享 / 存储到「文件」")
                     .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.onPrimary)
             }
             .buttonStyle(.glassProminent)
+            .tint(Theme.primary)
         }
         .padding(18)
         .presentationDetents([.medium])

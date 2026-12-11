@@ -20,14 +20,18 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             if title != nil || caption != nil || actionView != nil {
                 header
             }
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .cardSurface()
+            // content 可能是 ViewBuilder 拼出的 TupleView（多个兄弟视图）：
+            // 必须先用一个 VStack 收拢成单一视图，再套卡面——直接修饰会把每个兄弟拆成独立白卡
+            VStack(alignment: .leading, spacing: 12) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .cardSurface()
         }
     }
 

@@ -86,14 +86,17 @@ struct TagsSettingsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
-                PanelCard(title: "标签",
-                          caption: "来自账目备注里的 #词 · " + (app.session.family?.name ?? ""),
-                          systemImage: "tag") {
+                PanelCard {
                     VStack(alignment: .leading, spacing: 12) {
+                        // 导航栏已有标题，卡内只放说明与列表
+                        Text("来自账目备注里的 #词 · " + (app.session.family?.name ?? ""))
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
                         Text("记账时在备注里写 #标签 即自动归集（如「#装修 买了灯」）。重命名会同步改写相关账目备注；删除只摘除井号词，不动账目。")
                             .font(.caption)
                             .foregroundStyle(Theme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
+                        Divider()
                         if !model.loadError.isEmpty && model.tags.isEmpty {
                             ErrorBanner(message: model.loadError,
                                         actionTitle: "重试",
@@ -154,48 +157,58 @@ struct TagsSettingsView: View {
 
     @ViewBuilder
     private func row(_ item: TagOption) -> some View {
-        if editingID == item.id {
-            editRow(item)
-        } else {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("#" + item.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.textHeading)
-                        .lineLimit(1)
-                    Text("\(String(item.usage)) 笔账目")
-                        .font(.caption)
-                        .foregroundStyle(Theme.textMuted)
-                }
-                Spacer(minLength: 8)
-                HStack(spacing: 2) {
-                    Button {
-                        editingName = item.name
-                        editingID = item.id
-                        Task { editFocused = true }
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.textSecondary)
+        Group {
+            if editingID == item.id {
+                editRow(item)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        // 井号用主色，标签名用标题色，提升辨识度
+                        (Text("#").foregroundColor(Theme.primary)
+                            + Text(item.name).foregroundColor(Theme.textHeading))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text("\(String(item.usage)) 笔账目")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
                     }
-                    .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(model.busy)
-                    .accessibilityLabel("重命名标签 " + item.name)
-                    Button {
-                        deleting = item
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.danger)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 2) {
+                        Button {
+                            editingName = item.name
+                            editingID = item.id
+                            Task { editFocused = true }
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .disabled(model.busy)
+                        .accessibilityLabel("重命名标签 " + item.name)
+                        Button {
+                            deleting = item
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .disabled(model.busy)
+                        .accessibilityLabel("删除标签 " + item.name)
                     }
-                    .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(model.busy)
-                    .accessibilityLabel("删除标签 " + item.name)
                 }
             }
-            .padding(.vertical, 6)
+        }
+        .padding(.vertical, 6)
+        // 相邻标签行之间的细分隔线（首行不加）
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
+                .opacity(model.tags.first?.id == item.id ? 0 : 1)
         }
     }
 

@@ -256,10 +256,12 @@ struct CategoryFormSheet: View {
                     }
                     Text(model.isSaving ? "保存中…" : "保存")
                         .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.glass(.regular.tint(Theme.primary)))
+            .buttonStyle(.glassProminent)
+            .tint(Theme.primary)
             .disabled(model.isSaving || trimmedName.isEmpty)
         }
     }

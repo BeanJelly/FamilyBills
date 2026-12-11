@@ -347,29 +347,36 @@ struct ReportView: View {
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Theme.insetBackground)
+                    .fill(Theme.subtleBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Theme.borderLight, lineWidth: 1)
             )
             .foregroundColor(direction == .up ? Theme.danger : (direction == .down ? Theme.income : Theme.textSecondary))
     }
 
-    // MARK: - 三张数字卡
+    // MARK: - 三张数字卡（上方通栏「全年支出」+ 下方等宽双列；大字号保持单列）
 
     private func totalsCards(_ totals: ReportData.ReportTotals) -> some View {
-        let cards = [
-            ReportTotalCard(label: "全年支出", value: totals.expense, color: Theme.textHeading),
-            ReportTotalCard(label: "全年收入", value: totals.income, color: Theme.income),
-            ReportTotalCard(label: "收支结余", value: totals.balance,
-                            color: totals.balance < 0 ? Theme.danger : Theme.primary),
-        ]
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 10) {
-                ForEach(cards) { card in
-                    totalCardView(card)
+        let expense = ReportTotalCard(label: "全年支出", value: totals.expense, color: Theme.textHeading)
+        let income = ReportTotalCard(label: "全年收入", value: totals.income, color: Theme.income)
+        let balance = ReportTotalCard(label: "收支结余", value: totals.balance,
+                                      color: totals.balance < 0 ? Theme.danger : Theme.primary)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    totalCardView(expense)
+                    totalCardView(income)
+                    totalCardView(balance)
                 }
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(cards) { card in
-                    totalCardView(card)
+            } else {
+                VStack(spacing: 10) {
+                    totalCardView(expense)
+                    HStack(alignment: .center, spacing: 10) {
+                        totalCardView(income)
+                        totalCardView(balance)
+                    }
                 }
             }
         }
@@ -414,7 +421,7 @@ struct ReportView: View {
             .frame(maxWidth: .infinity)
             // 12 根柱子太窄，柱顶放不下金额：最高的月份写在柱子下面
             if let top = model.monthBars.first(where: { $0.expense == peak }) {
-                Text("最高 " + String(top.month) + " 月 · ¥" + Money.compact(top.expense))
+                Text("最高 " + String(top.month) + " 月 · ¥" + Money.format(top.expense))
                     .privacyRedacted()
                     .font(.caption2)
                     .monospacedDigit()
@@ -451,7 +458,12 @@ struct ReportView: View {
         }
         return PanelCard(title: "钱花在哪里", caption: "TOP 5 支出分类") {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(rows) { row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 {
+                        Rectangle()
+                            .fill(Theme.borderLight)
+                            .frame(height: 1)
+                    }
                     rankRow(row.index, row.category, topAmount: topAmount)
                 }
             }
@@ -552,10 +564,17 @@ struct ReportView: View {
                         .foregroundColor(Theme.textFaint)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
+            .padding(6)
+            .frame(maxWidth: .infinity, minHeight: 62)
             .background(
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(cell.isClosed ? Theme.primarySoft : (cell.row != nil ? Theme.subtleBackground : Theme.insetBackground))
+            )
+            // 无对账单的格子补一圈细描边，避免显得「缺了一块」
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .strokeBorder(Theme.borderLight, lineWidth: 1)
+                    .opacity(cell.row == nil ? 1 : 0)
             )
         }
         .buttonStyle(.plain)
@@ -709,8 +728,10 @@ struct ReportShareSheet: View {
             ShareLink(item: file.url) {
                 Text("分享 / 存储到「文件」")
                     .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.onPrimary)
             }
             .buttonStyle(.glassProminent)
+            .tint(Theme.primary)
         }
         .padding(18)
         .presentationDetents([.medium])

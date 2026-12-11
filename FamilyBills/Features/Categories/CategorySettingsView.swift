@@ -74,12 +74,11 @@ struct CategorySettingsView: View {
                     AsyncStateView(kind: .error, title: "分类还没加载出来", message: model.loadError,
                                    actionTitle: "重试", action: { Task { await model.load(app) } })
                 } else {
-                    PanelCard(title: "分类管理",
-                              caption: "添加自己的分类，比如“宠物”“咖啡”",
-                              systemImage: "square.grid.2x2") {
-                        section(type: .expense)
-                        section(type: .income)
-                    }
+                    Text("添加自己的分类，比如“宠物”“咖啡”")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
+                    section(type: .expense)
+                    section(type: .income)
                 }
             }
             .padding(.horizontal, 16)
@@ -114,43 +113,40 @@ struct CategorySettingsView: View {
         }
     }
 
-    // MARK: - 分组（分组头 + 添加 + chip 网格）
+    // MARK: - 分组（独立 PanelCard：标题 + 个数 + 添加 + chip 网格）
 
     @ViewBuilder
     private func section(type: EntryType) -> some View {
         let list = app.session.categories(of: type)
-        HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(type == .expense ? "支出分类" : "收入分类")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textHeading)
-                Text("\(String(list.count)) 个")
+        PanelCard(title: type == .expense ? "支出分类" : "收入分类",
+                  caption: "\(String(list.count)) 个",
+                  action: addButton(type: type)) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(list) { category in
+                    chip(category)
+                }
+            }
+            if type == .income && list.isEmpty {
+                Text("还没有收入分类。点右上「添加」，把工资、奖金这类收入来源加进来。")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
-            }
-            Spacer(minLength: 8)
-            Button {
-                formTarget = CategoryFormTarget(editing: nil, type: type)
-            } label: {
-                Label("添加", systemImage: "plus")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.primary)
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(type == .expense ? "添加支出分类" : "添加收入分类")
-        }
-        LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(list) { category in
-                chip(category)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
         }
-        if type == .income && list.isEmpty {
-            Text("还没有收入分类。点右上「添加」，把工资、奖金这类收入来源加进来。")
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func addButton(type: EntryType) -> some View {
+        Button {
+            formTarget = CategoryFormTarget(editing: nil, type: type)
+        } label: {
+            Label("添加", systemImage: "plus")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.primary)
         }
+        .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel(type == .expense ? "添加支出分类" : "添加收入分类")
     }
 
     @ViewBuilder
