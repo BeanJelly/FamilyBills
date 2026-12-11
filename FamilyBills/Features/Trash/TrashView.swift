@@ -273,7 +273,6 @@ final class TrashModel {
         .scrollContentBackground(.hidden)
         .background(Theme.pageBackground)
         .navigationTitle("回收站")
-        .floatingControlsInset()
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)

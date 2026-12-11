@@ -23,7 +23,7 @@ import SwiftUI
             Spacer(minLength: 8)
             trailingSection
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
     }
 
@@ -128,7 +128,6 @@ import SwiftUI
             }
         }
         .padding(.vertical, 6)
-        .padding(.horizontal, 4)
     }
 }
 

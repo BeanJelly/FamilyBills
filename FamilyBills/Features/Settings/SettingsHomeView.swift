@@ -140,7 +140,17 @@ final class SettingsHomeModel {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("我的家庭")
-        .floatingControlsInset(single: true)
+        .toolbar {
+            // 聊天、记一笔：导航栏右上角一组（示例模式下不显示）
+            ToolbarItem(placement: .topBarTrailing) {
+                if !app.demo {
+                    HStack(spacing: 0) {
+                        ChatToolbarButton()
+                        AddEntryToolbarButton()
+                    }
+                }
+            }
+        }
         .task(id: app.revision) {
             await model.load(app)
         }

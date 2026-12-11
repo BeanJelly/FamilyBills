@@ -51,15 +51,25 @@ private struct SegmentValue: Identifiable {
             }
         }
         .chartXAxis {
-            AxisMarks(values: (1...12).map { Double($0) }) { value in
+            // 12 根柱只标 6 个刻度，避免相邻两个月的标签挤在一起
+            AxisMarks(values: [1, 3, 5, 7, 9, 11].map { Double($0) }) { value in
                 AxisGridLine().foregroundStyle(Theme.borderLight)
-                AxisValueLabel { if let m = value.as(Double.self) { Text("\(Int(m))月") } }
+                AxisValueLabel {
+                    if let m = value.as(Double.self) {
+                        Text("\(Int(m))月")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
             }
         }
         .chartYAxis {
-            AxisMarks {
+            // 数值标在左边；放右边会压到最右一根柱子
+            AxisMarks(position: .leading) {
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel()
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
             }
         }
         .chartXSelection(value: $selectedMonth)

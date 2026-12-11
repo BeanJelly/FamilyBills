@@ -464,3 +464,12 @@ final class ChatStore {
 - `SheetCoordinator.handleDismissed()`：`current` 非空时不再覆盖（关闭动画期间已经打开了新 Sheet 的情况）。
 - `AppModel.handleURL`：`join` 的 token 必须是 43 位 base64url，否则忽略（它会原样拼进请求路径）。
 - `SecuritySettingsView`：设备没有锁屏密码时禁用「Face ID 解锁」开关（`SecurityModel.deviceAuthAvailable`）。
+
+## 修订 · 2026-12-11 界面修整
+
+- `FloatingControls` 已删除：叠在内容上的「聊天 / 记一笔」悬浮按钮会挡住金额和图表。两个操作改成导航栏右上角的
+  `ChatToolbarButton` / `AddEntryToolbarButton`（`DesignSystem/Components/PrimaryActions.swift`），由三个 Tab 首页各自的 toolbar 放置；
+  `MainTabView.tabRoot` 不再叠加 overlay。`.floatingControlsInset()` 一并去掉。
+- 截图支持（仅 DEBUG、带 `-uitest` 启动参数）：`App/UITestSupport.swift` 用 `UITestStubURLProtocol` 把全部接口请求交给
+  `UITestFixtures`（`tools/gen_uitest_fixtures.py` 从模型定义生成的假数据），并按 `-uitest-tab / -uitest-route / -uitest-sheet / -uitest-appearance`
+  摆好界面。正常运行和 Release 包不走这里。

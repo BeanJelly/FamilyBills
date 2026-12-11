@@ -162,7 +162,6 @@ struct AccountsSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.accounts.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

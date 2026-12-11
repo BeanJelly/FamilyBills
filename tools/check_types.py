@@ -43,7 +43,7 @@ STDLIB_MEMBERS = {
     "layoutPriority", "zIndex", "bold", "italic", "weight", "monospacedDigit", "lineLimit",
     "multilineTextAlignment", "fixedSize", "symbolRenderingMode", "tint", "buttonStyle", "textContentType",
     "keyboardType", "focused", "submitLabel", "autocorrectionDisabled", "textInputAutocapitalization",
-    "privacyRedacted", "glassEffect", "glassCapsule", "cardSurface", "floatingControlsInset",
+    "privacyRedacted", "glassEffect", "glassCapsule", "glassPill", "cardSurface",
     "listRowSeparator", "listRowInsets", "listStyle", "scrollContentBackground", "navigationTitle",
     "navigationBarTitleDisplayMode", "toolbar", "refreshable", "searchable", "sensoryFeedback",
     "interactiveDismissDisabled", "presentationDetents", "presentationDragIndicator", "ignoresSafeArea",

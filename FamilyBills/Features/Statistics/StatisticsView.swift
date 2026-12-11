@@ -16,8 +16,15 @@ import SwiftUI
             .navigationTitle("收支统计")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) { principalPicker }
-                ToolbarItem(placement: .topBarTrailing) { overflowMenu }
+                ToolbarItem(placement: .topBarLeading) { principalPicker }
+                ToolbarItem(placement: .topBarTrailing) {
+                    // 更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
+                    HStack(spacing: 0) {
+                        overflowMenu
+                        ChatToolbarButton()
+                        AddEntryToolbarButton()
+                    }
+                }
             }
             .task { await model.onAppear(app) }
             .refreshable { await model.refresh(app) }
@@ -64,7 +71,6 @@ import SwiftUI
             .padding(.horizontal, 16)
             .padding(.top, 8)
         }
-        .floatingControlsInset()
     }
 
     // MARK: - 导航栏
@@ -78,21 +84,27 @@ import SwiftUI
             yearNavigator
         case .custom:
             Text("自定义区间")
-                .font(.subheadline)
-                .foregroundColor(Theme.text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .glassPill()
         }
     }
 
     private var yearNavigator: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Button {
                 model.shift(-1)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 32, minHeight: 32)
+                    .foregroundStyle(Theme.text)
+                    .frame(minWidth: 30, minHeight: 32)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .disabled(!model.canShift(-1))
             .accessibilityLabel("上个统计年份")
 
@@ -104,9 +116,13 @@ import SwiftUI
                 }
             } label: {
                 Text("\(String(model.trendYear)) 年")
-                    .font(.subheadline)
+                    .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                    .foregroundColor(Theme.text)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -117,13 +133,15 @@ import SwiftUI
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 32, minHeight: 32)
+                    .foregroundStyle(Theme.text)
+                    .frame(minWidth: 30, minHeight: 32)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .disabled(!model.canShift(1))
             .accessibilityLabel("下个统计年份")
         }
-        .glassCapsule()
+        .glassPill()
     }
 
     private var yearBinding: Binding<Int> {
@@ -157,7 +175,10 @@ import SwiftUI
             }
         } label: {
             Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .frame(width: 40, height: 36)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")
     }
@@ -736,7 +757,9 @@ import SwiftUI
     }
 
     private func rankingRow(_ index: Int, _ category: CategoryTotal) -> some View {
-        Button {
+        let hasDelta = model.trendDelta(categoryID: category.categoryId) != nil
+        let hasBudget = model.categoryBudgetPct(app, categoryID: category.categoryId) != nil
+        return Button {
             if let trend = model.trends.first(where: { $0.categoryId == category.categoryId }) {
                 model.trendSelection = trend
             }
@@ -744,35 +767,43 @@ import SwiftUI
             HStack(alignment: .center, spacing: 12) {
                 CategoryIconView(name: category.icon, color: category.color, size: 17)
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    // 第一行：序号 + 名称 …… 金额 | 占比。金额和占比是两列右对齐的固定位置，各行对齐
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(String(index + 1))
                             .font(.caption2)
                             .monospacedDigit()
-                            .foregroundColor(Theme.textMuted)
+                            .foregroundStyle(Theme.textFaint)
                         Text(category.name)
                             .font(.subheadline)
-                            .foregroundColor(Theme.text)
+                            .foregroundStyle(Theme.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        rankingDelta(category)
-                        rankingBudgetChip(category)
                         Spacer(minLength: 8)
                         MoneyText(model.categoryFigure(category), font: .subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(String(format: "%.1f", model.categoryPct(category)) + "%")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(width: 46, alignment: .trailing)
                     }
+                    // 第二行：占满整行的占比条
                     ProgressBar(
                         progress: model.categoryPct(category) / 100,
                         tint: Theme.categoryColor(category.color),
-                        height: 8
+                        height: 6
                     )
+                    // 第三行：环比 / 预算进度，有才出现
+                    if hasDelta || hasBudget {
+                        HStack(spacing: 8) {
+                            rankingDelta(category)
+                            rankingBudgetChip(category)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(String(format: "%.1f", model.categoryPct(category)) + "%")
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundColor(Theme.textMuted)
-                    .frame(width: 40, alignment: .trailing)
             }
-            .padding(.vertical, 11)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -783,10 +814,12 @@ import SwiftUI
     @ViewBuilder
     private func rankingDelta(_ category: CategoryTotal) -> some View {
         if let delta = model.trendDelta(categoryID: category.categoryId) {
-            Text((delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute)).privacyRedacted()
+            Text((delta.up ? "+¥" : "−¥") + Money.format(Decimal(delta.delta).absolute))
                 .font(.caption2)
                 .monospacedDigit()
-                .foregroundColor(delta.up ? Theme.danger : Theme.income)
+                .foregroundStyle(delta.up ? Theme.danger : Theme.income)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 

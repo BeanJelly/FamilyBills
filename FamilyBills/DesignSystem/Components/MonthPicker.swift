@@ -1,7 +1,8 @@
 import SwiftUI
 
 // 任务 A4 · 月份切换胶囊（docs/02-DESIGN-SYSTEM.md §6.9）
-// ‹ [2026 年 12 月 ▾] ›：胶囊内用 Menu + 两个 Picker（年 / 月）直接跳转。
+// ‹ [12月 ▾] ›：胶囊内用 Menu + 两个 Picker（年 / 月）直接跳转。
+// 放在导航栏左上角；当年只显示「N月」，其它年份显示「yyyy年N月」，给右上角的操作留出位置。
 
 @MainActor struct MonthPicker: View {
     @Binding private var month: String
@@ -18,17 +19,11 @@ import SwiftUI
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button {
+        HStack(spacing: 0) {
+            stepButton("chevron.left", label: "上个月") {
                 month = LedgerDate.shiftMonth(month, -1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 32, minHeight: 32)
-                    .contentShape(Rectangle())
             }
             .disabled(month <= lowerBound)
-            .accessibilityLabel("上个月")
 
             Menu {
                 Picker("年", selection: yearBinding) {
@@ -42,28 +37,47 @@ import SwiftUI
                     }
                 }
             } label: {
-                Text(LedgerDate.monthLabel(month))
-                    .font(.subheadline)
+                Text(labelText)
+                    .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                    .foregroundColor(Theme.text)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
             }
             // 用按钮样式渲染标签并去掉默认强调色，保持胶囊内的中性文字色
             .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel("选择月份")
 
-            Button {
+            stepButton("chevron.right", label: "下个月") {
                 month = LedgerDate.shiftMonth(month, 1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 32, minHeight: 32)
-                    .contentShape(Rectangle())
             }
             .disabled(nextDisabled)
-            .accessibilityLabel("下个月")
         }
-        .glassCapsule()
+        .glassPill()
+    }
+
+    private func stepButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .frame(minWidth: 30, minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - 文案
+
+    /// 当年只显示「N月」，其它年份显示「yyyy年N月」
+    private var labelText: String {
+        let number = String(LedgerDate.monthNumber(of: month)) + "月"
+        let year = LedgerDate.year(of: month)
+        return year == LedgerDate.currentYear() ? number : String(year) + "年" + number
     }
 
     // MARK: - 边界

@@ -285,7 +285,6 @@ struct ImportView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.importCSV.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showPicker,
                       allowedContentTypes: [.commaSeparatedText, .plainText, .data],

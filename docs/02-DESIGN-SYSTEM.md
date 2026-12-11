@@ -309,14 +309,12 @@ extension BeneficiaryTone {
 
 ```swift
 extension View {
-    /// 浮动胶囊：内边距 + 液态玻璃（in: .capsule）
+    /// 浮动胶囊（Toast 等）：内边距 + 液态玻璃（in: .capsule）
     func glassCapsule(tint: Color? = nil) -> some View
-    /// 浮动圆形按钮底：液态玻璃（in: .circle）
-    func glassCircle(tint: Color? = nil, interactive: Bool = true) -> some View
+    /// 导航栏里的紧凑胶囊（月份切换、「全部日期」）：外层只包一层薄玻璃
+    func glassPill() -> some View
     /// 内容层实底卡面
     func cardSurface(radius: CGFloat = Theme.cardRadius) -> some View
-    /// 列表 / 滚动内容让出底部悬浮按钮的高度（= contentMargins(.bottom, 170, for: .scrollContent)）
-    func floatingControlsInset() -> some View
     /// 隐私模式开启时把文字替换为占位（redacted），并对读屏隐藏
     func privacyRedacted() -> some View
 }
@@ -512,7 +510,8 @@ struct ToastOverlay: View
 * 页面状态三件套统一：加载中 `SkeletonListView` / `ProgressView`；无数据 `AsyncStateView(kind: .empty, …)`；
   失败 `AsyncStateView(kind: .error, …)` 或保留旧数据 + `ErrorBanner`。
 * 实底卡片用 `PanelCard` 或 `.cardSurface()`；行内小标签用 `StatusChip`。
-* 可滚动的列表 / 页面在底部加 `.floatingControlsInset()`，避免最后一行被悬浮按钮遮住。
+* **不要往内容上叠悬浮按钮**。「记一笔 / 聊天」在 Tab 首页导航栏右上角（`AddEntryToolbarButton` / `ChatToolbarButton`，
+  在 `DesignSystem/Components/PrimaryActions.swift`）；页面底部不用再留空。
 
 
 ## 修订 · 2026-12-10 审计修复
@@ -541,3 +540,16 @@ struct ToastOverlay: View
 - **配方 (a) 改了**：`BarMark` 的 `x` 值必须符合 `Plottable`，原来的区间写法编译不过；现在是「数值 x（月序号 ±0.2）+ `width: .fixed(14)`」。
 - `UIImage.byPreparingForDisplay()` 在 iOS 27 SDK 里是 async，要 `await`。
 - 这些是对照文档检查时没发现、编译器才报出来的。详见 `05-IOS27-READINESS.md` §3。
+
+## 修订 · 2026-12-11 界面修整（用户真机截图之后）
+
+开发机看不到界面，第一批真机截图暴露出的问题。规则：
+
+- **悬浮按钮挪进导航栏**：右下角的「聊天」「＋」两个悬浮圆钮压住金额、图表和日期，已删除（`FloatingControls`、
+  `floatingControlsInset` 一并去掉）。「记一笔 / 聊天」改成导航栏右上角的 `AddEntryToolbarButton` / `ChatToolbarButton`；
+  月份切换胶囊挪到导航栏左上角并收紧（当年只显示「N月」），给右上角腾位置。
+- **一行里放不下的信息就分层**：统计页「钱花在哪里」每行改成「名称 …… 金额 | 占比」「占满整行的占比条」「环比 / 预算」三层；
+  以前名称、环比、预算标签、金额挤在一行，带预算的行会折成三行。
+- **并列的数字用等宽网格**：体重页「起始 / 当前 / 体脂」改成三列、每列「小标题在上、数值在下」。以前三列结构不同又按首行基线对齐。
+- **图表**：数值标在左边（放右边会压到最右的数据点）；12 根柱只标 6 个月份；折线颜色用品牌绿 / 青蓝，不用金 / 玫。
+- **卡面上不加彩色徽标**：汇总卡结余的负号就是一个减号字符。

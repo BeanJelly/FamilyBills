@@ -431,7 +431,7 @@ REQUIRED_TYPES = {
         "AppConfig", "AppearanceSetting", "AppSettings", "AppTab", "Route", "Router", "LedgerFilterRequest", "EntrySeed",
         "TransferSeed", "ReceivableMarkSource", "EditorMode", "ReceivableEditorContext", "AppSheet",
         "EditorState", "SheetCoordinator", "AppModel", "FamilyBillsApp", "RootView", "BootView",
-        "ConnectionGateView", "MainTabView", "FloatingControls", "RouteDestinationView", "AppSheetView",
+        "ConnectionGateView", "MainTabView", "RouteDestinationView", "AppSheetView",
         "PrivacyShield", "ShieldCoverView", "ParkedDraft",
     ],
     # ---- DesignSystem ----

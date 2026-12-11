@@ -202,7 +202,6 @@ struct AccountFlowView: View {
         .task(id: model.month) {
             await model.load(app)
         }
-        .floatingControlsInset()
     }
 
     // MARK: - 头部卡

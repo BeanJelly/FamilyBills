@@ -122,7 +122,6 @@ struct TagsSettingsView: View {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.tags.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)

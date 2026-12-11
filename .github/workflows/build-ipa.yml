@@ -264,30 +264,23 @@ jobs:
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
           echo "模拟器 UDID：$UDID"
 
-      - name: Build for testing (simulator)
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing \
-            -project "$PROJECT_NAME.xcodeproj" \
-            -scheme "$SCHEME_NAME" \
-            -destination "platform=iOS Simulator,id=$SIM_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/UI" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-build.log"
-
-      # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程
-      - name: Take screenshots
+      # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程。
+      # 编译和运行放在同一条 `xcodebuild test` 里：XcodeGen 生成的 scheme 没开「Build For Testing」，
+      # 分成 build-for-testing + test-without-building 两步会报 scheme 没配置 test-without-building。
+      - name: Build and take screenshots
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           set -o pipefail
           TEST_RUNNER_SCREENSHOT_DIR="$RUNNER_TEMP/shots" \
           TEST_RUNNER_SCREENSHOT_ONLY="${{ vars.SCREENSHOT_ONLY }}" \
-          xcodebuild test-without-building \
+          xcodebuild test \
             -project "$PROJECT_NAME.xcodeproj" \
             -scheme "$SCHEME_NAME" \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -derivedDataPath "$RUNNER_TEMP/UI" \
             -only-testing:FamilyBillsUITests \
-            -resultBundlePath "$RUNNER_TEMP/shots.xcresult" 2>&1 | tee "$RUNNER_TEMP/ui-test.log"
+            -resultBundlePath "$RUNNER_TEMP/shots.xcresult" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-test.log"
 
       - name: Collect screenshots and logs
         if: always()
@@ -304,7 +297,12 @@ jobs:
               --path "$RUNNER_TEMP/shots.xcresult" \
               --output-path "$RUNNER_TEMP/publish/shots" || true
           fi
-          cp "$RUNNER_TEMP/ui-build.log" "$RUNNER_TEMP/ui-test.log" "$RUNNER_TEMP/publish/logs/" 2> /dev/null || true
+          # 完整日志一起发布：编译错误散落在整份日志里，不能只留结尾
+          for name in ui-test.log ui-build.log; do
+            if [ -f "$RUNNER_TEMP/$name" ]; then
+              cp "$RUNNER_TEMP/$name" "$RUNNER_TEMP/publish/logs/$name"
+            fi
+          done
           COUNT=$(ls "$RUNNER_TEMP/publish/shots" 2> /dev/null | grep -c "\.png$")
           echo "截图数量：$COUNT"
           test "$COUNT" -gt 0

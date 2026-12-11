@@ -118,7 +118,6 @@ struct NetWorthView: View {
         .task {
             await model.load(app)
         }
-        .floatingControlsInset()
     }
 
     // MARK: - Hero 卡
@@ -222,9 +221,12 @@ struct NetWorthView: View {
             }
         }
         .chartYAxis {
-            AxisMarks {
+            // 数值标在左边；放右边会压住最右的数据点
+            AxisMarks(position: .leading) {
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel()
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
             }
         }
         .frame(height: 220)

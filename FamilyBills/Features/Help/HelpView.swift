@@ -24,7 +24,6 @@ import SwiftUI
             .padding(.bottom, 28)
         }
         .navigationTitle(Route.help.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
     }
 

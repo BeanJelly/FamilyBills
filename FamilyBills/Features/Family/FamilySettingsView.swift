@@ -76,7 +76,6 @@ struct FamilySettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.family.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)

@@ -258,7 +258,6 @@ struct WeightSettingsView: View {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.weight.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)
@@ -311,67 +310,79 @@ struct WeightSettingsView: View {
         .monospacedDigit()
     }
 
+    /// 起始 / 当前 / 体脂：三列等宽网格，每列是「小标题在上、数值在下」，各列上下对齐。
+    /// （以前三列结构不同又按首行基线对齐，「起始」的数值会掉到下一行）
     @ViewBuilder
     private func numsRow(_ summary: WeightMemberSummary) -> some View {
-        let lead = HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text("当前")
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-            Text(Money.compact(summary.current)).privacyRedacted()
-                .font(.title2.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.textHeading)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(summary.currentOn.suffix(5))
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textMuted)
-        }
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 10) {
-                plainNum("起始", value: Money.compact(summary.start))
-                lead
-                fatNum(summary)
+            VStack(alignment: .leading, spacing: 12) {
+                metricCell("起始", value: Money.compact(summary.start))
+                metricCell("当前", value: Money.compact(summary.current),
+                           detail: summary.currentOn.suffix(5))
+                fatCell(summary)
             }
         } else {
-            HStack(alignment: .firstTextBaseline, spacing: 28) {
-                plainNum("起始", value: Money.compact(summary.start))
-                lead
-                fatNum(summary)
+            HStack(alignment: .top, spacing: 12) {
+                metricCell("起始", value: Money.compact(summary.start))
+                metricCell("当前", value: Money.compact(summary.current),
+                           detail: summary.currentOn.suffix(5))
+                fatCell(summary)
             }
         }
     }
 
-    private func plainNum(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func metricCell(_ title: String, value: String, detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(Theme.textMuted)
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.textHeading)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value).privacyRedacted()
+                    .font(.title3.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textHeading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let detail {
+                    Text(detail)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                        .lineLimit(1)
+                }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 体脂列；没有体脂数据时留空，保持三列宽度
     @ViewBuilder
-    private func fatNum(_ summary: WeightMemberSummary) -> some View {
+    private func fatCell(_ summary: WeightMemberSummary) -> some View {
         if let fat = summary.fat {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("体脂")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
-                Text(Money.compact(fat) + "%").privacyRedacted()
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textHeading)
-                if let band = summary.fatBand {
-                    Text(band.label)
-                        .font(.caption2)
-                        .foregroundStyle(band.color)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(Money.compact(fat) + "%").privacyRedacted()
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textHeading)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    if let band = summary.fatBand {
+                        Text(band.label)
+                            .font(.caption2)
+                            .foregroundStyle(band.color)
+                            .lineLimit(1)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
         }
     }
 
@@ -664,9 +675,12 @@ struct WeightSettingsView: View {
             }
         }
         .chartYAxis {
-            AxisMarks {
+            // 数值标在左边；放右边会压住最右的数据点
+            AxisMarks(position: .leading) {
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel()
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
             }
         }
         .chartLegend(.hidden)
@@ -685,10 +699,12 @@ struct WeightSettingsView: View {
         return result
     }
 
-    /// 每位成员一条折线；颜色按下标（0 → 金，其余 → 玫）
+    /// 每位成员一条折线；颜色按下标（0 → 品牌绿，其余 → 青蓝）。
+    /// 成员头像用的金 / 玫色面积填充发灰，折线图里不用
     private var chartSeries: [WeightSeries] {
         let dates = dedupedDates
         let sorted = ascendingRecords
+        let lineColors: [Color] = [Theme.primary, Theme.income, Theme.beneficiaryChild, Theme.memberPartner]
         return app.session.members.enumerated().compactMap { index, member -> WeightSeries? in
             let records = sorted.filter { $0.memberId == member.id }
             guard !records.isEmpty else { return nil }
@@ -700,7 +716,7 @@ struct WeightSettingsView: View {
             }
             guard !points.isEmpty else { return nil }
             return WeightSeries(memberID: member.id, nickname: member.nickname,
-                                color: index == 0 ? Theme.memberOwner : Theme.memberPartner,
+                                color: lineColors[index % lineColors.count],
                                 points: points)
         }
     }

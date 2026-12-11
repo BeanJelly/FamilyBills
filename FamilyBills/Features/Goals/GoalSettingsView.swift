@@ -200,7 +200,6 @@ struct GoalSettingsView: View {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.goals.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: app.revision) {
             await model.load(app)

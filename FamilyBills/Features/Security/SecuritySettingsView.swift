@@ -219,7 +219,6 @@ struct SecuritySettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.security.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.loadPasskeys(app)

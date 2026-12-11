@@ -87,7 +87,6 @@ struct CategorySettingsView: View {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.categories.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)

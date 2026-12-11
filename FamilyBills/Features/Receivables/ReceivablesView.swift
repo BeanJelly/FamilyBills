@@ -139,7 +139,6 @@ final class ReceivablesModel {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.receivables.title)
-        .floatingControlsInset()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

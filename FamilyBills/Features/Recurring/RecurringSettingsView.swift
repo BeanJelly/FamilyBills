@@ -168,7 +168,6 @@ struct RecurringSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.recurring.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

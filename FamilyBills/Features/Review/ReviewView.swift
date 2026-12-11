@@ -187,7 +187,6 @@ struct ReviewView: View {
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
-        .floatingControlsInset()
     }
 
     // MARK: - 骨架

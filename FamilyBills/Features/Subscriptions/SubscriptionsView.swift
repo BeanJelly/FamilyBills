@@ -170,7 +170,6 @@ private func paddedDay(_ day: Int) -> String {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.subscriptions.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)

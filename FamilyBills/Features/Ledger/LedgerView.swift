@@ -121,7 +121,6 @@ import SwiftUI
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.pageBackground)
-        .floatingControlsInset()
     }
 
     private var rowInsets: EdgeInsets {
@@ -480,7 +479,7 @@ import SwiftUI
                     }
                 )
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                .listRowInsets(rowInsets)
             }
         }
         paginationRows
@@ -502,7 +501,7 @@ import SwiftUI
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .listRowInsets(rowInsets)
     }
 
     /// 管理模式点击切换选中；否则打开账目详情（B3 提供 EntryDetailSheet）
@@ -607,13 +606,16 @@ import SwiftUI
                 manageTrailing
             }
         } else {
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .topBarLeading) {
                 principalView
             }
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 2) {
+                // 筛选、更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
+                HStack(spacing: 0) {
                     filterButton
                     moreMenu
+                    ChatToolbarButton()
+                    AddEntryToolbarButton()
                 }
             }
         }
@@ -669,7 +671,7 @@ import SwiftUI
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
                 }
-                .glassCapsule()
+                .glassPill()
             } else {
                 MonthPicker(month: monthBinding, allowFuture: true)
             }
@@ -688,25 +690,25 @@ import SwiftUI
             showFilterSheet = true
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 16, weight: .medium))
-                .frame(minWidth: 44, minHeight: 44)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(model.filterCount > 0 ? Theme.primary : Theme.text)
+                .frame(width: 40, height: 36)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if model.filterCount > 0 {
                         Text(String(model.filterCount))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Theme.danger))
-                            .offset(x: 8, y: 4)
+                            .offset(x: 5, y: -2)
                             .accessibilityHidden(true)
                     }
                 }
         }
         .buttonStyle(.plain)
-        .foregroundColor(model.filterCount > 0 ? Theme.primary : Theme.text)
         .accessibilityLabel(
             model.filterCount > 0 ? "筛选，\(String(model.filterCount)) 项条件生效" : "筛选"
         )
@@ -750,8 +752,9 @@ import SwiftUI
             Toggle("隐私模式", isOn: privacyBinding)
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .medium))
-                .frame(minWidth: 44, minHeight: 44)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .frame(width: 40, height: 36)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")

@@ -26,7 +26,7 @@
 | 11 | **所有 View 结构体一律写成 `@MainActor struct XxxView: View`**（含 `@MainActor private struct …`）。原因：工程是 `SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated`，Swift 6 下只有 `body` 是主线程隔离的，结构体里其它方法（如 `private func load() async`、`func displayName(_:)`）默认 nonisolated，一旦访问 `@State` / `@Environment` / Model / AppModel 就编译失败。标了 `@MainActor` 后全部成员都是主线程隔离。`UIViewRepresentable` / `UIViewControllerRepresentable` 的包装结构体除外（不要给它们加 `@MainActor`，其 Coordinator 也不要）。 |
 | 12 | **耗时的同步工作不放主线程**：读文件、JSON / CSV 解析、图片解码 / 压缩 / 转 JPEG、大数组排序分组。写法：放进一个**非隔离的 `static func xxxInBackground(…) async`**（返回值必须 `Sendable`），调用处 `await`。本工程是默认 nonisolated，这类函数会自动到后台执行；不要用 `Task.detached`。现成的：`FileReading.readInBackground`、`ImageCompression.*InBackground`、`CSVImportParser.parseInBackground`。 |
 | 13 | **隐私模式**：凡是手拼的金额文本（`Text("¥" + Money.format(…))`、`Text(… + Money.signed(…))` 等）都要在 `Text` 上紧跟 `.privacyRedacted()`（`Text` 与 `Text` 用 `+` 拼接时加在整句外面）。`MoneyText` 自带打码，不用再加。由 `ImageRenderer` 渲染的视图（环境里没有 AppModel）不能加。 |
-| 14 | **新写 Tab 级页面**（不是弹层）时，最外层的 `List` / `ScrollView` 要加 `.floatingControlsInset()`（右下角有聊天 + 「记一笔」两个悬浮按钮）或 `.floatingControlsInset(single: true)`（只有聊天按钮），否则滚到底时最后一行会被悬浮按钮挡住。 |
+| 14 | **不要往内容上叠悬浮按钮**（会挡住金额、图表）。Tab 首页的「记一笔 / 聊天」在导航栏右上角：`ToolbarItem(placement: .topBarTrailing) { HStack(spacing: 0) { ChatToolbarButton(); AddEntryToolbarButton() } }`。页面底部不用留空。**一行里放不下的信息就分层**：固定宽度的内容（金额、占比）各占一列右对齐，可变长度的（名称）单独一行；带标签的行要留出标签的位置。 |
 | 15 | **盖住一切的层（应用锁、隐私遮罩）不能放在根视图的 overlay 上**：`.sheet` / `.fullScreenCover` / 系统分享面板都显示在它之上。统一走 `App/PrivacyShield.swift` 的顶层窗口。 |
 | 16 | **`Chart { … }` 的内容里（含 `ForEach` 的内容闭包）不写 `if` / `switch`**：工程用 iOS 27 SDK 编译、部署目标是 26.0，iOS 27 Release Notes 说这种写法在部署目标低于 27.0 时有运行时崩溃风险。「可选的一个图元」用 `ForEach(一个数组)` 表达；「同一个图元按条件变样」把条件写进修饰符的三元表达式。照抄 `02-DESIGN-SYSTEM.md` §5 的配方 (a)(b)。 |
 | 17 | 双指缩放用 `MagnifyGesture()`，倍率写 `value.magnification`；旋转用 `RotateGesture()`，角度写 `value.rotation`。手势的取值是结构体，不能直接当 `CGFloat` 用；`MagnificationGesture` / `RotationGesture` 在 iOS 27 起弃用，不要用。 |
@@ -130,7 +130,6 @@ List {
     }
 }
 .listStyle(.plain)
-.floatingControlsInset()
 
 // ✅ 打开 / 关闭根级 Sheet
 Button("记一笔") { app.sheets.present(.editor(.newEntry)) }

@@ -268,7 +268,6 @@ struct SystemSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(Route.system.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.loadAll(app) }
         .sensoryFeedback(.success, trigger: model.successTick)

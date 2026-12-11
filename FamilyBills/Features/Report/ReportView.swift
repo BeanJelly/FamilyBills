@@ -255,7 +255,6 @@ struct ReportView: View {
         .sheet(item: $model.sharedFile) { file in
             ReportShareSheet(file: file)
         }
-        .floatingControlsInset()
     }
 
     // MARK: - 分享入口

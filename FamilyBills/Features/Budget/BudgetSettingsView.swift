@@ -229,7 +229,6 @@ struct BudgetSettingsView: View {
         }
         .background(Theme.pageBackground)
         .navigationTitle(Route.budget.title)
-        .floatingControlsInset(single: true)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(model.isDirty)
         .toolbar {

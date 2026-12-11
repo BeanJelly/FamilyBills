@@ -86,15 +86,10 @@ import SwiftUI
             Text(label)
                 .font(.caption)
                 .foregroundColor(Theme.onPrimary.opacity(0.75))
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
                 if showMinus {
-                    // 品牌渐变卡上直接用危险色文字对比度不足：负号做成危险色小徽标，数字仍用 onPrimary
-                    Text("−")
-                        .font(.body.weight(.bold))
-                        .foregroundColor(Theme.onPrimary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Theme.danger))
+                    // 负号就用一个减号字符（品牌渐变卡上不用危险色徽标，太重）
+                    Text("−").foregroundColor(amountColor(negative))
                 }
                 Text("¥").foregroundColor(amountColor(negative).opacity(0.8))
                 AnimatedMoneyText(value: value, font: .body)
