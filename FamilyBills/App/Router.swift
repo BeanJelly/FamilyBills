@@ -32,6 +32,7 @@ enum Route: Hashable, Sendable {
     case importCSV
     case weight
     case security
+    case notifications
     case system
     case help
     case accountFlow(accountID: Int)
@@ -42,7 +43,7 @@ enum Route: Hashable, Sendable {
         case .review, .report, .netWorth:
             return .statistics
         case .family, .categories, .tags, .budget, .subscriptions, .recurring, .accounts, .goals,
-             .receivables, .trash, .importCSV, .weight, .security, .system, .help, .accountFlow:
+             .receivables, .trash, .importCSV, .weight, .security, .notifications, .system, .help, .accountFlow:
             return .settings
         }
     }
@@ -66,6 +67,7 @@ enum Route: Hashable, Sendable {
         case .importCSV: return "导入账单"
         case .weight: return "体重记录"
         case .security: return "账号与安全"
+        case .notifications: return "通知与提醒"
         case .system: return "系统管理"
         case .help: return "使用帮助"
         case .accountFlow: return "账户流水"

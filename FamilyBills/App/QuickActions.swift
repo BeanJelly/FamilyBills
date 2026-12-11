@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 // 主屏长按图标快捷功能（Home Screen Quick Actions）
 // 静态项声明在 Support/Info.plist 的 UIApplicationShortcutItems 中。
@@ -47,6 +48,18 @@ final class QuickActionBridge {
 /// 接入 UIWindowSceneDelegate，仅负责挂载快捷动作回调，不干预 SwiftUI WindowGroup 窗口管理
 @MainActor
 final class FamilyBillsAppDelegate: NSObject, UIApplicationDelegate {
+    private let notificationDelegate = NotificationCenterDelegate()
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // 注册通知点击回调与全部 Category / 长按操作按钮（见 Notifications.swift）
+        UNUserNotificationCenter.current().delegate = notificationDelegate
+        NotificationScheduler.registerCategories()
+        return true
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,

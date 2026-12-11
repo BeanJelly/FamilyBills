@@ -83,11 +83,34 @@ import SwiftUI
         .onChange(of: app.isLocked) { _, locked in
             if !locked {
                 app.consumePendingQuickActionIfReady()
+                app.consumePendingNotificationIfReady()
             }
         }
         .onChange(of: app.session.phase) { _, phase in
             if phase == .signedIn {
                 app.consumePendingQuickActionIfReady()
+                app.consumePendingNotificationIfReady()
+            }
+        }
+        // 根级 Sheet 开关：聊天面板开着时，前台聊天通知不再弹横幅
+        .onChange(of: app.sheets.current, initial: true) { _, sheet in
+            NotificationCoordinator.shared.isChatSheetOpen = sheet == .chat
+        }
+        // 通知点击（冷启动 / 应用锁 / 未登录期间先暂存，就绪后消费）
+        .onChange(of: NotificationCoordinator.shared.pendingDestination, initial: true) { _, destination in
+            if destination != nil {
+                app.consumePendingNotificationIfReady()
+            }
+        }
+        // 家庭聊天未读数：同步主屏角标；新消息到达且不在示例模式时发本地横幅
+        .onChange(of: app.chat.unread) { oldValue, newValue in
+            Task { await app.notifications.updateBadge(count: newValue) }
+            if newValue > oldValue, app.session.phase == .signedIn, !app.demo {
+                Task {
+                    await app.notifications.notifyIncomingChat(
+                        unreadCount: newValue,
+                        settings: app.settings)
+                }
             }
         }
     }

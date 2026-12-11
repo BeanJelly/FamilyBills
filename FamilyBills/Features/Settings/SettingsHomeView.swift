@@ -128,6 +128,7 @@ final class SettingsHomeModel {
                     navigationRow(.importCSV, icon: "tablecells", title: "导入账单", value: "微信 / 支付宝 CSV")
                     navigationRow(.help, icon: "lifepreserver", title: "使用帮助", value: nil)
                     navigationRow(.weight, icon: "scalemass", title: "体重记录", value: "每日称重")
+                    navigationRow(.notifications, icon: "bell.badge", title: "通知与提醒", value: notificationSummaryText)
                     if app.session.user?.admin == true {
                         navigationRow(.system, icon: "gearshape", title: "系统管理", value: nil)
                     }
@@ -349,5 +350,16 @@ final class SettingsHomeModel {
             return String(count) + " 个"
         }
         return "加载中"
+    }
+
+    private var notificationSummaryText: String {
+        let settings = app.settings
+        var enabled = 0
+        if settings.dailyLedgerReminderEnabled { enabled += 1 }
+        if settings.dailyWeightReminderEnabled { enabled += 1 }
+        if settings.billDueReminderEnabled { enabled += 1 }
+        if settings.budgetAlertEnabled { enabled += 1 }
+        if settings.chatNotificationEnabled { enabled += 1 }
+        return enabled > 0 ? String(enabled) + " 项已开启" : "未开启"
     }
 }

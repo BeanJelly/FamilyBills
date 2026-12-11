@@ -25,6 +25,8 @@ final class AppModel {
     let quickEntry: QuickEntryStore
     let usage: UsageTracker
     let chat: ChatStore
+    /// 本地通知排期与状态（docs/specs/ios-notifications-spec.md）
+    let notifications: NotificationScheduler
 
     // —— 变更通知 ——
     /// 任一写操作成功后 +1；列表 / 统计页据此重载
@@ -43,6 +45,10 @@ final class AppModel {
     @ObservationIgnored private var isVerifyingUnlock = false
     @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var hasBootstrapped = false
+    /// 到期账单排期的上次拉取时间（10 分钟去抖，避免每次记账都全量拉三份列表）
+    @ObservationIgnored private var lastBillReminderSyncAt: Date?
+    /// 预算预警检查的上次执行时间（1 分钟去抖）
+    @ObservationIgnored private var lastBudgetCheckAt: Date?
 
     init() {
         let settings = AppSettings()
@@ -74,6 +80,7 @@ final class AppModel {
         self.quickEntry = QuickEntryStore(scopeProvider: { session.scope })
         self.usage = UsageTracker(api: api)
         self.chat = ChatStore(api: api, chat: services.chat, session: session)
+        self.notifications = NotificationScheduler()
         api.onUnauthorized = { [weak self] in
             self?.handleUnauthorized()
         }
@@ -86,6 +93,9 @@ final class AppModel {
     /// 启动：连通性监听 → 会话初始化 → 已登录则启动聊天、预载分类、重放离线队列
     func bootstrap() async {
         connectivity.start()
+        // 通知：先读授权状态，再按开关重排每日习惯提醒（无需登录）
+        await notifications.refreshStatus()
+        await notifications.syncDailyReminders(settings: settings)
         await session.initialize()
         guard session.phase == .signedIn else {
             hasBootstrapped = true
@@ -110,6 +120,8 @@ final class AppModel {
     /// 否则拉一下控制中心、看一眼切换器再回来也要重新验证
     func didBecomeActive() {
         chat.resume()
+        // 回前台刷新通知排期（内部自带去抖，不会重复拉接口）
+        Task { await syncNotifications() }
         if isLocked {
             Task { await unlock() }
         }
@@ -137,6 +149,8 @@ final class AppModel {
         if let entry {
             recentEntry = entry
         }
+        // 记账 / 改预算后预算占比可能跨过 80% / 100% 档：顺手做一次预警检查（有去抖）
+        Task { await syncNotifications() }
     }
 
     /// 任意请求 401：清会话。编辑器里没保存的新建账目会被存成草稿（EditorState.parkedDraft），
@@ -144,7 +158,9 @@ final class AppModel {
     func handleUnauthorized() {
         let wasSignedIn = session.current != nil
         QuickActionBridge.shared.clear()
+        NotificationCoordinator.shared.clear()
         chat.stop()
+        Task { await notifications.clearAllOnSignOut() }
         editor.parksDraftOnSignOut = true
         session.clear()
         if wasSignedIn {
@@ -155,6 +171,8 @@ final class AppModel {
     /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态
     func signOut() async {
         QuickActionBridge.shared.clear()
+        NotificationCoordinator.shared.clear()
+        Task { await notifications.clearAllOnSignOut() }
         try? await services.auth.logout()
         // 注销请求可能没到达服务器（断网 / 超时）：本地会话 Cookie 也必须删掉，
         // 否则下次启动 GET /auth/me 带着旧 Cookie 又自动登录
@@ -201,6 +219,8 @@ final class AppModel {
         chat.start()
         await session.loadCategories()
         await replayPending()
+        // 登录后立即排期到期账单提醒（跳过去抖，拿到最新列表）
+        await syncNotifications(forceBills: true)
     }
 
     /// 联网恢复 / 回到前台 / 启动时尝试重放离线队列（1 秒去抖由调用方保证）
@@ -413,5 +433,115 @@ final class AppModel {
         } else {
             sheets.present(sheet)
         }
+    }
+
+    // MARK: - 通知与提醒
+
+    /// 通知排期总入口（自带去抖，见 docs/specs/ios-notifications-spec.md）：
+    /// 每日习惯提醒每次都重排（本地操作，开销极小）；到期账单 10 分钟内不重复拉接口；
+    /// 预算预警检查 1 分钟内不重复执行。forceBills 用于登录后立即拿最新列表。
+    func syncNotifications(forceBills: Bool = false) async {
+        await notifications.syncDailyReminders(settings: settings)
+        var shouldSyncBills = true
+        if let last = lastBillReminderSyncAt, !forceBills {
+            shouldSyncBills = Date().timeIntervalSince(last) > 600
+        }
+        if shouldSyncBills {
+            lastBillReminderSyncAt = Date()
+            await notifications.syncBillReminders(app: self)
+        }
+        var shouldCheckBudget = true
+        if let last = lastBudgetCheckAt {
+            shouldCheckBudget = Date().timeIntervalSince(last) > 60
+        }
+        if shouldCheckBudget {
+            lastBudgetCheckAt = Date()
+            await checkBudgetAlert()
+        }
+    }
+
+    /// 当启动完成、已登录且未锁定时消费待处理的通知跳转（冷启动 / 应用锁期间先暂存）
+    func consumePendingNotificationIfReady() {
+        guard hasBootstrapped, session.phase == .signedIn, !isLocked else { return }
+        guard let destination = NotificationCoordinator.shared.takePending() else { return }
+        performNotification(destination)
+    }
+
+    /// 执行通知点击 / 操作按钮解析出的跳转（供测试与内部复用）
+    func performNotification(_ destination: NotificationDestination) {
+        if demo {
+            if destination == .openChat {
+                if sheets.current == .chat {
+                    return
+                }
+                presentOrReplaceSheet(.chat)
+            } else {
+                toast.show("示例模式下暂不支持该跳转", style: .warning)
+            }
+            return
+        }
+
+        switch destination {
+        case .addEntry:
+            if sheets.current == .editor(.newEntry) {
+                return
+            }
+            guard ensureNoUnsavedEditor() else { return }
+            presentOrReplaceSheet(.editor(.newEntry))
+
+        case .recordWeight:
+            guard ensureNoUnsavedEditor() else { return }
+            if sheets.current != nil {
+                sheets.dismissAll()
+            }
+            router.open(.weight)
+
+        case .openChat:
+            if sheets.current == .chat {
+                return
+            }
+            guard ensureNoUnsavedEditor() else { return }
+            presentOrReplaceSheet(.chat)
+
+        case .openRecurring:
+            performNotificationNavigation(.recurring)
+
+        case .openAccounts:
+            performNotificationNavigation(.accounts)
+
+        case .openReceivables:
+            performNotificationNavigation(.receivables)
+
+        case .openBudget:
+            performNotificationNavigation(.budget)
+
+        case .openSubscriptions:
+            performNotificationNavigation(.subscriptions)
+        }
+    }
+
+    /// 关掉当前弹层后推入对应页面
+    private func performNotificationNavigation(_ route: Route) {
+        guard ensureNoUnsavedEditor() else { return }
+        if sheets.current != nil {
+            sheets.dismissAll()
+        }
+        router.open(route)
+    }
+
+    /// 当月预算预警：净支出（扣除退款冲抵，不为负）达到可用预算（预算 + 结转）的
+    /// 80% / 100% 时各提醒一次；档位去重与实际发送在 NotificationScheduler
+    private func checkBudgetAlert() async {
+        guard session.phase == .signedIn, !demo, settings.budgetAlertEnabled else { return }
+        let month = LedgerDate.currentMonth()
+        let query = StatisticsQuery(year: LedgerDate.year(of: month), month: month)
+        guard let totals = try? await services.statistics.statistics(query).totals else { return }
+        let spent = max(totals.expense - (totals.refundIncome ?? 0), 0)
+        await notifications.checkBudgetAlert(
+            month: month,
+            budget: session.budgetTotal,
+            carry: session.budgetCarry,
+            spent: spent,
+            settings: settings)
     }
 }

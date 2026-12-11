@@ -43,6 +43,8 @@ import SwiftUI
                 WeightSettingsView()
             case .security:
                 SecuritySettingsView()
+            case .notifications:
+                NotificationSettingsView()
             case .system:
                 SystemSettingsView()
             case .help:

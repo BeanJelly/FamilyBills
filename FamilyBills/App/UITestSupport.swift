@@ -88,6 +88,7 @@ enum UITestSupport {
         case "importCSV": return .importCSV
         case "weight": return .weight
         case "security": return .security
+        case "notifications": return .notifications
         case "system": return .system
         case "help": return .help
         case "accountFlow": return .accountFlow(accountID: 1)

@@ -35,6 +35,13 @@ final class AppSettings {
     static let privacyKey = "settings.privacy"
     static let biometricLockKey = "settings.biometricLock"
     static let onboardingSkippedKey = "settings.onboardingSkipped"
+    static let dailyLedgerReminderEnabledKey = "settings.dailyLedgerReminderEnabled"
+    static let dailyLedgerReminderMinutesKey = "settings.dailyLedgerReminderMinutes"
+    static let dailyWeightReminderEnabledKey = "settings.dailyWeightReminderEnabled"
+    static let dailyWeightReminderMinutesKey = "settings.dailyWeightReminderMinutes"
+    static let billDueReminderEnabledKey = "settings.billDueReminderEnabled"
+    static let budgetAlertEnabledKey = "settings.budgetAlertEnabled"
+    static let chatNotificationEnabledKey = "settings.chatNotificationEnabled"
 
     var serverURLString: String {
         didSet { defaults.set(serverURLString, forKey: Self.serverURLKey) }
@@ -54,6 +61,35 @@ final class AppSettings {
     var onboardingSkipped: Bool {
         didSet { defaults.set(onboardingSkipped, forKey: Self.onboardingSkippedKey) }
     }
+    // ---- 通知与提醒（docs/specs/ios-notifications-spec.md）----
+
+    /// 每日固定时间记账提醒（默认关闭，21:00）
+    var dailyLedgerReminderEnabled: Bool {
+        didSet { defaults.set(dailyLedgerReminderEnabled, forKey: Self.dailyLedgerReminderEnabledKey) }
+    }
+    /// 距 0 点的分钟数（0..<1440；越界值落盘前收敛）
+    var dailyLedgerReminderMinutes: Int {
+        didSet { defaults.set(min(max(dailyLedgerReminderMinutes, 0), 1_439), forKey: Self.dailyLedgerReminderMinutesKey) }
+    }
+    /// 每日固定时间体重提醒（默认关闭，08:30）
+    var dailyWeightReminderEnabled: Bool {
+        didSet { defaults.set(dailyWeightReminderEnabled, forKey: Self.dailyWeightReminderEnabledKey) }
+    }
+    var dailyWeightReminderMinutes: Int {
+        didSet { defaults.set(min(max(dailyWeightReminderMinutes, 0), 1_439), forKey: Self.dailyWeightReminderMinutesKey) }
+    }
+    /// 周期账单 / 信用卡还款 / 待收回 的到期前提醒（默认开启）
+    var billDueReminderEnabled: Bool {
+        didSet { defaults.set(billDueReminderEnabled, forKey: Self.billDueReminderEnabledKey) }
+    }
+    /// 当月预算用到 80% / 超支时提醒（默认开启，每月每档至多一次）
+    var budgetAlertEnabled: Bool {
+        didSet { defaults.set(budgetAlertEnabled, forKey: Self.budgetAlertEnabledKey) }
+    }
+    /// 家庭聊天新消息横幅（默认开启）
+    var chatNotificationEnabled: Bool {
+        didSet { defaults.set(chatNotificationEnabled, forKey: Self.chatNotificationEnabledKey) }
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -66,6 +102,15 @@ final class AppSettings {
         self.privacyOn = defaults.bool(forKey: Self.privacyKey)
         self.biometricLockEnabled = defaults.bool(forKey: Self.biometricLockKey)
         self.onboardingSkipped = defaults.bool(forKey: Self.onboardingSkippedKey)
+        self.dailyLedgerReminderEnabled = defaults.bool(forKey: Self.dailyLedgerReminderEnabledKey)
+        let storedLedgerMinutes = defaults.object(forKey: Self.dailyLedgerReminderMinutesKey) as? Int ?? 1_260
+        self.dailyLedgerReminderMinutes = min(max(storedLedgerMinutes, 0), 1_439)
+        self.dailyWeightReminderEnabled = defaults.bool(forKey: Self.dailyWeightReminderEnabledKey)
+        let storedWeightMinutes = defaults.object(forKey: Self.dailyWeightReminderMinutesKey) as? Int ?? 510
+        self.dailyWeightReminderMinutes = min(max(storedWeightMinutes, 0), 1_439)
+        self.billDueReminderEnabled = defaults.object(forKey: Self.billDueReminderEnabledKey) as? Bool ?? true
+        self.budgetAlertEnabled = defaults.object(forKey: Self.budgetAlertEnabledKey) as? Bool ?? true
+        self.chatNotificationEnabled = defaults.object(forKey: Self.chatNotificationEnabledKey) as? Bool ?? true
     }
 
     /// 解析失败返回 nil
