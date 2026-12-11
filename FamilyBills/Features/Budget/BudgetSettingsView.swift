@@ -230,6 +230,8 @@ struct BudgetSettingsView: View {
             .padding(.bottom, 12)
         }
         .background(Theme.pageBackground)
+        .scrollDismissesKeyboard(.interactively)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.budget.title)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(dirty)
@@ -306,11 +308,7 @@ struct BudgetSettingsView: View {
                                 actionTitle: "重新加载",
                                 action: { Task { await model.load(app) } })
                 } else if model.isLoading {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
+                    SkeletonListView(rows: 4)
                 } else {
                     form(categoriesByID)
                 }
@@ -339,10 +337,11 @@ struct BudgetSettingsView: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.footnote.weight(.semibold))
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("上一个月")
                 // 默认预算层没有「上/下一个月」可切：禁用并弱化，消除误导
                 .opacity(model.scope.isEmpty ? 0.35 : 1)
                 .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
@@ -354,10 +353,11 @@ struct BudgetSettingsView: View {
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("下一个月")
                 .opacity(model.scope.isEmpty ? 0.35 : 1)
                 .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
             }
@@ -423,6 +423,7 @@ struct BudgetSettingsView: View {
             totalField
             if let allocation = model.allocation {
                 Text(allocation.text)
+                    .privacyRedacted()
                     .font(.footnote)
                     .monospacedDigit()
                     .foregroundStyle(allocation.over ? Theme.danger : Theme.textSecondary)
@@ -450,6 +451,8 @@ struct BudgetSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.danger)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                     .disabled(model.isSaving)
                 }
             }
@@ -505,6 +508,8 @@ struct BudgetSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.primary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                     .disabled(model.isSaving)
                 }
             }
@@ -549,7 +554,14 @@ struct BudgetSettingsView: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .keyboardType(.decimalPad)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
                 .frame(maxWidth: 120)
+                .accessibilityLabel("新分类预算金额")
             Button {
                 model.addCategoryBudget()
             } label: {
@@ -558,7 +570,22 @@ struct BudgetSettingsView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.primary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(model.isSaving)
+            Button {
+                model.addingCategory = false
+                model.newCategoryID = nil
+                model.newCategoryAmount = ""
+                model.formError = ""
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.textMuted)
+            .accessibilityLabel("取消添加分类预算")
         }
     }
 
@@ -578,6 +605,12 @@ struct BudgetSettingsView: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .keyboardType(.decimalPad)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .fill(Theme.insetBackground)
+                )
                 .frame(maxWidth: 120)
                 .accessibilityLabel(categoryName(value.categoryId, categoriesByID) + "预算")
             Button {
@@ -585,7 +618,7 @@ struct BudgetSettingsView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.textMuted)
@@ -606,13 +639,14 @@ struct BudgetSettingsView: View {
                 if model.isSaving {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(Theme.onPrimary)
                 }
                 Text(model.isSaving
                      ? "保存中…"
                      : (model.scope.isEmpty ? "保存默认预算" : "保存 " + model.scope + " 预算"))
                     .foregroundStyle(Theme.onPrimary)
             }
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.glassProminent)
         .tint(Theme.primary)

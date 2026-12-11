@@ -22,6 +22,10 @@ import SwiftUI
     @State private var username = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var showPassword = false
+    @State private var showConfirm = false
+    @State private var successTick = 0
+    @State private var errorTick = 0
 
     var body: some View {
         Group {
@@ -40,6 +44,8 @@ import SwiftUI
                 }
             }
         }
+        .sensoryFeedback(.success, trigger: successTick)
+        .sensoryFeedback(.error, trigger: errorTick)
         .task {
             await loadInvitation()
         }
@@ -77,6 +83,7 @@ import SwiftUI
             .padding(.top, 10)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var card: some View {
@@ -184,8 +191,8 @@ import SwiftUI
                 joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                joinField("密码", text: $password, placeholder: "至少 8 位")
-                joinField("确认密码", text: $confirm, placeholder: "再输入一次密码")
+                passwordField("密码", text: $password, placeholder: "至少 8 位", shown: $showPassword)
+                passwordField("确认密码", text: $confirm, placeholder: "再输入一次密码", shown: $showConfirm)
                 if !error.isEmpty {
                     Text(error)
                         .font(.footnote)
@@ -220,8 +227,8 @@ import SwiftUI
         joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-        joinField("密码", text: $password, placeholder: "至少 8 位")
-        joinField("确认密码", text: $confirm, placeholder: "再输入一次密码")
+        passwordField("密码", text: $password, placeholder: "至少 8 位", shown: $showPassword)
+        passwordField("确认密码", text: $confirm, placeholder: "再输入一次密码", shown: $showConfirm)
         if !error.isEmpty {
             Text(error)
                 .font(.footnote)
@@ -265,6 +272,45 @@ import SwiftUI
         }
     }
 
+    /// 密码输入行：明文 / 密文切换，眼睛按钮 44pt 触控区撑起行高
+    private func passwordField(_ title: String, text: Binding<String>, placeholder: String, shown: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 8) {
+                Group {
+                    if shown.wrappedValue {
+                        TextField(placeholder, text: text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(placeholder, text: text)
+                    }
+                }
+                .textContentType(.newPassword)
+                Button {
+                    shown.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: shown.wrappedValue ? "eye.slash" : "eye")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shown.wrappedValue ? "隐藏密码" : "显示密码")
+            }
+            .font(.body)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
+        }
+    }
+
     // MARK: - 数据
 
     private func loadInvitation() async {
@@ -285,6 +331,7 @@ import SwiftUI
         guard !busy else { return }
         if password != confirm {
             error = "两次输入的密码不一致"
+            errorTick += 1
             return
         }
         busy = true
@@ -301,6 +348,7 @@ import SwiftUI
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             self.error = APIError.message(error)
+            errorTick += 1
         }
     }
 
@@ -316,11 +364,13 @@ import SwiftUI
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             existingError = APIError.message(error)
+            errorTick += 1
         }
     }
 
     private func finish(with session: Session) {
         app.session.setSession(session)
+        successTick += 1
         app.router.pendingJoinToken = nil
         if !embedded {
             app.sheets.dismiss()

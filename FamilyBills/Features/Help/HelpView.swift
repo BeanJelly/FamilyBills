@@ -25,6 +25,7 @@ import SwiftUI
         }
         .navigationTitle(Route.help.title)
         .navigationBarTitleDisplayMode(.inline)
+        .contentMargins(.bottom, 96, for: .scrollContent)
     }
 
     // MARK: - 文本助手

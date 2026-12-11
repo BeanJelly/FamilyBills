@@ -75,7 +75,7 @@ struct ReconcileSheet: View {
                         Text("当前真实余额")
                             .foregroundColor(Theme.text)
                         Spacer(minLength: 12)
-                        TextField("如 386.50，负数如 -120.00", text: $model.draft)
+                        TextField("如 386.50 或 -120", text: $model.draft)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .keyboardType(.numbersAndPunctuation)
@@ -100,6 +100,7 @@ struct ReconcileSheet: View {
             }
             .navigationTitle("对账「" + model.account.name + "」")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(model.isSaving)
             .sensoryFeedback(.success, trigger: model.successTick)
             .sensoryFeedback(.error, trigger: model.errorTick)
@@ -109,7 +110,7 @@ struct ReconcileSheet: View {
                         dismiss()
                     } label: {
                         Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glass)
                     .disabled(model.isSaving)
@@ -124,16 +125,26 @@ struct ReconcileSheet: View {
                             if model.isSaving {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .tint(Theme.onPrimary)
                             }
                             Text(model.isSaving ? "校准中…" : "校准")
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(Theme.onPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(model.isSaving)
                 }
                 .padding(.horizontal, 16)
+                .padding(.top, 8)
                 .padding(.bottom, 8)
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
         }
         .presentationDetents([.medium, .large])

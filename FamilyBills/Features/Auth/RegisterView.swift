@@ -18,6 +18,10 @@ import SwiftUI
     @State private var inviteCode = ""
     @State private var busy = false
     @State private var formError = ""
+    @State private var showPassword = false
+    @State private var showConfirm = false
+    @State private var successTick = 0
+    @State private var errorTick = 0
 
     var body: some View {
         Group {
@@ -29,6 +33,8 @@ import SwiftUI
                 formPage
             }
         }
+        .sensoryFeedback(.success, trigger: successTick)
+        .sensoryFeedback(.error, trigger: errorTick)
         .task {
             await loadFeatures()
         }
@@ -118,6 +124,7 @@ import SwiftUI
             .padding(.top, 10)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var formCard: some View {
@@ -146,8 +153,8 @@ import SwiftUI
                 .textContentType(.username)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            formField("密码", text: $password, placeholder: "至少 8 位")
-            formField("确认密码", text: $confirm, placeholder: "再输入一次")
+            passwordField("密码", text: $password, placeholder: "至少 8 位", shown: $showPassword)
+            passwordField("确认密码", text: $confirm, placeholder: "再输入一次", shown: $showConfirm)
             formField("家庭名（选填）", text: $familyName, placeholder: "默认为「昵称的家」")
             if inviteCodeRequired {
                 formField("邀请码", text: $inviteCode, placeholder: "请向邀请你的人索取")
@@ -195,6 +202,8 @@ import SwiftUI
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.primary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .font(.footnote)
         .foregroundStyle(Theme.textMuted)
@@ -222,6 +231,45 @@ import SwiftUI
         }
     }
 
+    /// 密码输入行：明文 / 密文切换，眼睛按钮 44pt 触控区撑起行高
+    private func passwordField(_ title: String, text: Binding<String>, placeholder: String, shown: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 8) {
+                Group {
+                    if shown.wrappedValue {
+                        TextField(placeholder, text: text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(placeholder, text: text)
+                    }
+                }
+                .textContentType(.newPassword)
+                Button {
+                    shown.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: shown.wrappedValue ? "eye.slash" : "eye")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shown.wrappedValue ? "隐藏密码" : "显示密码")
+            }
+            .font(.body)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
+        }
+    }
+
     // MARK: - 数据
 
     private func loadFeatures() async {
@@ -239,6 +287,7 @@ import SwiftUI
         guard !busy else { return }
         if password != confirm {
             formError = "两次输入的密码不一致"
+            errorTick += 1
             return
         }
         busy = true
@@ -257,10 +306,12 @@ import SwiftUI
                 device: AppConfig.loginDevice
             ))
             app.session.setSession(session)
+            successTick += 1
             await app.didSignIn()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             formError = APIError.message(error)
+            errorTick += 1
         }
     }
 }

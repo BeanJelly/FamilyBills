@@ -206,6 +206,7 @@ struct SecuritySettingsView: View {
                         .frame(width: 24)
                         .accessibilityHidden(true)
                     Toggle("Face ID 解锁", isOn: $settings.biometricLockEnabled)
+                        .tint(Theme.primary)
                         .disabled(!model.deviceAuthAvailable)
                 }
             } footer: {
@@ -219,6 +220,7 @@ struct SecuritySettingsView: View {
             TokenManagerView()
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.security.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -226,6 +228,7 @@ struct SecuritySettingsView: View {
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
+        .sensoryFeedback(.selection, trigger: settings.biometricLockEnabled)
         .onChange(of: model.currentPassword) { _, newValue in
             if newValue.count > 64 {
                 model.currentPassword = String(newValue.prefix(64))
@@ -321,16 +324,18 @@ struct SecuritySettingsView: View {
                         if model.isChangingPassword {
                             ProgressView()
                                 .controlSize(.small)
+                                .tint(Theme.onPrimary)
                         }
                         Text(model.isChangingPassword ? "修改中…" : "确认修改密码")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Theme.onPrimary)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)
-                .disabled(model.isChangingPassword)
+                .disabled(model.isChangingPassword || model.currentPassword.isEmpty
+                          || model.newPassword.isEmpty || model.confirmPassword.isEmpty)
             }
             .padding(.vertical, 4)
         } header: {
@@ -437,12 +442,13 @@ struct SecuritySettingsView: View {
                         if model.isBackingUp {
                             ProgressView()
                                 .controlSize(.small)
+                                .tint(Theme.onPrimary)
                         }
                         Text(model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Theme.onPrimary)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)
@@ -458,7 +464,7 @@ struct SecuritySettingsView: View {
                         Text(model.isImporting ? "恢复中…" : "从备份文件恢复")
                             .font(.body.weight(.semibold))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glass)
                 .disabled(model.isImporting)
@@ -492,35 +498,51 @@ struct SecuritySettingsView: View {
 @MainActor
 private struct BackupExportSheet: View {
     let file: BackupExportFile
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Theme.primary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("文件已就绪")
-                        .font(.headline)
-                        .foregroundStyle(Theme.textHeading)
-                    Text(file.fileName)
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("文件已就绪")
+                            .font(.headline)
+                            .foregroundStyle(Theme.textHeading)
+                        Text(file.fileName)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
                 }
-                Spacer(minLength: 12)
+                ShareLink(item: file.url) {
+                    Text("分享 / 存储到「文件」")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(Theme.onPrimary)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
             }
-            ShareLink(item: file.url) {
-                Text("分享 / 存储到「文件」")
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(Theme.onPrimary)
+            .padding(18)
+            .navigationTitle("全量备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("关闭")
+                }
             }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.primary)
         }
-        .padding(18)
         .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
     }
 }

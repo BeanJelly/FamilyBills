@@ -151,6 +151,7 @@ struct AccountFormSheet: View {
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
+                            .privacyRedacted()
                     }
                 }
                 if !model.formError.isEmpty {
@@ -164,6 +165,7 @@ struct AccountFormSheet: View {
             }
             .navigationTitle(editing != nil ? "编辑账户" : "添加账户")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(model.isSaving)
             .sensoryFeedback(.selection, trigger: model.selectionTick)
             .sensoryFeedback(.success, trigger: model.successTick)
@@ -174,7 +176,7 @@ struct AccountFormSheet: View {
                         dismiss()
                     } label: {
                         Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glass)
                     .disabled(model.isSaving)
@@ -189,16 +191,26 @@ struct AccountFormSheet: View {
                             if model.isSaving {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .tint(Theme.onPrimary)
                             }
                             Text(model.isSaving ? "保存中…" : "保存")
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(Theme.onPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(model.isSaving)
                 }
                 .padding(.horizontal, 16)
+                .padding(.top, 8)
                 .padding(.bottom, 8)
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
         }
         .presentationDetents([.large])

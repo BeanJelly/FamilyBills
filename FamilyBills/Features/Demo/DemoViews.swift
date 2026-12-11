@@ -35,6 +35,8 @@ private struct DemoDayGroup: Identifiable {
 
 /// 示例账单页：汇总（本月支出 / 收入 / 结余 / 预算提示）+ 按天分组的只读列表
 @MainActor struct DemoLedgerView: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 32
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacing) {
@@ -42,19 +44,19 @@ private struct DemoDayGroup: Identifiable {
                 listCard
                 Text("示例数据只在这里存在——退出示例，这些都会消失，你的真实账本不受影响。")
                     .font(.caption)
-                    .foregroundStyle(Theme.textFaint)
+                    .foregroundStyle(Theme.textMuted)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 50)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
         .navigationTitle("示例账本")
         .navigationBarTitleDisplayMode(.inline)
-        .overlay(alignment: .top) {
+        .safeAreaInset(edge: .top) {
             DemoExitPill()
-                .padding(.top, 6)
+                .padding(.vertical, 6)
         }
     }
 
@@ -66,7 +68,7 @@ private struct DemoDayGroup: Identifiable {
             Text("本月支出")
                 .font(.caption)
                 .foregroundStyle(Theme.textMuted)
-            MoneyText(totals.expense, font: .system(size: 32, weight: .semibold))
+            MoneyText(totals.expense, font: .system(size: heroSize, weight: .semibold))
                 .foregroundStyle(Theme.textHeading)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -186,19 +188,19 @@ private struct DemoDayGroup: Identifiable {
                 memberCard
                 Text("示例数据只在这里存在——退出示例，这些都会消失，你的真实账本不受影响。")
                     .font(.caption)
-                    .foregroundStyle(Theme.textFaint)
+                    .foregroundStyle(Theme.textMuted)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 50)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
         .navigationTitle("示例统计")
         .navigationBarTitleDisplayMode(.inline)
-        .overlay(alignment: .top) {
+        .safeAreaInset(edge: .top) {
             DemoExitPill()
-                .padding(.top, 6)
+                .padding(.vertical, 6)
         }
     }
 
@@ -220,7 +222,7 @@ private struct DemoDayGroup: Identifiable {
             max(item.income, item.expense)
         }.max() ?? 0
         return HStack(alignment: .bottom, spacing: 5) {
-            ForEach(months, id: \.label) { month in
+            ForEach(Array(months.enumerated()), id: \.element.label) { index, month in
                 VStack(spacing: 5) {
                     HStack(alignment: .bottom, spacing: 2) {
                         bar(color: Theme.income.opacity(0.8), value: month.income, top: top, outlined: false)
@@ -229,7 +231,8 @@ private struct DemoDayGroup: Identifiable {
                     .frame(height: 130, alignment: .bottom)
                     Text(month.label)
                         .font(.caption2)
-                        .foregroundStyle(Theme.textFaint)
+                        .foregroundStyle(Theme.textMuted)
+                        .opacity(index % 2 == 0 ? 1 : 0)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -259,7 +262,7 @@ private struct DemoDayGroup: Identifiable {
             Spacer(minLength: 12)
             Text("描边月为选中月")
                 .font(.caption2)
-                .foregroundStyle(Theme.textFaint)
+                .foregroundStyle(Theme.textMuted)
         }
     }
 
@@ -294,20 +297,35 @@ private struct DemoDayGroup: Identifiable {
                              totalExpense: Decimal, topAmount: Decimal) -> some View {
         let percent = totalExpense > 0 ? Int((item.amount / totalExpense * 100).doubleValue.rounded()) : 0
         let fraction = topAmount > 0 ? max((item.amount / topAmount).doubleValue, 0) : 0
-        return HStack(spacing: 10) {
-            CategoryIconView(name: item.icon, color: item.color, size: 17)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(index + 1))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textFaint)
-                    Text(item.name)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
+        // 三行层次与统计页排行一致：名次与金额 / 全宽占比条 / 环比与预算提示
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                CategoryIconView(name: item.icon, color: item.color, size: 17)
+                Text(String(index + 1))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                Text(item.name)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(Money.format(item.amount))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.text)
+                    .privacyRedacted()
+                Text(String(percent) + "%")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            ProgressBar(progress: fraction, tint: Theme.categoryColor(item.color), height: 6)
+            if item.delta != 0 || index == 0 {
+                HStack(spacing: 6) {
                     if item.delta != 0 {
-                        Text((item.delta > 0 ? "+" : "-") + String(abs(item.delta)))
+                        Text("较上月 " + (item.delta > 0 ? "+" : "−") + String(abs(item.delta)) + "%")
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(item.delta > 0 ? Theme.danger : Theme.income)
@@ -315,19 +333,8 @@ private struct DemoDayGroup: Identifiable {
                     if index == 0 {
                         StatusChip("已用 108%", background: Theme.dangerBackground, foreground: Theme.danger)
                     }
-                    Spacer(minLength: 8)
-                    Text(Money.format(item.amount)).privacyRedacted()
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.text)
                 }
-                ProgressBar(progress: fraction, tint: Theme.categoryColor(item.color), height: 8)
             }
-            Text(String(percent) + "%")
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textMuted)
-                .frame(width: 34, alignment: .trailing)
         }
         .padding(.vertical, 9)
     }
@@ -365,13 +372,16 @@ private struct DemoDayGroup: Identifiable {
                     .foregroundStyle(Theme.text)
                 Text(income)
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(Theme.textMuted)
+                    .privacyRedacted()
             }
             Spacer(minLength: 8)
             Text(expense)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Theme.text)
+                .privacyRedacted()
         }
         .padding(.vertical, 11)
     }

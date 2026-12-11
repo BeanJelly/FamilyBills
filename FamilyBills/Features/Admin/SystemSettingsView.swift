@@ -31,7 +31,10 @@ final class SystemSettingsModel {
     var denied = false
     var isSaving = false
     var inviteBusy = false
-    var formError = ""
+    /// 保存运行时开关失败的错误（switchesSection 内展示）
+    var settingsError = ""
+    /// 邀请码生成 / 清除失败的错误（inviteSection 内展示）
+    var inviteError = ""
     var successTick = 0
     var errorTick = 0
 
@@ -55,6 +58,8 @@ final class SystemSettingsModel {
 
     // —— 自动化任务 ——
     var autoTasks: [AutomationTask] = []
+    /// 自动化清单加载失败（可重试）
+    var autoTasksError = false
     /// 正在运行的 task 键；空串 = 空闲（同一时刻只跑一个）
     var autoRunning = ""
 
@@ -87,7 +92,7 @@ final class SystemSettingsModel {
     @MainActor func loadAll(_ app: AppModel) async {
         let settingsTask = Task { try await app.services.admin.settings() }
         let usageTask = Task { try await app.services.admin.overview() }
-        let autoTask = Task { try? await app.services.admin.automationTasks() }
+        let autoTask = Task { try await app.services.admin.automationTasks() }
         let featureTask = Task { try? await app.services.admin.featureUsage() }
 
         // —— 设置：失败置 loadError / denied（ADMIN_REQUIRED = 无权限态）——
@@ -116,10 +121,16 @@ final class SystemSettingsModel {
             }
         }
 
-        // —— 自动化清单 / 功能使用度：失败静默保持旧值（Task 值本身已是 Optional，不抛错）——
-        if let tasks = await autoTask.value {
-            autoTasks = tasks
+        // —— 自动化清单：失败置 autoTasksError（页内可重试，被取消则保持原值）——
+        do {
+            autoTasks = try await autoTask.value
+            autoTasksError = false
+        } catch {
+            if (error as? APIError)?.isCancelled != true {
+                autoTasksError = true
+            }
         }
+        // —— 功能使用度：失败静默保持旧值（Task 值本身已是 Optional，不抛错）——
         if let rows = await featureTask.value {
             featureUsage = rows
         }
@@ -136,10 +147,14 @@ final class SystemSettingsModel {
         }
     }
 
-    /// 自动化清单失败时保持空列表（同 Web 端 catch 静默）
+    /// 自动化清单失败置 autoTasksError（页内可重试）
     @MainActor func loadAutoTasks(_ app: AppModel) async {
-        if let tasks = try? await app.services.admin.automationTasks() {
-            autoTasks = tasks
+        do {
+            autoTasks = try await app.services.admin.automationTasks()
+            autoTasksError = false
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            autoTasksError = true
         }
     }
 
@@ -167,12 +182,12 @@ final class SystemSettingsModel {
         guard !isSaving else { return }
         let trimmed = maxDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let maxMembers = Int(trimmed), maxMembers >= 2, maxMembers <= 100 else {
-            formError = "家庭人数上限须为 2–100 的整数"
+            settingsError = "家庭人数上限须为 2–100 的整数"
             errorTick += 1
             return
         }
         isSaving = true
-        formError = ""
+        settingsError = ""
         defer { isSaving = false }
         do {
             let saved = try await app.services.admin.updateSettings(AdminSettingsUpdate(
@@ -187,7 +202,7 @@ final class SystemSettingsModel {
             app.toast.success("系统设置已保存")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            formError = APIError.message(error)
+            settingsError = APIError.message(error)
             errorTick += 1
         }
     }
@@ -198,7 +213,7 @@ final class SystemSettingsModel {
     @MainActor func generateInviteCode(_ app: AppModel) async {
         guard !inviteBusy else { return }
         inviteBusy = true
-        formError = ""
+        inviteError = ""
         defer { inviteBusy = false }
         do {
             let result = try await app.services.admin.generateInviteCode()
@@ -208,7 +223,7 @@ final class SystemSettingsModel {
             app.toast.success("已生成新邀请码，旧码同时作废")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            formError = APIError.message(error)
+            inviteError = APIError.message(error)
             errorTick += 1
         }
     }
@@ -217,7 +232,7 @@ final class SystemSettingsModel {
     @MainActor func clearInviteCode(_ app: AppModel) async {
         guard !inviteBusy else { return }
         inviteBusy = true
-        formError = ""
+        inviteError = ""
         defer { inviteBusy = false }
         do {
             let saved = try await app.services.admin.clearInviteCode()
@@ -227,7 +242,7 @@ final class SystemSettingsModel {
             app.toast.success("邀请码已清除，注册不再需要邀请码")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            formError = APIError.message(error)
+            inviteError = APIError.message(error)
             errorTick += 1
         }
     }
@@ -301,6 +316,7 @@ struct SystemSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.system.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.loadAll(app) }
@@ -317,17 +333,15 @@ struct SystemSettingsView: View {
 
     private var errorSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(model.loadError)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("重试") {
-                    Task { await model.loadAll(app) }
-                }
-                .buttonStyle(.glass)
-            }
+            AsyncStateView(kind: .error, title: "系统设置加载失败",
+                           message: model.loadError,
+                           actionTitle: "重试",
+                           action: {
+                               Task { await model.loadAll(app) }
+                           })
         }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
     }
 
     // MARK: - 运行时开关
@@ -344,8 +358,8 @@ struct SystemSettingsView: View {
             toggleRow(title: "自动化推送总闸", isOn: $model.automationEnabled,
                       hint: "每月复盘摘要自动生成并推送（消耗 AI 额度）、当天没记账的 21:30 轻提醒、元旦推送上一年度报告。关闭后以上全部静默。")
             maxMembersField
-            if !model.formError.isEmpty {
-                Text(model.formError)
+            if !model.settingsError.isEmpty {
+                Text(model.settingsError)
                     .font(.footnote)
                     .foregroundStyle(Theme.danger)
                     .fixedSize(horizontal: false, vertical: true)
@@ -399,12 +413,13 @@ struct SystemSettingsView: View {
                 if model.isSaving {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(Theme.onPrimary)
                 }
                 Text(model.isSaving ? "保存中…" : "保存设置")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.onPrimary)
             }
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.glassProminent)
         .tint(Theme.primary)
@@ -431,8 +446,8 @@ struct SystemSettingsView: View {
                         .foregroundStyle(Theme.text)
                         .textSelection(.enabled)
                 }
-                if !model.formError.isEmpty {
-                    Text(model.formError)
+                if !model.inviteError.isEmpty {
+                    Text(model.inviteError)
                         .font(.footnote)
                         .foregroundStyle(Theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
@@ -583,7 +598,13 @@ struct SystemSettingsView: View {
 
     private var automationSection: some View {
         Section {
-            if model.autoTasks.isEmpty {
+            if model.autoTasks.isEmpty && model.autoTasksError {
+                ErrorBanner(message: "自动化任务清单加载失败。",
+                            actionTitle: "重新加载",
+                            action: {
+                                Task { await model.loadAutoTasks(app) }
+                            })
+            } else if model.autoTasks.isEmpty {
                 Text("任务清单加载中或不可用。")
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
@@ -605,6 +626,8 @@ struct SystemSettingsView: View {
                                 }
                                 Text(model.autoRunning == item.task ? "运行中…" : "立即运行")
                             }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.primary)
@@ -626,6 +649,20 @@ struct SystemSettingsView: View {
                 Text("暂无数据——使用各功能后逐月积累。")
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
+            } else if dynamicTypeSize.isAccessibilitySize {
+                // 辅助功能大字号：固定列宽放不下，改为每行纵向堆叠（自带月份与天数说明）
+                ForEach(model.usageRows) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(SystemSettingsModel.featureUsageLabels[row.feature] ?? row.feature)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(row.month + " · 活跃 " + String(row.days) + " 天")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
             } else {
                 usageHeaderRow
                 ForEach(model.usageRows) { row in

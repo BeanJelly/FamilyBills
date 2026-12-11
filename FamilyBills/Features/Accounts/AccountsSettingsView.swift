@@ -137,13 +137,6 @@ struct AccountsSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                EmptyView()
-            } header: {
-                Text("微信、支付宝、银行卡…按账户看余额")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textMuted)
-            }
             if let offlineSince = model.offlineSince {
                 Section {
                     ErrorBanner(message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
@@ -155,24 +148,31 @@ struct AccountsSettingsView: View {
             }
             if model.isLoading && model.accounts.isEmpty {
                 Section {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
+                    SkeletonListView(rows: 4)
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 0, trailing: 16))
             } else if model.accounts.isEmpty {
                 Section {
-                    Text("还没有资金账户。把常用的微信、支付宝、储蓄卡加进来，记账时可以选择，也能记录账户间转账。")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AsyncStateView(kind: .empty, title: "还没有资金账户",
+                                   message: "把常用的微信、支付宝、储蓄卡加进来，记账时可以选择，也能记录账户间转账。",
+                                   actionTitle: "添加账户",
+                                   action: {
+                                       editingAccount = nil
+                                       showForm = true
+                                   })
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             } else {
                 Section {
                     ForEach(model.accounts) { account in
                         accountRow(account)
                     }
+                } header: {
+                    Text("微信、支付宝、银行卡…按账户看余额")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
                 } footer: {
                     totalFooter
                 }
@@ -250,6 +250,7 @@ struct AccountsSettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
                         .lineLimit(2)
+                        .privacyRedacted()
                 }
                 Spacer(minLength: 8)
                 accountBalance(account)

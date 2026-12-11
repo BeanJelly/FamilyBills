@@ -40,6 +40,7 @@ final class TokenManagerModel {
             let result = try await app.services.tokens.create()
             newToken = result.token
             copied = false
+            successTick += 1
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -51,6 +52,7 @@ final class TokenManagerModel {
     func copyNewToken(_ app: AppModel) {
         UIPasteboard.general.string = newToken
         copied = true
+        successTick += 1
         app.toast.success("已复制")
     }
 
@@ -147,6 +149,10 @@ struct TokenManagerView: View {
                 generateTapped()
             } label: {
                 HStack(spacing: 6) {
+                    if model.isGenerating {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                     Image(systemName: "plus")
                     Text(model.isGenerating ? "生成中…" : "生成")
                         .font(.subheadline.weight(.semibold))
@@ -202,14 +208,13 @@ struct TokenManagerView: View {
     @ViewBuilder
     private var contentRows: some View {
         if !model.loadError.isEmpty {
-            Text(model.loadError)
-                .font(.footnote)
-                .foregroundStyle(Theme.danger)
-                .fixedSize(horizontal: false, vertical: true)
+            ErrorBanner(message: model.loadError,
+                        actionTitle: "重新加载",
+                        action: {
+                            Task { await model.load(app) }
+                        })
         } else if model.isLoading && model.tokens.isEmpty {
-            Text("正在加载…")
-                .font(.footnote)
-                .foregroundStyle(Theme.textMuted)
+            SkeletonListView(rows: 2)
         } else if model.tokens.isEmpty {
             Text("还没有 Token。生成后可在 iPhone 快捷指令中使用，配置方法见使用帮助。")
                 .font(.footnote)

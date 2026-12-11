@@ -97,7 +97,7 @@ final class SettingsHomeModel {
                 Section("记账设置") {
                     navigationRow(.categories, icon: "square.grid.2x2", title: "分类管理", value: categoryCountText)
                     navigationRow(.tags, icon: "tag", title: "标签管理", value: "备注 #词 归集")
-                    navigationRow(.budget, icon: "wallet.pass", title: "预算管理", value: budgetText)
+                    navigationRow(.budget, icon: "wallet.pass", title: "预算管理", value: budgetText, redactedValue: true)
                     navigationRow(.subscriptions, icon: "calendar", title: "订阅与日历", value: "固定支出 · 财务日历")
                     navigationRow(.recurring, icon: "repeat", title: "周期账单", value: recurringText)
                     navigationRow(.accounts, icon: "creditcard", title: "资金账户", value: accountText)
@@ -152,6 +152,7 @@ final class SettingsHomeModel {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle("我的家庭")
         .toolbar {
@@ -170,6 +171,8 @@ final class SettingsHomeModel {
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
+        .sensoryFeedback(.selection, trigger: settings.privacyOn)
+        .sensoryFeedback(.selection, trigger: settings.appearance)
         .confirmationDialog("退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("确认", role: .destructive) {
                 Task { await model.signOut(app) }
@@ -209,7 +212,7 @@ final class SettingsHomeModel {
                     Spacer(minLength: 8)
                     Image(systemName: profileOpen ? "chevron.up" : "chevron.down")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.textFaint)
+                        .foregroundStyle(Theme.textSecondary)
                 }
                 .padding(.vertical, 4)
             }
@@ -253,11 +256,12 @@ final class SettingsHomeModel {
                             if model.isSavingProfile {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .tint(Theme.onPrimary)
                             }
                             Text(model.isSavingProfile ? "保存中…" : "保存昵称")
                                 .font(.body.weight(.semibold))
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(Theme.onPrimary)
                     }
                     .buttonStyle(.glassProminent)
@@ -271,7 +275,7 @@ final class SettingsHomeModel {
 
     // MARK: - 行构造
 
-    private func navigationRow(_ route: Route, icon: String, title: String, value: String?) -> some View {
+    private func navigationRow(_ route: Route, icon: String, title: String, value: String?, redactedValue: Bool = false) -> some View {
         NavigationLink(value: route) {
             HStack(spacing: 10) {
                 sectionIcon(icon)
@@ -279,10 +283,20 @@ final class SettingsHomeModel {
                     .foregroundStyle(Theme.text)
                 Spacer(minLength: 8)
                 if let value, !value.isEmpty {
-                    Text(value)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
+                    if redactedValue {
+                        Text(value)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .privacyRedacted()
+                    } else {
+                        Text(value)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }

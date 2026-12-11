@@ -102,6 +102,8 @@ struct BudgetYearlyCard: View {
                                   }
                                   .buttonStyle(.plain)
                                   .foregroundStyle(Theme.primary)
+                                  .frame(minHeight: 44)
+                                  .contentShape(Rectangle())
                               }
                           },
                           content: {
@@ -151,6 +153,8 @@ struct BudgetYearlyCard: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.primary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(model.isBusy)
             Button {
                 model.cancelEdit()
@@ -160,6 +164,8 @@ struct BudgetYearlyCard: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.textSecondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
     }
 
@@ -199,7 +205,7 @@ struct BudgetYearlyCard: View {
                         .fill(Theme.primary.opacity(0.45))
                         .frame(height: barHeight(month.netExpense, peak: peak))
                     Text(String(LedgerDate.monthNumber(of: month.month)))
-                        .font(.system(size: 9))
+                        .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
                 }

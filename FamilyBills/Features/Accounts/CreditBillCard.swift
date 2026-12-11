@@ -8,6 +8,15 @@ import SwiftUI
 struct CreditBillCard: View {
     let bill: CreditBill
     let onRepay: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// 辅助功能大字号 → 金额单列排布，避免挤压截断
+    private var amountColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), spacing: 10)]
+        }
+        return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    }
 
     /// 逾期且有欠款 → 边框危险色
     private var isOverdue: Bool {
@@ -47,7 +56,7 @@ struct CreditBillCard: View {
                     .foregroundStyle(isOverdue ? Theme.danger : Theme.primary)
                     .lineLimit(1)
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 8) {
+            LazyVGrid(columns: amountColumns, spacing: 8) {
                 amountCell("本期应还", Money.signed(max(bill.outstanding, 0)), emphasized: true)
                 amountCell("已还 / 账单", "¥" + Money.format(bill.repaid) + " / ¥" + Money.format(bill.billed), emphasized: false)
                 amountCell("未出账单", "¥" + Money.format(bill.unbilled), emphasized: true)
@@ -66,11 +75,12 @@ struct CreditBillCard: View {
                     Label("还款", systemImage: "creditcard")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.onPrimary)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)
                 .controlSize(.small)
-                .fixedSize()
             }
         }
         .padding(14)
@@ -82,7 +92,6 @@ struct CreditBillCard: View {
             RoundedRectangle(cornerRadius: Theme.cardRadius)
                 .strokeBorder(isOverdue ? Theme.danger : Theme.borderLight, lineWidth: isOverdue ? 1.2 : 1)
         )
-        .privacyRedacted()
     }
 
     private func amountCell(_ label: String, _ value: String, emphasized: Bool) -> some View {
@@ -97,6 +106,7 @@ struct CreditBillCard: View {
                 .foregroundStyle(emphasized ? Theme.textHeading : Theme.textMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .privacyRedacted()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

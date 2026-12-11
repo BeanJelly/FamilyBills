@@ -108,6 +108,8 @@ import UIKit
     @State private var busy = false
     @State private var formError = ""
     @State private var showServerSheet = false
+    @State private var successTick = 0
+    @State private var errorTick = 0
 
     var body: some View {
         ScrollView {
@@ -120,10 +122,13 @@ import UIKit
             .padding(.top, 10)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showServerSheet) {
             ServerAddressSheet()
         }
+        .sensoryFeedback(.success, trigger: successTick)
+        .sensoryFeedback(.error, trigger: errorTick)
         .onChange(of: username) { _, newValue in
             if newValue.count > 32 {
                 username = String(newValue.prefix(32))
@@ -159,7 +164,7 @@ import UIKit
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            fieldColumn(label: "密码") {
+            fieldColumn(label: "密码", tightVertical: true) {
                 HStack(spacing: 8) {
                     Group {
                         if showPassword {
@@ -177,7 +182,8 @@ import UIKit
                         Image(systemName: showPassword ? "eye.slash" : "eye")
                             .font(.system(size: 16))
                             .foregroundStyle(Theme.textSecondary)
-                            .frame(minWidth: 44, minHeight: 28)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
@@ -219,26 +225,27 @@ import UIKit
     }
 
     private var helpFooter: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 2) {
             Text("第一次使用？请通过家人发来的邀请链接加入，或")
             if registrationOpen {
                 Button("注册创建新的家庭账本") {
                     onRegister?()
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("，或")
-                    helpLink("先看看使用帮助") {
-                        onHelp?()
-                    }
-                    Text("。")
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.primary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                helpLink("先看看使用帮助") {
+                    onHelp?()
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    helpLink("先看看使用帮助") {
-                        onHelp?()
-                    }
-                    Text("。")
+                helpLink("先看看使用帮助") {
+                    onHelp?()
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
         }
         .font(.footnote)
@@ -254,7 +261,7 @@ import UIKit
         .foregroundStyle(Theme.primary)
     }
 
-    private func fieldColumn<V: View>(label: String, @ViewBuilder field: () -> V) -> some View {
+    private func fieldColumn<V: View>(label: String, tightVertical: Bool = false, @ViewBuilder field: () -> V) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .font(.footnote)
@@ -263,7 +270,7 @@ import UIKit
                 .font(.body)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, tightVertical ? 0 : 8)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.chipRadius)
                         .fill(Theme.insetBackground)
@@ -278,10 +285,14 @@ import UIKit
             Button("粘贴邀请链接") {
                 pasteInviteLink()
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
             Spacer(minLength: 16)
             Button("服务器") {
                 showServerSheet = true
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .font(.footnote)
         .buttonStyle(.plain)
@@ -318,10 +329,12 @@ import UIKit
                 LoginRequest(username: username, password: password, device: AppConfig.loginDevice)
             )
             app.session.setSession(session)
+            successTick += 1
             await app.didSignIn()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             formError = APIError.message(error)
+            errorTick += 1
         }
     }
 }

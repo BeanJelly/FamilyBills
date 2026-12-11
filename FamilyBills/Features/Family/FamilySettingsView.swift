@@ -200,7 +200,7 @@ struct FamilySettingsView: View {
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(Theme.onPrimary)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(Theme.primary)
@@ -269,12 +269,12 @@ struct FamilySettingsView: View {
                 } label: {
                     Label(model.copied ? "已复制" : "复制链接",
                           systemImage: model.copied ? "checkmark" : "doc.on.doc")
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glass)
                 ShareLink(item: invitation.url) {
                     Label("分享", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glass)
             }
@@ -316,6 +316,7 @@ struct FamilySettingsView: View {
             }
             .navigationTitle("修改家庭名称")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(isRenaming)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -334,7 +335,7 @@ struct FamilySettingsView: View {
                         renameOpen = false
                     } label: {
                         Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glass)
                     .disabled(isRenaming)
@@ -345,18 +346,26 @@ struct FamilySettingsView: View {
                             if isRenaming {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .tint(Theme.onPrimary)
                             }
                             Text(isRenaming ? "保存中…" : "保存名称")
                                 .foregroundStyle(Theme.onPrimary)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(Theme.primary)
                     .disabled(isRenaming)
                 }
                 .padding(.horizontal, 16)
+                .padding(.top, 8)
                 .padding(.bottom, 8)
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
         }
         .presentationDetents([.medium, .large])
