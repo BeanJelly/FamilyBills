@@ -100,14 +100,11 @@ struct TagsSettingsView: View {
                                         actionTitle: "重试",
                                         action: { Task { await model.load(app) } })
                         } else if model.isLoading {
-                            Text("加载中…")
-                                .font(.caption)
-                                .foregroundStyle(Theme.textMuted)
+                            SkeletonListView(rows: 4)
                         } else if model.tags.isEmpty {
-                            Text("还没有在用的标签。先去记账时在备注里加上 #标签 试试。")
-                                .font(.caption)
-                                .foregroundStyle(Theme.textMuted)
-                                .fixedSize(horizontal: false, vertical: true)
+                            AsyncStateView(kind: .empty,
+                                           title: "还没有在用的标签",
+                                           message: "先去记账时在备注里加上 #标签 试试。")
                         } else {
                             // 惰性容器：标签多时只物化可见行
                             LazyVStack(alignment: .leading, spacing: 0) {
@@ -123,6 +120,8 @@ struct TagsSettingsView: View {
             .padding(.top, 6)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.tags.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -257,6 +256,7 @@ private struct TagEditRow: View {
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.primary)
             .buttonStyle(.plain)
+            .frame(minHeight: 44)
             .disabled(model.busy)
             Button("取消") {
                 onCancel()
@@ -264,6 +264,7 @@ private struct TagEditRow: View {
             .font(.footnote)
             .foregroundStyle(Theme.textSecondary)
             .buttonStyle(.plain)
+            .frame(minHeight: 44)
         }
         .padding(.vertical, 6)
         .task {

@@ -48,11 +48,13 @@ struct RepaymentPlanSheet: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
+                            .accessibilityLabel("关闭")
                     }
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     // MARK: - 汇总
@@ -70,13 +72,14 @@ struct RepaymentPlanSheet: View {
             ProgressBar(progress: Double(progress.pct) / 100,
                         tint: rule.type == .income ? Theme.income : Theme.primary,
                         height: 6)
+            // 汇总行整句以金额为主，整行遮罩（不再遮整块容器）
             Text(line)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
+                .privacyRedacted()
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .privacyRedacted()
     }
 
     // MARK: - 剩余期次
@@ -88,7 +91,7 @@ struct RepaymentPlanSheet: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.textMuted)
         } else {
-            // 期次最多 200 条：懒加载容器 + 整块统一隐私脱敏（金额行不再各自叠加）
+            // 期次最多 200 条：懒加载容器；金额在行内单独遮罩，容器整体不再统一脱敏
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(plan.upcoming) { entry in
                     planRow(entry, nextIndex: plan.paid + 1)
@@ -103,7 +106,6 @@ struct RepaymentPlanSheet: View {
                         .padding(.top, 10)
                 }
             }
-            .privacyRedacted()
         }
     }
 
@@ -127,6 +129,7 @@ struct RepaymentPlanSheet: View {
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Theme.text)
+                .privacyRedacted()
         }
         .padding(.vertical, 8)
     }

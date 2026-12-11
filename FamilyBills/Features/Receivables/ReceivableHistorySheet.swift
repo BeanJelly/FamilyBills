@@ -91,14 +91,23 @@ final class ReceivableHistoryModel {
             ScrollView {
                 // 惰性容器：历史会越翻越多，只物化可见行
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if !model.error.isEmpty {
-                        errorRow
-                    }
-                    historyList
-                    if model.isLoading && model.rows.isEmpty {
-                        Text("加载中…")
-                            .font(.caption)
-                            .foregroundColor(Theme.textMuted)
+                    if !model.error.isEmpty && model.rows.isEmpty {
+                        ErrorBanner(message: model.error,
+                                    actionTitle: "重试",
+                                    action: { Task { await model.load(app, receivableID: receivableID, more: false) } })
+                    } else if model.isLoading && model.rows.isEmpty {
+                        SkeletonListView(rows: 4)
+                    } else if model.rows.isEmpty {
+                        AsyncStateView(kind: .empty, title: "暂无事项历史")
+                    } else {
+                        if !model.error.isEmpty {
+                            ErrorBanner(message: model.error)
+                        }
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(model.rows) { row in
+                                historyRow(row)
+                            }
+                        }
                     }
                     loadMoreButton
                 }
@@ -122,27 +131,13 @@ final class ReceivableHistoryModel {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .task {
             await model.load(app, receivableID: receivableID, more: false)
         }
     }
 
     // MARK: - 列表
-
-    @ViewBuilder
-    private var historyList: some View {
-        if !model.isLoading && model.error.isEmpty && model.rows.isEmpty {
-            Text("暂无事项历史。")
-                .font(.caption)
-                .foregroundColor(Theme.textMuted)
-        } else {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(model.rows) { row in
-                    historyRow(row)
-                }
-            }
-        }
-    }
 
     private func historyRow(_ row: ReceivableHistoryRowSnapshot) -> some View {
         HStack(alignment: .top, spacing: 8) {
@@ -162,26 +157,10 @@ final class ReceivableHistoryModel {
                 Text(row.stampText)
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundColor(Theme.textFaint)
+                    .foregroundColor(Theme.textMuted)
             }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var errorRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(model.error)
-                .font(.caption)
-                .foregroundColor(Theme.danger)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("重试") {
-                Task { await model.load(app, receivableID: receivableID, more: false) }
-            }
-            .buttonStyle(.plain)
-            .font(.caption.weight(.semibold))
-            .foregroundColor(Theme.primary)
-            .disabled(model.isLoading)
-        }
     }
 
     private var loadMoreButton: some View {
@@ -193,7 +172,7 @@ final class ReceivableHistoryModel {
                     Text(model.isLoading ? "加载中…" : "加载更早事项历史")
                         .font(.footnote)
                         .foregroundColor(Theme.primary)
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

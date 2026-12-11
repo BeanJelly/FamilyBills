@@ -201,6 +201,7 @@ struct RecurringFormSheet: View {
             }
             .navigationTitle(editing != nil ? "编辑周期账单" : "添加周期账单")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(model.isSaving)
             .sensoryFeedback(.selection, trigger: model.selectionTick)
             .sensoryFeedback(.success, trigger: model.successTick)
@@ -211,7 +212,7 @@ struct RecurringFormSheet: View {
                         dismiss()
                     } label: {
                         Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glass)
                     .disabled(model.isSaving)
@@ -226,16 +227,26 @@ struct RecurringFormSheet: View {
                             if model.isSaving {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .tint(Theme.onPrimary)
                             }
                             Text(model.isSaving ? "保存中…" : "保存")
+                                .foregroundStyle(Theme.onPrimary)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Theme.primary)
                     .disabled(model.isSaving)
                 }
                 .padding(.horizontal, 16)
+                .padding(.top, 8)
                 .padding(.bottom, 8)
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
             .task {
                 await app.session.loadCategories()
@@ -261,6 +272,7 @@ struct RecurringFormSheet: View {
                     Text("每 N 天").tag(APIConstants.frequencyInterval)
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
             dueDayRow
             MemberPicker(title: "付款人", selection: $model.memberID, members: app.session.members)
@@ -283,6 +295,7 @@ struct RecurringFormSheet: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
         } else if model.frequency == APIConstants.frequencyYearly {
             HStack {
@@ -295,12 +308,14 @@ struct RecurringFormSheet: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
                 Picker("每年扣款日", selection: $model.dayOfMonth) {
                     ForEach(1...28, id: \.self) { day in
                         Text(String(day) + " 日").tag(day)
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
         } else if model.frequency == APIConstants.frequencyInterval {
             HStack {
@@ -333,6 +348,7 @@ struct RecurringFormSheet: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
             }
         }
     }
@@ -370,7 +386,9 @@ struct RecurringFormSheet: View {
                 Button {
                     model.startDate = nil
                 } label: {
-                    Text("清除").font(.footnote)
+                    Text("清除")
+                        .font(.footnote)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)
@@ -378,7 +396,9 @@ struct RecurringFormSheet: View {
                 Button {
                     model.startDate = LedgerDate.today()
                 } label: {
-                    Text("设置起始日期").font(.footnote)
+                    Text("设置起始日期")
+                        .font(.footnote)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)
@@ -397,7 +417,9 @@ struct RecurringFormSheet: View {
                 Button {
                     model.endDate = nil
                 } label: {
-                    Text("清除").font(.footnote)
+                    Text("清除")
+                        .font(.footnote)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)
@@ -405,7 +427,9 @@ struct RecurringFormSheet: View {
                 Button {
                     model.endDate = LedgerDate.today()
                 } label: {
-                    Text("设置截止日期").font(.footnote)
+                    Text("设置截止日期")
+                        .font(.footnote)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)

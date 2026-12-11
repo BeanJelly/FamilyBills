@@ -149,34 +149,23 @@ struct RecurringSettingsView: View {
         List {
             if !model.loadError.isEmpty && model.items.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(model.loadError)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button {
-                            Task { await model.load(app) }
-                        } label: {
-                            Text("重试").font(.footnote.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.primary)
-                    }
+                    AsyncStateView(kind: .error, title: "周期账单还没加载出来", message: model.loadError,
+                                   actionTitle: "重试", action: { Task { await model.load(app) } })
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
             } else if model.isLoading && model.items.isEmpty {
                 Section {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
+                    SkeletonListView(rows: 4)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
             } else if model.items.isEmpty {
                 Section {
-                    Text("还没有周期账单。把每月固定的房贷、车贷加进来，到了扣款日会自动记一笔。")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AsyncStateView(kind: .empty, title: "还没有周期账单",
+                                   message: "把每月固定的房贷、车贷加进来，到了扣款日会自动记一笔。")
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
             } else {
                 Section {
@@ -449,8 +438,9 @@ struct RecurringSettingsView: View {
         }
     }
 
-    /// 还款进度（点击开计划）：细进度条 + 「已还 ¥…（a/b 期）· 剩 ¥… · pct%」
-    /// 整块统一 .privacyRedacted()（外层一次即可，金额 Text 不再各自叠加）
+    /// 还款进度（点击开计划）：细进度条 + 两行摘要
+    /// 第一行「已还 ¥…（a/b 期）+ pct% ›」，第二行「剩 ¥…」；.system(size: 9) 的极小字号不再使用。
+    /// 金额文本各自 .privacyRedacted()（期数 / 百分比不属于金额，不必遮）
     private func progressBlock(_ item: Recurring, _ progress: RecurringProgress) -> some View {
         let paidVerb = item.type == .income ? "已收" : "已还"
         let remainVerb = item.type == .income ? "待收" : "剩"
@@ -464,25 +454,30 @@ struct RecurringSettingsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(paidVerb + " ¥" + RecurringMoneyLabel.compact(progress.paidAmount))
                         .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.textHeading)
+                        .privacyRedacted()
                     Text("（" + String(progress.paidPeriods) + "/" + String(progress.totalPeriods) + " 期）")
                         .font(.caption2)
+                        .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
-                    Text("· " + remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount))
-                        .font(.caption2)
-                        .foregroundStyle(Theme.textSecondary)
                     Spacer(minLength: 4)
                     Text(String(progress.pct) + "%")
                         .font(.caption2.weight(.bold))
+                        .monospacedDigit()
                         .foregroundStyle(item.type == .income ? Theme.income : Theme.primary)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.textFaint)
                 }
+                Text(remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textSecondary)
+                    .privacyRedacted()
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .privacyRedacted()
     }
 }

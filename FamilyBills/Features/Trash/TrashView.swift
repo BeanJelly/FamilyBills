@@ -51,6 +51,9 @@ final class TrashModel {
     private(set) var emptying = false
     /// DUPLICATE_SUSPECTED 待确认的恢复目标
     var duplicateTarget: TrashEntry?
+    /// 恢复 / 删除 / 清空成功与失败计数（触觉反馈）
+    var successTick = 0
+    var errorTick = 0
 
     @ObservationIgnored private var commands: [Int: RestoreCommand] = [:]
     @ObservationIgnored private var generation = 0
@@ -158,11 +161,13 @@ final class TrashModel {
                     sourceVersion: settlement.sourceVersion)
                 selected = nil
                 app.toast.success(response.replayed ? "已确认恢复状态" : "退款已恢复")
+                successTick += 1
                 app.dataChanged()
                 await load(app)
             } catch {
                 if (error as? APIError)?.isCancelled == true { return }
                 app.toast.error(APIError.message(error))
+                errorTick += 1
             }
             return
         }
@@ -203,6 +208,7 @@ final class TrashModel {
             selected = nil
             if response.currentState == "ACTIVE" {
                 app.toast.success(response.replayed ? "已确认这笔账处于有效状态" : "已恢复")
+                successTick += 1
                 rows.removeAll { $0.id == entry.id }
                 if let page = result {
                     result = TrashPage(
@@ -225,6 +231,7 @@ final class TrashModel {
                 return
             }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             if let api, api.status == 409, api.code != "OPERATION_BUSY" {
                 commands.removeValue(forKey: entry.id)
                 selected = nil
@@ -242,7 +249,7 @@ final class TrashModel {
         do {
             try await app.services.entries.purgeEntry(id: entry.id)
             selected = nil
-            items.removeAll { $0.id == entry.id }
+            rows.removeAll { $0.id == entry.id }
             if let page = result {
                 result = TrashPage(
                     items: page.items,
@@ -251,10 +258,12 @@ final class TrashModel {
                     hasMore: page.hasMore)
             }
             app.toast.success("已彻底删除")
+            successTick += 1
             app.dataChanged()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -271,11 +280,13 @@ final class TrashModel {
             } else {
                 app.toast.success("已清空 " + String(outcome.purged) + " 笔")
             }
+            successTick += 1
             app.dataChanged()
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 }
@@ -297,8 +308,11 @@ final class TrashModel {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle("回收站")
         .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             await model.load(app)
         }
@@ -317,6 +331,7 @@ final class TrashModel {
         )) { entry in
             TrashDetailSheet(model: model, entry: entry)
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .confirmationDialog("清空回收站？", isPresented: $showEmptyConfirm, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
@@ -420,6 +435,7 @@ final class TrashModel {
                     .buttonStyle(.plain)
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Theme.danger)
+                    .frame(minHeight: 44)
                     .disabled(model.emptying)
                 }
             }
@@ -524,7 +540,8 @@ final class TrashModel {
                     .lineLimit(2)
                 Text(metaLine)
                     .font(.caption2)
-                    .foregroundColor(Theme.textFaint)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -584,12 +601,12 @@ final class TrashModel {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .medium))
                     }
-                    .disabled(model.restoringID != nil)
+                    .disabled(model.restoringID != nil || model.purgingID != nil)
                     .accessibilityLabel("关闭")
                 }
             }
         }
-        .interactiveDismissDisabled(model.restoringID != nil)
+        .interactiveDismissDisabled(model.restoringID != nil || model.purgingID != nil)
         .confirmationDialog(
             entry.businessKind != .normal ? "恢复这笔退款？" : "恢复这笔账？",
             isPresented: $showRestoreConfirm,
@@ -765,21 +782,18 @@ final class TrashModel {
                 if model.purgingID == entry.id {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(Theme.danger)
                 } else {
                     Image(systemName: "trash")
                         .font(.footnote)
                 }
                 Text(model.purgingID == entry.id ? "删除中…" : "彻底删除")
+                    .foregroundStyle(Theme.danger)
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.subtleBackground)
-        )
-        .foregroundColor(Theme.danger)
+        .buttonStyle(.glass)
         .disabled(model.purgingID != nil || model.restoringID == entry.id)
     }
 
@@ -791,22 +805,19 @@ final class TrashModel {
                 if model.restoringID == entry.id {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(Color.white)
+                        .tint(Theme.onPrimary)
                 } else {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.footnote)
                 }
                 Text(model.restoringID == entry.id ? "恢复中…" : "恢复这笔账")
+                    .foregroundStyle(Theme.onPrimary)
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.primary)
-        )
-        .foregroundColor(Theme.onPrimary)
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
         .disabled(model.restoringID == entry.id || model.purgingID == entry.id)
     }
 }

@@ -32,6 +32,10 @@ final class CategoryFormModel {
     var color = "#80a17e"
     var isSaving = false
     var formError = ""
+    /// 触感反馈计数（选中 / 成功 / 失败）
+    var selectionTick = 0
+    var successTick = 0
+    var errorTick = 0
 
     let editing: Category?
     /// 新建时的类型（编辑时跟随原分类）
@@ -56,6 +60,7 @@ final class CategoryFormModel {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             formError = "请输入分类名称"
+            errorTick += 1
             return false
         }
         isSaving = true
@@ -72,10 +77,12 @@ final class CategoryFormModel {
             }
             await app.session.loadCategories(force: true)
             app.dataChanged()
+            successTick += 1
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }
             formError = APIError.message(error)
+            errorTick += 1
             return false
         }
     }
@@ -93,52 +100,72 @@ struct CategoryFormSheet: View {
     }
 
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 52 : 42), spacing: 8)]
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 60 : 48), spacing: 8)]
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            nameField
-            if model.editing == nil {
-                Text("类型：" + (model.type == .expense ? "支出" : "收入"))
-                    .font(.caption)
-                    .foregroundStyle(Theme.textMuted)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    nameField
+                    if model.editing == nil {
+                        Text("类型：" + (model.type == .expense ? "支出" : "收入"))
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                    iconField
+                    colorField
+                    if !model.formError.isEmpty {
+                        Text(model.formError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            iconField
-            colorField
-            if !model.formError.isEmpty {
-                Text(model.formError)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+            .background(Theme.pageBackground)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(model.editing != nil ? "编辑分类" : "添加分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    closeButton
+                }
             }
-            actions
+            .safeAreaInset(edge: .bottom) {
+                actions
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Theme.borderLight)
+                            .frame(height: 1)
+                    }
+            }
         }
-        .padding(16)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(model.isSaving)
+        .sensoryFeedback(.selection, trigger: model.selectionTick)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(model.editing != nil ? "编辑分类" : "添加分类")
-                .font(.headline)
-                .foregroundStyle(Theme.textHeading)
-            Spacer(minLength: 8)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
-            .disabled(model.isSaving)
-            .accessibilityLabel("关闭")
+    private var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
         }
+        .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: 44)
+        .disabled(model.isSaving)
+        .accessibilityLabel("关闭")
     }
 
     private var nameField: some View {
@@ -178,11 +205,12 @@ struct CategoryFormSheet: View {
         let selected = model.icon == option.key
         return Button {
             model.icon = option.key
+            model.selectionTick += 1
         } label: {
             Image(systemName: CategorySymbols.symbol(for: option.key))
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(selected ? Theme.primary : Theme.textSecondary)
-                .frame(width: 40, height: 40)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.chipRadius)
                         .fill(selected ? Theme.primarySoft : Theme.subtleBackground)
@@ -215,6 +243,7 @@ struct CategoryFormSheet: View {
         let selected = model.color == option.hex
         return Button {
             model.color = option.hex
+            model.selectionTick += 1
         } label: {
             Circle()
                 .fill(Theme.categoryColor(option.hex))
@@ -225,6 +254,8 @@ struct CategoryFormSheet: View {
                         .opacity(selected ? 1 : 0)
                 )
                 .padding(3)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("颜色：" + option.label)
@@ -253,6 +284,7 @@ struct CategoryFormSheet: View {
                     if model.isSaving {
                         ProgressView()
                             .controlSize(.small)
+                            .tint(Theme.onPrimary)
                     }
                     Text(model.isSaving ? "保存中…" : "保存")
                         .font(.body.weight(.semibold))

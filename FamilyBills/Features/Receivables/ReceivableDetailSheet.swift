@@ -16,6 +16,9 @@ final class ReceivableDetailModel {
     /// 本地嵌套呈现的编辑器（登记到账 / 调整约定）
     var editorContext: ReceivableEditorContext?
     var confirmCancel = false
+    /// 触感反馈计数（取消 / 恢复成功与失败）
+    var successTick = 0
+    var errorTick = 0
 
     /// 首次打开拉取详情；失败提示并让调用方关闭弹层
     @MainActor func open(_ app: AppModel, id: Int) async -> Bool {
@@ -51,11 +54,13 @@ final class ReceivableDetailModel {
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
             app.toast.success("已取消事项")
+            successTick += 1
             app.dataChanged()
             await refresh(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await refresh(app)
         }
     }
@@ -70,11 +75,13 @@ final class ReceivableDetailModel {
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
             app.toast.success("已恢复事项")
+            successTick += 1
             app.dataChanged()
             await refresh(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await refresh(app)
         }
     }
@@ -104,19 +111,14 @@ final class ReceivableDetailModel {
                         actionsSection(detail)
                         EntryHistoryView(entryID: detail.sourceEntryId, active: true)
                     } else {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                        .padding(.vertical, 48)
+                        SkeletonListView(rows: 4)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
             }
             .background(Theme.pageBackground)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -133,7 +135,10 @@ final class ReceivableDetailModel {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(model.acting)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             _ = try? await app.features.get()
             let opened = await model.open(app, id: item.id)
@@ -223,7 +228,8 @@ final class ReceivableDetailModel {
         LazyVGrid(columns: fieldColumns, alignment: .leading, spacing: 14) {
             fieldCellMoney("约定金额", value: detail.expectedAmount)
             fieldCellMoney("已收到账", value: detail.receivedAmount)
-            fieldCell("原消费", value: detail.source.categoryName + " ¥" + Money.format(detail.source.amount))
+            fieldCellOriginal("原消费",
+                              value: detail.source.categoryName + " ¥" + Money.format(detail.source.amount))
             fieldCell("原付款人", value: detail.source.memberNickname)
             fieldCell("发生日期", value: detail.source.occurredOn)
             if let note = detail.note, !note.isEmpty {
@@ -243,6 +249,22 @@ final class ReceivableDetailModel {
             Text(value)
                 .font(.subheadline)
                 .foregroundColor(Theme.textHeading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 原消费：混排「分类 + 金额」，金额随整格等宽遮罩
+    private func fieldCellOriginal(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(Theme.textMuted)
+            Text(value)
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+                .privacyRedacted()
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,40 +325,32 @@ final class ReceivableDetailModel {
         VStack(alignment: .leading, spacing: 10) {
             if detail.active {
                 if canOperate {
-                    actionButton(
-                        "登记到账",
-                        systemImage: "plus",
-                        fill: Theme.primary,
-                        tint: Theme.onPrimary,
-                        disabled: detail.progress == APIConstants.progressSettled || model.acting
-                    ) {
+                    prominentActionButton("登记到账", systemImage: "plus",
+                                          disabled: detail.progress == APIConstants.progressSettled
+                                              || model.acting) {
                         openEditor(.receipt)
                     }
                 }
                 HStack(alignment: .center, spacing: 10) {
                     if canOperate {
-                        actionButton("调整约定", systemImage: "pencil",
-                                     fill: Theme.subtleBackground, tint: Theme.text,
-                                     disabled: model.acting) {
+                        secondaryActionButton("调整约定", systemImage: "pencil",
+                                              foreground: Theme.text, disabled: model.acting) {
                             openEditor(.edit)
                         }
                     }
-                    actionButton("取消事项", systemImage: "xmark.circle",
-                                 fill: Theme.dangerBackground, tint: Theme.danger,
-                                 disabled: model.acting) {
+                    secondaryActionButton("取消事项", systemImage: "xmark.circle",
+                                          foreground: Theme.danger, disabled: model.acting) {
                         model.confirmCancel = true
                     }
                 }
             } else {
-                actionButton("恢复事项", systemImage: "checkmark.circle",
-                             fill: Theme.subtleBackground, tint: Theme.text,
-                             disabled: model.acting) {
+                secondaryActionButton("恢复事项", systemImage: "checkmark.circle",
+                                      foreground: Theme.text, disabled: model.acting) {
                     Task { await model.restore(app) }
                 }
             }
-            actionButton("历史", systemImage: "clock.arrow.circlepath",
-                         fill: Theme.subtleBackground, tint: Theme.text,
-                         disabled: model.acting, minHeight: 40) {
+            secondaryActionButton("历史", systemImage: "clock.arrow.circlepath",
+                                  foreground: Theme.text, disabled: model.acting) {
                 showHistory = true
             }
         }
@@ -347,26 +361,54 @@ final class ReceivableDetailModel {
         model.editorContext = ReceivableEditorContext(mode: mode, source: nil, receivable: detail)
     }
 
-    private func actionButton(_ title: String, systemImage: String, fill: Color, tint: Color,
-                              disabled: Bool, minHeight: CGFloat = 44,
-                              action: @escaping () -> Void) -> some View {
+    /// 主操作：玻璃拟态强调按钮（操作进行中按钮内转菊花）
+    private func prominentActionButton(_ title: String, systemImage: String,
+                                       disabled: Bool,
+                                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.footnote)
+                if model.acting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.onPrimary)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.footnote)
+                }
                 Text(title)
             }
             .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .foregroundStyle(Theme.onPrimary)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(fill)
-        )
-        .foregroundColor(tint)
-        .opacity(disabled ? 0.45 : 1)
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
+        .disabled(disabled)
+    }
+
+    /// 次操作：玻璃按钮；前景色由调用方给（常规文字 / 危险红）
+    private func secondaryActionButton(_ title: String, systemImage: String, foreground: Color,
+                                       disabled: Bool,
+                                       action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if model.acting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.primary)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.footnote)
+                }
+                Text(title)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(foreground)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.glass)
         .disabled(disabled)
     }
 }

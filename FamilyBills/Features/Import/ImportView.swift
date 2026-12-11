@@ -122,6 +122,11 @@ final class ImportModel {
     var accounts: [AccountOption] = []
     var progress = ImportProgress()
     var failures: [ImportFailure] = []
+    /// 文件读取 / 解析进行中（选择按钮禁用 + 解析中提示）
+    var isParsing = false
+    /// 解析或导入完成 / 失败计数（触觉反馈）
+    var successTick = 0
+    var errorTick = 0
     /// 页面离开时置 true：导入循环在下一行前停下（同 Web 端 abortImport）
     @ObservationIgnored var aborted = false
 
@@ -160,17 +165,22 @@ final class ImportModel {
             }
         }
         // 文件可能有好几 MB、几千行：读取和解析都放到后台，不占主线程
+        isParsing = true
+        defer { isParsing = false }
         guard let data = try? await FileReading.readInBackground(url) else {
             app.toast.show("文件读取失败，请重新选择")
+            errorTick += 1
             return
         }
         let result = await CSVImportParser.parseInBackground(data)
         if result.format == .unknown {
             app.toast.show("无法识别这份 CSV：请确认是微信/支付宝/随手记/钱迹导出，或本应用导出的账单文件")
+            errorTick += 1
             return
         }
         if result.rows.isEmpty {
             app.toast.show("文件里没有可导入的记录")
+            errorTick += 1
             return
         }
         parseResult = result
@@ -304,6 +314,11 @@ final class ImportModel {
         if progress.ok > 0 {
             app.usage.track(.csvImport)
         }
+        if progress.failed > 0 {
+            errorTick += 1
+        } else {
+            successTick += 1
+        }
         app.session.invalidateBudget()
         app.dataChanged()
     }
@@ -341,6 +356,8 @@ struct ImportView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(Route.importCSV.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .fileImporter(isPresented: $showPicker,
                       allowedContentTypes: [.commaSeparatedText, .plainText, .data],
                       allowsMultipleSelection: false) { result in
@@ -378,12 +395,22 @@ struct ImportView: View {
                         Image(systemName: "square.and.arrow.up")
                         Text("选择 CSV 文件")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .foregroundStyle(Theme.onPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)
+                .disabled(model.isParsing)
+                if model.isParsing {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("正在解析 CSV…")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
                 Text("说明：中性资金流转（零钱通、余额宝转入等）会自动跳过；分类按名称自动匹配，匹配不到归入「其他」，导入后可再编辑。")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
@@ -403,12 +430,19 @@ struct ImportView: View {
                 Image(systemName: "checkmark")
                     .font(.footnote)
                     .accessibilityHidden(true)
-                Text(model.formatLabel + " · " + model.fileName
-                     + " · 共 \(String(model.parseResult?.totalLines ?? 0)) 行，可导入 \(String(model.importableRows.count)) 条，"
-                     + "跳过 \(String(model.parseResult?.skipped ?? 0)) 条，净额 " + Money.signed(model.netAmount))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.formatLabel + " · " + model.fileName
+                         + " · 共 \(String(model.parseResult?.totalLines ?? 0)) 行，可导入 \(String(model.importableRows.count)) 条，"
+                         + "跳过 \(String(model.parseResult?.skipped ?? 0)) 条")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("净额 " + Money.signed(model.netAmount))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .privacyRedacted()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .foregroundStyle(Theme.primary)
         }
@@ -418,7 +452,6 @@ struct ImportView: View {
 
     private var previewSection: some View {
         Section {
-            previewHeaderRow
             ForEach(model.previewRows) { item in
                 previewRow(item)
             }
@@ -431,72 +464,38 @@ struct ImportView: View {
         }
     }
 
-    private var previewHeaderRow: some View {
-        HStack(spacing: 6) {
-            Text("日期")
-                .frame(width: 82, alignment: .leading)
-            Text("类型")
-                .frame(width: 34, alignment: .leading)
-            Text("金额")
-                .frame(width: 70, alignment: .trailing)
-            Text("映射分类")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("账户")
-                .frame(width: 72, alignment: .leading)
-        }
-        .font(.caption2)
-        .foregroundStyle(Theme.textSecondary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.subtleBackground)
-        )
+    /// 分类列文案：未匹配带「（默认）」，没有分类显示占位
+    private func categoryText(_ item: ImportPreviewRow) -> String {
+        guard item.hasCategory else { return "—" }
+        return item.categoryMatched ? item.categoryName : item.categoryName + "（默认）"
     }
 
+    /// 账户列文案：未匹配带「（未匹配）」，没有账户显示占位
+    private func accountText(_ item: ImportPreviewRow) -> String {
+        guard let name = item.accountName else { return "—" }
+        return item.accountMatched ? name : name + "（未匹配）"
+    }
+
+    /// 移动端两行布局：上行分类 + 金额，下行日期 / 类型 / 账户（替代桌面端五列表格）
     private func previewRow(_ item: ImportPreviewRow) -> some View {
-        HStack(spacing: 6) {
-            Text(item.row.occurredOn)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(categoryText(item))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                MoneyText(item.amountValue, showsCurrency: true,
+                          colorized: item.isExpense, font: .footnote.weight(.semibold))
+                    .lineLimit(1)
+            }
+            Text(item.row.occurredOn + " · " + (item.isExpense ? "支出" : "收入")
+                 + " · " + accountText(item))
+                .font(.caption)
                 .monospacedDigit()
-                .frame(width: 82, alignment: .leading)
+                .foregroundStyle(Theme.textMuted)
                 .lineLimit(1)
-            Text(item.isExpense ? "支出" : "收入")
-                .frame(width: 34, alignment: .leading)
-                .lineLimit(1)
-            MoneyText(item.amountValue, showsCurrency: true,
-                      colorized: item.isExpense, font: .caption2)
-                .frame(width: 70, alignment: .trailing)
-                .lineLimit(1)
-            Group {
-                if item.hasCategory {
-                    HStack(spacing: 2) {
-                        Text(item.categoryName)
-                            .foregroundStyle(Theme.textSecondary)
-                        if !item.categoryMatched {
-                            Text("（默认）")
-                                .foregroundStyle(Theme.textMuted)
-                        }
-                    }
-                } else {
-                    Text("—")
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .lineLimit(1)
-            HStack(spacing: 2) {
-                Text(item.accountName ?? "—")
-                    .foregroundStyle(Theme.textSecondary)
-                if item.accountName != nil, !item.accountMatched {
-                    Text("（未匹配）")
-                        .foregroundStyle(Theme.textMuted)
-                }
-            }
-            .frame(width: 72, alignment: .leading)
-            .lineLimit(1)
         }
-        .font(.caption2)
-        .foregroundStyle(Theme.text)
     }
 
     // MARK: - 预览操作
@@ -509,7 +508,7 @@ struct ImportView: View {
                 } label: {
                     Text("换个文件")
                         .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glass)
                 Button {
@@ -519,9 +518,9 @@ struct ImportView: View {
                         Image(systemName: "arrow.down.circle")
                         Text("导入 \(String(model.importableRows.count)) 条")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .foregroundStyle(Theme.onPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)
@@ -557,7 +556,7 @@ struct ImportView: View {
                     } label: {
                         Text("再导一份")
                             .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glass)
                     Button {
@@ -568,9 +567,9 @@ struct ImportView: View {
                             Image(systemName: "checkmark")
                             Text("去账单看看")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(Theme.onPrimary)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(Theme.onPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(Theme.primary)

@@ -13,6 +13,9 @@ final class GoalFormModel {
     var note = ""
     var isSaving = false
     var formError = ""
+    /// 触感反馈计数（成功 / 失败）
+    var successTick = 0
+    var errorTick = 0
 
     let editing: SavingsGoal?
 
@@ -35,11 +38,13 @@ final class GoalFormModel {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedName.isEmpty {
             formError = "请输入目标名称"
+            errorTick += 1
             return false
         }
         let trimmedAmount = targetAmount.trimmingCharacters(in: .whitespaces)
         guard Money.isValidAmount(trimmedAmount) else {
             formError = "目标金额须为大于 0 的金额，最多两位小数"
+            errorTick += 1
             return false
         }
         isSaving = true
@@ -60,10 +65,12 @@ final class GoalFormModel {
                 app.toast.success("目标已创建")
             }
             app.dataChanged()
+            successTick += 1
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }
             formError = APIError.message(error)
+            errorTick += 1
             return false
         }
     }
@@ -86,44 +93,63 @@ struct GoalFormSheet: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            nameField
-            amountField
-            targetOnFields
-            noteField
-            if !model.formError.isEmpty {
-                Text(model.formError)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    nameField
+                    amountField
+                    targetOnFields
+                    noteField
+                    if !model.formError.isEmpty {
+                        Text(model.formError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            actions
+            .background(Theme.pageBackground)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(model.editing != nil ? "编辑目标" : "新建储蓄目标")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    closeButton
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                actions
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Theme.borderLight)
+                            .frame(height: 1)
+                    }
+            }
         }
-        .padding(16)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(model.isSaving)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(model.editing != nil ? "编辑目标" : "新建储蓄目标")
-                .font(.headline)
-                .foregroundStyle(Theme.textHeading)
-            Spacer(minLength: 8)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
-            .disabled(model.isSaving)
-            .accessibilityLabel("关闭")
+    private var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
         }
+        .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: 44)
+        .disabled(model.isSaving)
+        .accessibilityLabel("关闭")
     }
 
     private var nameField: some View {
@@ -234,6 +260,7 @@ struct GoalFormSheet: View {
                     if model.isSaving {
                         ProgressView()
                             .controlSize(.small)
+                            .tint(Theme.onPrimary)
                     }
                     Text(model.isSaving ? "保存中…" : "保存")
                         .font(.body.weight(.semibold))
@@ -243,7 +270,15 @@ struct GoalFormSheet: View {
             }
             .buttonStyle(.glassProminent)
             .tint(Theme.primary)
-            .disabled(model.isSaving)
+            .disabled(model.isSaving || trimmedName.isEmpty || !Money.isValidAmount(trimmedAmount))
         }
+    }
+
+    private var trimmedName: String {
+        model.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedAmount: String {
+        model.targetAmount.trimmingCharacters(in: .whitespaces)
     }
 }

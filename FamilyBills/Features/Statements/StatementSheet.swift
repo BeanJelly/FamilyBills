@@ -54,6 +54,9 @@ final class StatementSheetModel {
     private(set) var busy = false
     /// 「有疑问」说明输入区展开（草稿由 StatementDisputeForm 自持）
     var disputing = false
+    /// 动作成功 / 失败计数（触觉反馈）
+    var successTick = 0
+    var errorTick = 0
 
     @ObservationIgnored private var generation = 0
 
@@ -137,9 +140,11 @@ final class StatementSheetModel {
             app.dataChanged()
             app.toast.success(toastText(action, closed: next.row.status == APIConstants.statementClosed))
             disputing = false
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -170,7 +175,7 @@ final class StatementSheetModel {
                 // 惰性容器：整单只物化可见段落
                 LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                     if model.isLoading && model.detail == nil {
-                        loadingState
+                        AsyncStateView(kind: .loading, title: "正在读取对账单…")
                     } else if !model.error.isEmpty && model.detail == nil {
                         ErrorBanner(message: model.error, actionTitle: "重试", action: {
                             Task { await model.load(app) }
@@ -184,6 +189,7 @@ final class StatementSheetModel {
                 .padding(.bottom, 24)
             }
             .background(Theme.pageBackground)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(model.content.titleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -199,20 +205,12 @@ final class StatementSheetModel {
             }
         }
         .presentationDetents([.large])
+        .interactiveDismissDisabled(model.busy)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             await model.prepare(app)
         }
-    }
-
-    private var loadingState: some View {
-        HStack(spacing: 9) {
-            ProgressView()
-            Text("正在读取对账单…")
-                .font(.footnote)
-                .foregroundColor(Theme.textMuted)
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.vertical, 26)
     }
 
     // MARK: - 主体
@@ -223,28 +221,37 @@ final class StatementSheetModel {
         if let diff = snapshot.reopenedDiff {
             reopenNote(diff)
         }
-        summarySection(row, snapshot: snapshot)
-        Divider()
-        if !snapshot.categories.isEmpty {
-            categoriesSection(model.content.categoryBars)
-            Divider()
+        PanelCard {
+            summarySection(row, snapshot: snapshot)
         }
-        membersSection(snapshot)
-        Divider()
+        if !snapshot.categories.isEmpty {
+            PanelCard(title: "钱花在哪里") {
+                categoriesSection(model.content.categoryBars)
+            }
+        }
+        PanelCard(title: "两个人的收支") {
+            membersSection(snapshot)
+        }
         if snapshot.receivables.openCount > 0 {
-            receivablesSection(snapshot)
-            Divider()
+            PanelCard(title: "还挂着的待收回") {
+                receivablesSection(snapshot)
+            }
         }
         if snapshot.changes.deleted > 0 || snapshot.changes.restored > 0 {
-            changesHint(snapshot)
-            Divider()
+            PanelCard(title: "删改提示") {
+                changesHint(snapshot)
+            }
         }
-        confirmSection(closed: closed)
-        if app.features.current?.statement.confirm == true {
-            actionsSection(closed: closed)
+        PanelCard(title: closed ? "已对清" : "等大家确认") {
+            confirmSection(closed: closed)
+            if app.features.current?.statement.confirm == true {
+                actionsSection(closed: closed)
+            }
         }
         if !model.content.eventRows.isEmpty {
-            eventsSection()
+            PanelCard(title: "操作记录") {
+                eventsSection()
+            }
         }
     }
 
@@ -257,7 +264,9 @@ final class StatementSheetModel {
             + " ¥" + Money.format(diff.netExpenseDelta.absolute) + "。"
         return Text(text)
             .font(.caption)
+            .monospacedDigit()
             .foregroundColor(Theme.textSecondary)
+            .privacyRedacted()
             .fixedSize(horizontal: false, vertical: true)
             .lineSpacing(3)
             .padding(.horizontal, 12)
@@ -303,7 +312,6 @@ final class StatementSheetModel {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
         }
-        .padding(.bottom, 12)
     }
 
     private func pairCell(_ label: String, value: Text, negative: Bool = false) -> some View {
@@ -322,34 +330,32 @@ final class StatementSheetModel {
     // MARK: - 分类占比
 
     private func categoriesSection(_ bars: [StatementCategoryBar]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("钱花在哪里")
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(bars) { bar in
-                HStack(alignment: .center, spacing: 10) {
-                    Text(bar.category.name)
-                        .font(.footnote)
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                        .frame(width: 64, alignment: .leading)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(bar.category.name)
+                            .font(.footnote)
+                            .foregroundColor(Theme.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text("¥" + Money.format(bar.category.amount))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textSecondary)
+                            .privacyRedacted()
+                    }
                     ProgressBar(progress: bar.fraction,
                                 tint: Theme.primary, height: 7)
-                    Text("¥" + Money.format(bar.category.amount))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textSecondary)
-                        .frame(minWidth: 76, alignment: .trailing)
-                        .privacyRedacted()
                 }
             }
         }
-        .padding(.vertical, 4)
     }
 
     // MARK: - 成员收支 / 待收回 / 删改提示
 
     private func membersSection(_ snapshot: StatementSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("两个人的收支")
             ForEach(snapshot.members) { member in
                 HStack(alignment: .center, spacing: 10) {
                     Text(member.nickname)
@@ -365,19 +371,16 @@ final class StatementSheetModel {
                 .padding(.vertical, 2)
             }
         }
-        .padding(.vertical, 4)
     }
 
     private func receivablesSection(_ snapshot: StatementSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("还挂着的待收回")
-            Text(receivablesHint(snapshot))
-                .font(.caption)
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(3)
-        }
-        .padding(.vertical, 4)
+        Text(receivablesHint(snapshot))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundColor(Theme.textMuted)
+            .privacyRedacted()
+            .fixedSize(horizontal: false, vertical: true)
+            .lineSpacing(3)
     }
 
     private func receivablesHint(_ snapshot: StatementSnapshot) -> String {
@@ -394,17 +397,16 @@ final class StatementSheetModel {
         Text("这个月删过 " + String(snapshot.changes.deleted) + " 笔、恢复过 "
                 + String(snapshot.changes.restored) + " 笔——对账时留意。")
             .font(.caption)
+            .monospacedDigit()
             .foregroundColor(Theme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             .lineSpacing(3)
-            .padding(.vertical, 4)
     }
 
     // MARK: - 确认位
 
     private func confirmSection(closed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionHeader(closed ? "已对清" : "等大家确认")
             ForEach(model.content.confirmRows) { confirm in
                 HStack(alignment: .center, spacing: 9) {
                     confirmBadge(confirm.member.confirmedAt != nil)
@@ -420,7 +422,6 @@ final class StatementSheetModel {
                 .padding(.vertical, 2)
             }
         }
-        .padding(.vertical, 4)
     }
 
     /// 已确认 = 主色实心圆 + 对勾；未确认 = 虚线圆
@@ -453,7 +454,7 @@ final class StatementSheetModel {
             } else {
                 HStack(alignment: .center, spacing: 10) {
                     secondaryButton("有疑问", systemImage: "exclamationmark.bubble",
-                                    busy: false, minHeight: 44) {
+                                    busy: model.busy, minHeight: 44) {
                         model.disputing.toggle()
                     }
                     primaryButton("确认无误", systemImage: "checkmark", busy: model.busy) {
@@ -465,20 +466,17 @@ final class StatementSheetModel {
                 StatementDisputeForm(model: model)
             }
         }
-        .padding(.top, 4)
     }
 
     // MARK: - 操作记录
 
     private func eventsSection() -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("操作记录")
             ForEach(model.content.eventRows) { row in
-                HStack(alignment: .center, spacing: 9) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(eventLabel(row.event.action))
                         .font(.caption)
                         .foregroundColor(Theme.text)
-                        .frame(width: 60, alignment: .leading)
                     Text(row.event.actorNickname)
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
@@ -491,7 +489,6 @@ final class StatementSheetModel {
                 .padding(.vertical, 2)
             }
         }
-        .padding(.vertical, 4)
     }
 
     /// CONFIRM 确认 / REOPEN 重新对账 / DISPUTE 疑问
@@ -502,12 +499,6 @@ final class StatementSheetModel {
         case "DISPUTE": return "疑问"
         default: return action
         }
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.footnote)
-            .foregroundColor(Theme.textSecondary)
     }
 }
 
@@ -526,17 +517,14 @@ final class StatementSheetModel {
                     .font(.footnote)
             }
             Text(title)
+                .foregroundStyle(Theme.onPrimary)
         }
         .font(.subheadline.weight(.semibold))
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .background(
-        RoundedRectangle(cornerRadius: Theme.chipRadius)
-            .fill(Theme.primary)
-    )
-    .foregroundColor(Theme.onPrimary)
+    .buttonStyle(.glassProminent)
+    .tint(Theme.primary)
     .disabled(busy)
 }
 
@@ -548,22 +536,19 @@ final class StatementSheetModel {
             if busy {
                 ProgressView()
                     .controlSize(.small)
+                    .tint(Theme.primary)
             } else {
                 Image(systemName: systemImage)
                     .font(.footnote)
             }
             Text(title)
+                .foregroundStyle(Theme.text)
         }
         .font(.subheadline.weight(.semibold))
         .frame(maxWidth: .infinity, minHeight: minHeight)
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .background(
-        RoundedRectangle(cornerRadius: Theme.chipRadius)
-            .fill(Theme.subtleBackground)
-    )
-    .foregroundColor(Theme.text)
+    .buttonStyle(.glass)
     .disabled(busy)
 }
 

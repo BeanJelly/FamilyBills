@@ -16,7 +16,7 @@ enum ReceivableProgressLabel {
     /// pending 中性 / partial 主色 / settled 收入色 / cancelled 中性（行上再压透明度）
     static func chipColors(progress: String, active: Bool) -> (background: Color, foreground: Color) {
         if !active || progress == APIConstants.progressCancelled {
-            return (Theme.subtleBackground, Theme.textFaint)
+            return (Theme.subtleBackground, Theme.textMuted)
         }
         if progress == APIConstants.progressSettled {
             return (Theme.primarySoft, Theme.income)
@@ -131,6 +131,7 @@ final class ReceivablesModel {
 
 @MainActor struct ReceivablesView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = ReceivablesModel()
     @State private var selectedItem: ReceivableListItem?
 
@@ -144,9 +145,9 @@ final class ReceivablesModel {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 24)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.receivables.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -283,26 +284,42 @@ final class ReceivablesModel {
     private var summaryCard: some View {
         PanelCard {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 10) {
-                    summaryCell("待收回") {
-                        MoneyText(model.totals.outstanding, showsCurrency: true,
-                                  font: .subheadline.weight(.semibold))
+                // 无障碍大字号：三格改纵向堆叠，金额不再被压扁
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 12) {
+                        summaryCells
                     }
-                    summaryCell("已逾期") {
-                        overdueValue
-                    }
-                    summaryCell("事项数") {
-                        Text(String(model.totals.count))
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundColor(Theme.textHeading)
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        summaryCells
                     }
                 }
                 Text("未收齐＝还没收完的都在内；未收回＝一笔都还没收到过。")
                     .font(.caption2)
-                    .foregroundColor(Theme.textFaint)
+                    .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var summaryCells: some View {
+        summaryCell("待收回") {
+            MoneyText(model.totals.outstanding, showsCurrency: true,
+                      font: .subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        summaryCell("已逾期") {
+            overdueValue
+        }
+        summaryCell("事项数") {
+            Text(String(model.totals.count))
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundColor(Theme.textHeading)
         }
     }
 
@@ -323,11 +340,15 @@ final class ReceivablesModel {
             Text("¥" + Money.format(model.totals.overdueOutstanding))
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundColor(Theme.danger)
                 .privacyRedacted()
         } else {
             MoneyText(model.totals.overdueOutstanding, showsCurrency: true,
                       font: .subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
     }
 
@@ -414,16 +435,17 @@ final class ReceivablesModel {
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("约定 ¥" + Money.format(item.expectedAmount)
-                            + " · 已收 ¥" + Money.format(item.receivedAmount) + " · 待收 ").privacyRedacted()
-                        .font(.caption)
-                        .foregroundColor(Theme.textMuted)
-                    Text("¥" + Money.format(item.outstandingAmount)).privacyRedacted()
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(Theme.textHeading)
-                }
-                .monospacedDigit()
+                // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）
+                (Text("约定 ¥" + Money.format(item.expectedAmount)
+                        + " · 已收 ¥" + Money.format(item.receivedAmount) + " · 待收 ")
+                    .foregroundColor(Theme.textMuted)
+                    + Text("¥" + Money.format(item.outstandingAmount))
+                    .fontWeight(.semibold)
+                    .foregroundColor(Theme.textHeading))
+                    .privacyRedacted()
+                    .font(.caption)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {

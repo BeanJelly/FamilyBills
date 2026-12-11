@@ -111,6 +111,7 @@ final class GoalsModel {
             let updated = try await app.services.savings.removeContribution(
                 goalID: goal.id, contributionID: contribution.id)
             replaceGoal(updated)
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -124,6 +125,7 @@ final class GoalsModel {
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.archive(id: goal.id, version: goal.version))
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -137,6 +139,7 @@ final class GoalsModel {
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.restore(id: goal.id, version: goal.version))
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -194,14 +197,19 @@ struct GoalSettingsView: View {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 hintBar
                 if model.isLoading && model.goals.isEmpty {
-                    AsyncStateView(kind: .loading, title: "正在加载目标")
+                    SkeletonListView(rows: 3)
                         .cardSurface()
                 } else if !model.loadError.isEmpty && model.goals.isEmpty {
                     ErrorBanner(message: model.loadError,
                                 actionTitle: "重试",
                                 action: { Task { await model.load(app) } })
                 } else if model.goals.isEmpty {
-                    emptyState
+                    AsyncStateView(kind: .empty,
+                                   title: "还没有共同目标",
+                                   message: "旅行、装修、买大件……定一个金额，每次存一点，进度条看得见的踏实。",
+                                   actionTitle: "定第一个目标",
+                                   action: { formTarget = GoalFormTarget(goal: nil) })
+                        .cardSurface()
                 } else {
                     // 每个进行中的目标单独成张圆角卡片
                     ForEach(model.activeGoals) { row in
@@ -216,6 +224,8 @@ struct GoalSettingsView: View {
             .padding(.top, 6)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.goals.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -311,32 +321,6 @@ struct GoalSettingsView: View {
         } label: {
             Label("新建目标", systemImage: "plus")
         }
-    }
-
-    // MARK: - 空态
-
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Text("还没有共同目标。旅行、装修、买大件……定一个金额，每次存一点，进度条看得见的踏实。")
-                .font(.footnote)
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                formTarget = GoalFormTarget(goal: nil)
-            } label: {
-                Label("定第一个目标", systemImage: "plus")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.onPrimary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.primary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
-        .cardSurface()
     }
 
     // MARK: - 目标项
@@ -438,6 +422,7 @@ struct GoalSettingsView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(Capsule().fill(Theme.primarySoft))
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)
@@ -455,6 +440,7 @@ struct GoalSettingsView: View {
                             .rotationEffect(.degrees(historyOpen.contains(goal.id) ? 180 : 0))
                     }
                     .font(.caption)
+                    .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
@@ -486,7 +472,7 @@ struct GoalSettingsView: View {
                         }
                         Text(item.createdByNickname)
                             .font(.caption2)
-                            .foregroundStyle(Theme.textFaint)
+                            .foregroundStyle(Theme.textMuted)
                     }
                     Spacer(minLength: 8)
                     Button {
@@ -497,7 +483,7 @@ struct GoalSettingsView: View {
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .buttonStyle(.plain)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(model.busy)
                     .accessibilityLabel("撤销存入 " + item.contributedOn)
                 }
@@ -644,6 +630,7 @@ private struct GoalContributeForm: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.textSecondary)
                 .buttonStyle(.plain)
+                .frame(minHeight: 44)
                 .disabled(model.busy)
                 Button {
                     Task {

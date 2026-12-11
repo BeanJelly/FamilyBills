@@ -7,10 +7,12 @@ import SwiftUI
 // MARK: - 日历事件（纯数据）
 
 /// kind：recurring 周期扣款 / statement 账单日 / due 还款日 / goal 储蓄目标日
+/// 金额放在 amountText 里、与 label 分离：渲染时金额单独做隐私遮罩，事件主文本保持干净
 struct FinanceCalendarEvent: Hashable {
     let date: String
     let kind: String
     let label: String
+    let amountText: String
     let colorHex: String?
 }
 
@@ -191,9 +193,9 @@ final class SubscriptionsModel {
                 if !rule.noteText.isEmpty {
                     label += " · " + rule.noteText
                 }
-                label += " ¥" + Money.format(rule.amount)
                 events.append(FinanceCalendarEvent(
-                    date: due, kind: "recurring", label: label, colorHex: rule.categoryColor))
+                    date: due, kind: "recurring", label: label,
+                    amountText: Money.format(rule.amount), colorHex: rule.categoryColor))
             }
         }
         let days = LedgerDate.daysInMonth(month)
@@ -201,19 +203,22 @@ final class SubscriptionsModel {
             if let statementDay = account.statementDay, statementDay >= 1 {
                 events.append(FinanceCalendarEvent(
                     date: month + "-" + paddedDay(min(statementDay, days)),
-                    kind: "statement", label: account.name + " 账单日", colorHex: nil))
+                    kind: "statement", label: account.name + " 账单日",
+                    amountText: "", colorHex: nil))
             }
             if let dueDay = account.dueDay, dueDay >= 1 {
                 events.append(FinanceCalendarEvent(
                     date: month + "-" + paddedDay(min(dueDay, days)),
-                    kind: "due", label: account.name + " 还款日", colorHex: nil))
+                    kind: "due", label: account.name + " 还款日",
+                    amountText: "", colorHex: nil))
             }
         }
         for goal in goals {
             if let targetOn = goal.targetOn, targetOn.hasPrefix(month) {
                 events.append(FinanceCalendarEvent(
                     date: targetOn, kind: "goal",
-                    label: "目标「" + goal.name + "」到期", colorHex: nil))
+                    label: "目标「" + goal.name + "」到期",
+                    amountText: "", colorHex: nil))
             }
         }
         events.sort { $0.date < $1.date }
@@ -223,7 +228,8 @@ final class SubscriptionsModel {
         var deduped: [FinanceCalendarEvent] = []
         for event in events {
             byDate[event.date, default: []].append(event)
-            if seen.insert(event.label).inserted {
+            // 去重键包含金额文本（label 已不含金额），保持「同名事件只列一条」的原语义
+            if seen.insert(event.label + " " + event.amountText).inserted {
                 deduped.append(event)
             }
         }
@@ -241,6 +247,7 @@ final class SubscriptionsModel {
 
 @MainActor struct SubscriptionsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = SubscriptionsModel()
 
     var body: some View {
@@ -267,9 +274,9 @@ final class SubscriptionsModel {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 24)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.subscriptions.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -281,50 +288,68 @@ final class SubscriptionsModel {
 
     private func overviewPanel(_ overview: SubscriptionsOverview) -> some View {
         PanelCard(title: "固定成本总览", caption: "周期账单实时聚合 · 月化为近似口径") {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("每月固定支出")
-                        .font(.caption)
-                        .foregroundColor(Theme.textMuted)
-                    Text("¥" + Money.format(overview.monthlyExpense))
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundColor(Theme.primaryDark)
-                        .privacyRedacted()
-                    Text("年合计 ¥" + Money.format(overview.yearlyExpense))
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textMuted)
-                        .privacyRedacted()
+            let expenseColumn = VStack(alignment: .leading, spacing: 2) {
+                Text("每月固定支出")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                Text("¥" + Money.format(overview.monthlyExpense))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundColor(Theme.primaryDark)
+                    .privacyRedacted()
+                Text("年合计 ¥" + Money.format(overview.yearlyExpense))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .privacyRedacted()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            let incomeColumn = VStack(alignment: .leading, spacing: 2) {
+                Text("周期收入")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                Text("¥" + Money.format(overview.monthlyIncome))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundColor(Theme.textHeading)
+                    .privacyRedacted()
+                Text("月化等价")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            let rulesColumn = VStack(alignment: .leading, spacing: 2) {
+                Text("生效规则")
+                    .font(.caption)
+                    .foregroundColor(Theme.textMuted)
+                Text(String(overview.activeCount))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundColor(Theme.textHeading)
+                Text("条周期账单")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // 无障碍大字号：三列改纵向堆叠，数字不再被压扁
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    expenseColumn
+                    incomeColumn
+                    rulesColumn
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("周期收入")
-                        .font(.caption)
-                        .foregroundColor(Theme.textMuted)
-                    Text("¥" + Money.format(overview.monthlyIncome))
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textHeading)
-                        .privacyRedacted()
-                    Text("月化等价")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textMuted)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    expenseColumn
+                    incomeColumn
+                    rulesColumn
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("生效规则")
-                        .font(.caption)
-                        .foregroundColor(Theme.textMuted)
-                    Text(String(overview.activeCount))
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textHeading)
-                    Text("条周期账单")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textMuted)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -440,11 +465,12 @@ private struct FinanceCalendar: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.textSecondary)
+            .accessibilityLabel("上个月")
             Text(model.calendarMonth)
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
@@ -455,12 +481,13 @@ private struct FinanceCalendar: View {
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.textSecondary)
             .disabled(model.calendarMonth >= LedgerDate.currentMonth())
+            .accessibilityLabel("下个月")
         }
     }
 
@@ -504,11 +531,11 @@ private struct FinanceCalendar: View {
                     .font(.caption2.weight(date == today ? .bold : .regular))
                     .monospacedDigit()
                     .foregroundColor(date == today ? Theme.primary : Theme.textHeading)
-                HStack(alignment: .center, spacing: 4) {
-                    ForEach(Array(dayEvents.prefix(4).enumerated()), id: \.offset) { _, event in
+                HStack(alignment: .center, spacing: 2.5) {
+                    ForEach(Array(dayEvents.prefix(3).enumerated()), id: \.offset) { _, event in
                         Circle()
                             .fill(dotColor(event))
-                            .frame(width: 7, height: 7)
+                            .frame(width: 5, height: 5)
                     }
                 }
             }
@@ -564,7 +591,7 @@ private struct FinanceCalendar: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Divider()
                     ForEach(events, id: \.self) { event in
-                        HStack(alignment: .center, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Circle()
                                 .fill(dotColor(event))
                                 .frame(width: 7, height: 7)
@@ -577,6 +604,15 @@ private struct FinanceCalendar: View {
                                 .font(.caption)
                                 .foregroundColor(Theme.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            // 金额独立渲染：隐私遮罩只作用于数字，事件名保持可读
+                            if !event.amountText.isEmpty {
+                                Text("¥" + event.amountText)
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundColor(Theme.textSecondary)
+                                    .privacyRedacted()
+                            }
                         }
                     }
                 }

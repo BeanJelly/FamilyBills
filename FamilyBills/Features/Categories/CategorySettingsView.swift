@@ -85,6 +85,7 @@ struct CategorySettingsView: View {
             .padding(.top, 6)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.categories.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -180,17 +181,26 @@ struct CategorySettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
+            if custom {
+                Spacer(minLength: 4)
+                // 可编辑提示：细铅笔，不打扰主信息
+                Image(systemName: "pencil")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: custom ? 44 : nil, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(custom ? Theme.subtleBackground : Theme.panel)
+                .fill(custom ? Theme.panel : Theme.subtleBackground)
         )
+        // 仅自定义（可编辑）chip 描边；系统 chip 只留底色
         .overlay(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .strokeBorder(custom ? Theme.borderLight : Theme.border, lineWidth: 1)
+                .strokeBorder(Theme.border, lineWidth: 1)
+                .opacity(custom ? 1 : 0)
         )
     }
 }

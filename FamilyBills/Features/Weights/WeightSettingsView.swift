@@ -28,6 +28,10 @@ final class WeightsModel {
     var profileOpen = true
     @ObservationIgnored var profileTouched = false
 
+    // —— 触感反馈计数（记录 / 删除 / 档案保存成功与失败）——
+    var successTick = 0
+    var errorTick = 0
+
     // —— 派生缓存：applyResponse 里一次性算好，body 渲染 / 按键零排序零映射 ——
     /// 关键指标摘要（按家庭成员顺序）
     private(set) var memberSummaries: [WeightMemberSummary] = []
@@ -101,9 +105,11 @@ final class WeightsModel {
             } else {
                 app.toast.success("已记录")
             }
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -116,9 +122,11 @@ final class WeightsModel {
             applyResponse(data, userID: app.session.user?.id ?? 0,
                           syncProfile: false, members: app.session.members)
             app.toast.success("已删除")
+            successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -127,11 +135,13 @@ final class WeightsModel {
         let heightText = heightDraft.trimmingCharacters(in: .whitespaces)
         guard let height = Int(heightText), height >= 80, height <= 250 else {
             profileError = "身高须为 80–250 的整数厘米"
+            errorTick += 1
             return
         }
         let ageText = ageDraft.trimmingCharacters(in: .whitespaces)
         guard let age = Int(ageText), age >= 10, age <= 100 else {
             profileError = "年龄须为 10–100 的整数"
+            errorTick += 1
             return
         }
         guard !isProfileSaving else { return }
@@ -142,10 +152,12 @@ final class WeightsModel {
             try await app.services.weights.saveProfile(
                 BodyProfileRequest(heightCm: height, gender: gender, age: age))
             app.toast.success("身体档案已保存")
+            successTick += 1
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             profileError = APIError.message(error)
+            errorTick += 1
         }
     }
 
@@ -320,13 +332,36 @@ struct WeightSettingsView: View {
             .padding(.top, 6)
         }
         .background(Theme.pageBackground)
+        .contentMargins(.bottom, 96, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.weight.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)
         }
-        .sheet(item: $deleting) { item in
-            deleteSheet(item)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
+        .confirmationDialog(
+            "删除这条记录？",
+            isPresented: Binding(
+                get: { deleting != nil },
+                set: { if !$0 { deleting = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let deleting {
+                    Task { await model.deleteRecord(app, deleting) }
+                }
+                self.deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
+        } message: {
+            if let deleting {
+                Text(deleting.recordedOn + " · " + deleting.nickname + " · "
+                     + Money.compact(deleting.weightKg) + " kg")
+                    .privacyRedacted()
+            }
         }
     }
 
@@ -598,6 +633,7 @@ struct WeightSettingsView: View {
             Text(historyValue(item))
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
+                .privacyRedacted()
                 .foregroundStyle(Theme.text)
             if item.memberId == myID {
                 Button {
@@ -608,18 +644,20 @@ struct WeightSettingsView: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: 32, minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("删除 " + item.recordedOn + " 的体重记录")
             } else {
                 Color.clear
-                    .frame(width: 32, height: 1)
+                    .frame(width: 44, height: 1)
             }
         }
         .padding(.vertical, 8)
+        // 行间细分隔线；第一行上面不再画线（与卡片标题距离更自然）
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(Theme.borderLight)
                 .frame(height: 1)
+                .opacity(model.descendingHistory.first?.id == item.id ? 0 : 1)
         }
     }
 
@@ -635,65 +673,8 @@ struct WeightSettingsView: View {
     // MARK: - 空态 / 删除确认
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "figure.activity")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textFaint)
-            Text("记录第一天的体重开始追踪")
-                .font(.footnote)
-                .foregroundStyle(Theme.textMuted)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
-        .cardSurface()
-    }
-
-    private func deleteSheet(_ item: WeightItem) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("删除这条记录？")
-                    .font(.headline)
-                    .foregroundStyle(Theme.textHeading)
-                Spacer(minLength: 8)
-                Button {
-                    deleting = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("关闭")
-            }
-            Text(item.recordedOn + " · " + item.nickname + " · " + Money.compact(item.weightKg) + " kg").privacyRedacted()
-                .font(.subheadline)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 10) {
-                Button {
-                    deleting = nil
-                } label: {
-                    Text("取消")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    let target = item
-                    deleting = nil
-                    Task { await model.deleteRecord(app, target) }
-                } label: {
-                    Text("删除")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.glass(.regular.tint(Theme.danger)))
-            }
-        }
-        .padding(16)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        AsyncStateView(kind: .empty, title: "记录第一天的体重开始追踪")
+            .cardSurface()
     }
 }
 
@@ -730,6 +711,7 @@ private struct WeightRecordCard: View {
                         if model.isSaving {
                             ProgressView()
                                 .controlSize(.small)
+                                .tint(Theme.onPrimary)
                         }
                         Text("记下")
                             .font(.body.weight(.semibold))
@@ -848,14 +830,8 @@ private struct WeightProfileCard: View {
                 Text("男").tag("MALE")
                 Text("女").tag("FEMALE")
             }
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.chipRadius)
-                    .fill(Theme.insetBackground)
-            )
+            .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
             .accessibilityLabel("性别")
         }
         let ageField = VStack(alignment: .leading, spacing: 5) {
@@ -880,17 +856,18 @@ private struct WeightProfileCard: View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 10) {
                 heightField
-                genderField
                 ageField
+                genderField
                 saveProfileButton
             }
         } else {
+            // 数值输入并排一行；性别整行分段控件，三个字段高度对齐不再参差
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
                     heightField
-                    genderField
                     ageField
                 }
+                genderField
                 saveProfileButton
             }
         }
@@ -904,6 +881,7 @@ private struct WeightProfileCard: View {
                 if model.isProfileSaving {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(Theme.onPrimary)
                 }
                 Text(myProfile == nil ? "保存" : "更新")
                     .font(.body.weight(.semibold))
