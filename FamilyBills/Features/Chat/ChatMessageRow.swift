@@ -151,7 +151,7 @@ struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
             if isMine {
                 HStack(spacing: 3) {
                     if isReadByPeer {
-                        Image(systemName: "checkmark.double")
+                        Image(systemName: "checkmark.circle")
                             .font(.system(size: 10, weight: .medium))
                     }
                     Text(isReadByPeer ? "已读" : "未读")
@@ -170,6 +170,7 @@ struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
         Text(message.content)
             .font(.caption)
             .monospacedDigit()
+            .privacyRedacted()
             .foregroundColor(Theme.textSecondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -241,6 +242,8 @@ struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
             Button(action: onEdit) {
                 Text("发送未完成 · 重新编辑")
                     .font(.caption2)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.danger)
@@ -251,6 +254,8 @@ struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
             Button(action: onRetry) {
                 Text("发送待确认 · 点击重试")
                     .font(.caption2)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.danger)

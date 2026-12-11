@@ -26,6 +26,11 @@ final class EntryDetailModel {
     private(set) var busy = false
     private(set) var deleting = false
     var confirmDelete = false
+    // 触觉反馈计数（删除 / 结算操作 / 附件操作 / 失败）
+    private(set) var deleteTick = 0
+    private(set) var settlementTick = 0
+    private(set) var attachmentTick = 0
+    private(set) var errorTick = 0
     // 功能开关（GET /features）
     private(set) var reimbursementEnabled = false
     private(set) var advanceEnabled = false
@@ -132,6 +137,7 @@ final class EntryDetailModel {
                 sourceVersion: view.sourceVersion,
                 incomeVersion: income.version)
             app.toast.success("已关联为退款")
+            settlementTick += 1
             app.dataChanged()
             candidates = []
             candidatesLoaded = false
@@ -139,6 +145,7 @@ final class EntryDetailModel {
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await loadSettlement(app)
         }
     }
@@ -167,9 +174,11 @@ final class EntryDetailModel {
                 mimeType: mimeType)
             attachments.append(attachment)
             app.toast.success("票据已挂到这笔账目")
+            attachmentTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -180,9 +189,11 @@ final class EntryDetailModel {
         do {
             try await app.services.entries.deleteAttachment(id: attachment.id)
             attachments.removeAll { $0.id == attachment.id }
+            attachmentTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 
@@ -195,12 +206,14 @@ final class EntryDetailModel {
         defer { deleting = false }
         do {
             try await app.services.entries.delete(id: entry.id, version: entry.version)
+            deleteTick += 1
             app.sheets.dismiss()
             app.dataChanged()
             app.toast.success("账目已删除")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             app.sheets.dismiss()
             app.dataChanged()
         }
@@ -325,9 +338,16 @@ final class EntryDetailModel {
                         }
                     )
                     if model.showsSettlement {
+                        // 与 fieldsCard 同款实底卡面：结算区不再裸露在页面底色上
                         SettlementSection(model: model)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .cardSurface()
                     }
                     EntryHistoryView(entryID: model.entry.id, active: true)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .cardSurface()
                     actionsFooter
                 }
                 .padding(.horizontal, 16)
@@ -348,19 +368,16 @@ final class EntryDetailModel {
                     .disabled(model.deleting)
                     .accessibilityLabel("关闭详情")
                 }
-                if !model.isSpecial {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("编辑") {
-                            model.editEntry(app)
-                        }
-                        .disabled(model.deleting || model.isLoadingDetail)
-                    }
-                }
+                // 「编辑」只保留底部主动作栏一处，顶栏保持干净（关闭即可）
             }
         }
         // 默认以大弹层打开；下拉可收到半屏
         .presentationDetents([.large, .medium])
         .interactiveDismissDisabled(model.deleting)
+        .sensoryFeedback(.success, trigger: model.deleteTick)
+        .sensoryFeedback(.success, trigger: model.settlementTick)
+        .sensoryFeedback(.success, trigger: model.attachmentTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             await model.prepare(app)
         }
@@ -416,34 +433,44 @@ final class EntryDetailModel {
     }
 
     private var fieldsCard: some View {
-        LazyVGrid(columns: fieldColumns, alignment: .leading, spacing: 14) {
-            fieldCell(
-                model.entry.type == .expense ? "支出人" : "收款人",
-                value: model.entry.memberNickname)
-            if model.entry.type == .expense {
+        // 备注不进两列网格（.gridCellColumns 会被 SwiftUI 静默忽略，备注被压在半栏）：
+        // 放到网格下方的通栏，前面一条细分隔线，备注与 #标签 占满整卡宽度
+        VStack(alignment: .leading, spacing: 14) {
+            LazyVGrid(columns: fieldColumns, alignment: .leading, spacing: 14) {
                 fieldCell(
-                    "归属",
-                    value: Beneficiary.label(model.entry.beneficiaryKey, members: app.session.members))
-            }
-            if let discount = model.entry.discountAmount {
-                fieldCellMoney("优惠券", value: discount)
-            }
-            if let sourceID = model.entry.sourceEntryId {
-                fieldCell("关联支出", value: "#" + String(sourceID))
-            }
-            if let accountName = model.entry.accountName {
-                fieldCell("账户", value: accountName)
-            }
-            fieldCell("发生时间", value: model.entry.occurredOn + " " + model.entry.timeText)
-            fieldCell(
-                "录入",
-                value: model.entry.createdByNickname + " · " + LedgerDate.shortStamp(model.entry.createdAt))
-            if model.entry.updatedAt != model.entry.createdAt {
+                    model.entry.type == .expense ? "支出人" : "收款人",
+                    value: model.entry.memberNickname)
+                if model.entry.type == .expense {
+                    fieldCell(
+                        "归属",
+                        value: Beneficiary.label(model.entry.beneficiaryKey, members: app.session.members))
+                }
+                if let discount = model.entry.discountAmount {
+                    fieldCellMoney("优惠券", value: discount)
+                }
+                if let sourceID = model.entry.sourceEntryId {
+                    fieldCell("关联支出", value: "#" + String(sourceID))
+                }
+                if let accountName = model.entry.accountName {
+                    fieldCell("账户", value: accountName)
+                }
+                fieldCell("发生时间", value: model.entry.occurredOn + " " + model.entry.timeText)
+                    .monospacedDigit()
                 fieldCell(
-                    "修改",
-                    value: model.entry.updatedByNickname + " · " + LedgerDate.shortStamp(model.entry.updatedAt))
+                    "录入",
+                    value: model.entry.createdByNickname + " · " + LedgerDate.shortStamp(model.entry.createdAt))
+                    .monospacedDigit()
+                if model.entry.updatedAt != model.entry.createdAt {
+                    fieldCell(
+                        "修改",
+                        value: model.entry.updatedByNickname + " · " + LedgerDate.shortStamp(model.entry.updatedAt))
+                        .monospacedDigit()
+                }
             }
             if !model.entry.noteText.isEmpty {
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
                 noteCell
             }
         }
@@ -484,7 +511,6 @@ final class EntryDetailModel {
             })
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .gridCellColumns(fieldColumns.count)
     }
 
     // MARK: - 操作区

@@ -36,7 +36,7 @@ import SwiftUI
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .cardSurface(radius: 11)
+        .cardSurface(radius: Theme.cardRadius)
     }
 
     private var title: String {
@@ -69,12 +69,18 @@ import SwiftUI
             HStack(alignment: .center, spacing: 10) {
                 Text(headline)
                     .font(.footnote)
+                    .monospacedDigit()
+                    .privacyRedacted()
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 if !offline && pendingCount > 0 {
-                    Button(isSyncing ? "同步中…" : "立即同步") {
+                    Button {
                         onSync()
+                    } label: {
+                        Text(isSyncing ? "同步中…" : "立即同步")
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .font(.footnote.weight(.semibold))
@@ -86,6 +92,8 @@ import SwiftUI
                 HStack(alignment: .center, spacing: 10) {
                     Text(rowText(item))
                         .font(.caption)
+                        .monospacedDigit()
+                        .privacyRedacted()
                         .foregroundColor(Theme.textSecondary.opacity(0.85))
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -101,8 +109,12 @@ import SwiftUI
                         .foregroundColor(Theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("知道了") {
+                    Button {
                         onDismissFailure(failure)
+                    } label: {
+                        Text("知道了")
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.semibold))

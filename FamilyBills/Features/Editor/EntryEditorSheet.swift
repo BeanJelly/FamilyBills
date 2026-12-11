@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // 任务 B2 · 记账编辑器根级 Sheet（移植 EntryEditor.vue 的模板与弹层编排）：
 // Sheet 外壳、导航栏（标题 + 保存闪现文案 + 关闭）、底部保存栏、确认弹层、嵌套 Sheet。
@@ -150,6 +151,7 @@ import SwiftUI
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.pageBackground)
             .safeAreaInset(edge: .bottom) {
                 saveBar(model)
@@ -175,34 +177,45 @@ import SwiftUI
                     }
                     .disabled(model.isSaving)
                 }
+                // 金额是 .decimalPad（无回车键）：键盘顶部给一个「完成」，下滑也能收起
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        dismissKeyboard()
+                    }
+                }
             }
         }
     }
 
-    /// 识别行（非编辑转账）：相册 / 拍照 / 粘贴识别；识别中显示进度文案
+    /// 识别行（非编辑转账）：相册 / 拍照 / 粘贴识别；识别中显示进度文案。
+    /// 横向滚动 + 单行标签：375pt 屏与大字号下三个胶囊不再挤压换行
     @MainActor private func recognitionRow(_ model: EntryEditorModel) -> some View {
-        HStack(spacing: 8) {
-            if model.isRecognizing {
-                HStack(spacing: 6) {
-                    ProgressView()
-                    Text("AI 识别中…约 5~15 秒")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            } else {
-                PhotoPickerButton(disabled: model.isSaving, onImage: { data in
-                    Task { await model.recognize(image: data, app: app) }
-                })
-                if CameraButton.isCameraAvailable {
-                    CameraButton(disabled: model.isSaving, onImage: { data in
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if model.isRecognizing {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                        Text("AI 识别中…约 5~15 秒")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    PhotoPickerButton(disabled: model.isSaving, onImage: { data in
                         Task { await model.recognize(image: data, app: app) }
                     })
+                    if CameraButton.isCameraAvailable {
+                        CameraButton(disabled: model.isSaving, onImage: { data in
+                            Task { await model.recognize(image: data, app: app) }
+                        })
+                    }
                 }
+                PasteboardReader(app: app, disabled: model.isRecognizing || model.isSaving, onImage: { data in
+                    Task { await model.recognize(image: data, app: app) }
+                })
+                Spacer(minLength: 0)
             }
-            PasteboardReader(app: app, disabled: model.isRecognizing || model.isSaving, onImage: { data in
-                Task { await model.recognize(image: data, app: app) }
-            })
-            Spacer(minLength: 0)
         }
     }
 
@@ -251,31 +264,45 @@ import SwiftUI
     }
 
     /// 详情区：资金账户、归属（支出）、记完标记（新建支出）、发生日期、发生时刻
-    @ViewBuilder
+    /// 项与项之间细线分隔（行是否可见先算好，再按相邻关系插线）
     @MainActor private func detailsRows(_ model: EntryEditorModel) -> some View {
-        if !model.isTransfer && !model.selectableAccounts.isEmpty {
-            AccountPicker(
-                title: "资金账户",
-                selection: Binding(
-                    get: { model.accountID },
-                    set: { model.accountID = $0 }
-                ),
-                accounts: model.selectableAccounts,
-                allowNone: true,
-                includeArchivedIDs: archivedEditingIDs(model)
-            )
+        let showsAccount = !model.isTransfer && !model.selectableAccounts.isEmpty
+        let showsBeneficiary = model.type == .expense
+        let showsMark = model.type == .expense && !model.isEditing
+        return VStack(alignment: .leading, spacing: 12) {
+            if showsAccount {
+                AccountPicker(
+                    title: "资金账户",
+                    selection: Binding(
+                        get: { model.accountID },
+                        set: { model.accountID = $0 }
+                    ),
+                    accounts: model.selectableAccounts,
+                    allowNone: true,
+                    includeArchivedIDs: archivedEditingIDs(model)
+                )
+            }
+            if showsAccount && showsBeneficiary {
+                rowDivider
+            }
+            if showsBeneficiary {
+                beneficiaryRow(model)
+            }
+            if showsBeneficiary && showsMark {
+                rowDivider
+            }
+            if showsMark {
+                markRow(model)
+            }
+            if showsAccount || showsBeneficiary || showsMark {
+                rowDivider
+            }
+            DateField("发生日期", date: dateBinding(model), in: dateRange)
+            TimeField("发生时刻", time: Binding(
+                get: { model.occurredTime },
+                set: { model.occurredTime = $0 }
+            ))
         }
-        if model.type == .expense {
-            beneficiaryRow(model)
-        }
-        if model.type == .expense && !model.isEditing {
-            markRow(model)
-        }
-        DateField("发生日期", date: dateBinding(model), in: dateRange)
-        TimeField("发生时刻", time: Binding(
-            get: { model.occurredTime },
-            set: { model.occurredTime = $0 }
-        ))
     }
 
     /// 归属（支出）：家庭公共 / 成员 / 孩子 分段胶囊
@@ -309,7 +336,7 @@ import SwiftUI
     /// 记完标记（仅新建支出）：待报销 / 代垫 二选一，保存成功后打开标记弹层
     @MainActor private func markRow(_ model: EntryEditorModel) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            rowLabel("记完标记", systemImage: "hand.coins")
+            rowLabel("记完标记", systemImage: "banknote")
             HStack(spacing: 8) {
                 markPill(model, kind: .reimbursement, label: "待报销")
                 markPill(model, kind: .advance, label: "代垫")
@@ -333,56 +360,60 @@ import SwiftUI
         .buttonStyle(.plain)
     }
 
-    /// 优惠券（支出，选填）单独一张卡；备注（≤ 200 字 + 计数 + 高频备注胶囊）单独一张卡，
-    /// 高频胶囊放在「备注」标题下方，不再紧贴优惠券引起误解
+    /// 优惠券（支出，选填）并入备注卡顶部（细线分隔），少一张独立卡片；
+    /// 备注：≤ 200 字 + 计数 + 高频备注胶囊（胶囊放「备注」标题下方，不紧贴优惠券）
     @MainActor private func noteSection(_ model: EntryEditorModel) -> some View {
-        VStack(alignment: .leading, spacing: Theme.spacing) {
+        VStack(alignment: .leading, spacing: 10) {
             if model.type == .expense {
                 AmountField("优惠券（选填）", text: Binding(
                     get: { model.discountAmount },
                     set: { model.discountAmount = String($0.prefix(11)) }
                 ), placeholder: "如 5.00")
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardSurface()
+                rowDivider
             }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.alignleft")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textMuted)
-                    Text("备注")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.text)
-                    Text("选填")
-                        .font(.caption)
-                        .foregroundStyle(Theme.textMuted)
-                }
-                if model.type == .expense && !model.quickTags.isEmpty {
-                    QuickTagRow(model: model)
-                }
-                TextField(
-                    model.isTransfer ? "比如：还信用卡、给对方转零花钱" : "比如：周末一起去超市买菜",
-                    text: Binding(
-                        get: { model.note },
-                        set: { model.note = String($0.prefix(200)) }
-                    ),
-                    axis: .vertical
-                )
-                .lineLimit(3...5)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .fill(Theme.insetBackground)
-                )
-                Text("\(String(model.note.count)) / 200")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textFaint)
+            HStack(spacing: 6) {
+                Image(systemName: "text.alignleft")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                Text("备注")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text)
+                Text("选填")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface()
+            if model.type == .expense && !model.quickTags.isEmpty {
+                QuickTagRow(model: model)
+            }
+            TextField(
+                model.isTransfer ? "比如：还信用卡、给对方转零花钱" : "比如：周末一起去超市买菜",
+                text: Binding(
+                    get: { model.note },
+                    set: { model.note = String($0.prefix(200)) }
+                ),
+                axis: .vertical
+            )
+            .lineLimit(3...5)
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
+                    .fill(Theme.insetBackground)
+            )
+            Text("\(String(model.note.count)) / 200")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textMuted)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    /// 卡内行间细线
+    @MainActor private var rowDivider: some View {
+        Rectangle()
+            .fill(Theme.borderLight)
+            .frame(height: 1)
     }
 
     @MainActor private func errorBox(_ model: EntryEditorModel) -> some View {
@@ -449,6 +480,12 @@ import SwiftUI
     }
 
     // MARK: - 绑定与辅助
+
+    /// 收起当前键盘（金额 .decimalPad 没有回车键，靠「完成」按钮 / 下滑手势收起）
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 
     @MainActor private func memberBinding(_ model: EntryEditorModel) -> Binding<Int> {
         Binding(

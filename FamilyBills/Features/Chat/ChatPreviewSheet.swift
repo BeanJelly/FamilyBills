@@ -58,6 +58,7 @@ import SwiftUI
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular, in: .circle)
         .padding(.trailing, 8)
         .accessibilityLabel("关闭图片预览")
     }

@@ -23,6 +23,9 @@ final class RecoveryEditorModel {
     /// 待确认撤销 / 解除关联的退款
     var confirmCancel: RefundSummary?
     var confirmUnlink: RefundSummary?
+    // 触觉反馈计数（保存 / 撤销 / 失败）
+    private(set) var successTick = 0
+    private(set) var errorTick = 0
 
     @ObservationIgnored private var requestID = ""
 
@@ -110,6 +113,7 @@ final class RecoveryEditorModel {
                     force: force ? true : nil,
                     requestId: requestID))
             app.toast.success("已登记退款 ¥" + Money.format(parsed ?? 0))
+            successTick += 1
             app.dataChanged()
             await loadSettlement(app)
             // 成功后保留弹层：清空金额与备注，换新幂等键
@@ -130,6 +134,7 @@ final class RecoveryEditorModel {
                 await loadSettlement(app)
             } else {
                 app.toast.error(APIError.message(error))
+                errorTick += 1
             }
         }
     }
@@ -146,11 +151,13 @@ final class RecoveryEditorModel {
                 recoveryVersion: refund.version,
                 sourceVersion: settlement?.sourceVersion ?? source.version)
             app.toast.success("已撤销退款")
+            successTick += 1
             app.dataChanged()
             await loadSettlement(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await loadSettlement(app)
         }
     }
@@ -165,11 +172,13 @@ final class RecoveryEditorModel {
                 recoveryVersion: refund.version,
                 sourceVersion: settlement?.sourceVersion ?? source.version)
             app.toast.success("已恢复为普通收入")
+            successTick += 1
             app.dataChanged()
             await loadSettlement(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await loadSettlement(app)
         }
     }
@@ -199,6 +208,7 @@ final class RecoveryEditorModel {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.pageBackground)
             .navigationTitle("登记退款")
             .navigationBarTitleDisplayMode(.inline)
@@ -217,6 +227,8 @@ final class RecoveryEditorModel {
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(model.submitting || model.acting)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             await model.prepare(app)
         }
@@ -409,7 +421,10 @@ final class RecoveryEditorModel {
             }
             .buttonStyle(.plain)
             .font(.footnote.weight(.semibold))
-            .foregroundColor(Theme.primary)
+            // 撤销 / 解除关联是破坏性操作：用危险色而非品牌绿，44pt 热区好点准
+            .foregroundColor(Theme.danger)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(model.acting)
         }
         .padding(.vertical, 2)

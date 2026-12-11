@@ -75,7 +75,7 @@ import SwiftUI
                 Text(timePart)
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundColor(Theme.textFaint)
+                    .foregroundColor(Theme.textMuted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +122,7 @@ import SwiftUI
             Text(group.date)
                 .font(.caption2)
                 .monospacedDigit()
-                .foregroundColor(Theme.textFaint)
+                .foregroundColor(Theme.textMuted)
             Spacer(minLength: 12)
             if let income = group.income, income > 0 {
                 Text("收入 ¥" + Money.format(income)).privacyRedacted()

@@ -129,6 +129,7 @@ import SwiftUI
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.pageBackground)
+        .scrollDismissesKeyboard(.interactively)
         // 底部避让：内容不再被悬浮 / 下滑折叠的 TabBar 挡住
         .contentMargins(.bottom, 96, for: .scrollContent)
     }
@@ -198,12 +199,20 @@ import SwiftUI
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 14) {
-                    Button("清空关键词") {
+                    Button {
                         model.clearSearch()
+                    } label: {
+                        Text("清空关键词")
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     if !model.searchAllDates {
-                        Button("扩大到全部日期") {
+                        Button {
                             model.expandToAllDates()
+                        } label: {
+                            Text("扩大到全部日期")
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -229,8 +238,12 @@ import SwiftUI
                     .font(.footnote)
                     .foregroundColor(Theme.textSecondary)
                 Spacer(minLength: 12)
-                Button("取消导出") {
+                Button {
                     model.cancelExport()
+                } label: {
+                    Text("取消导出")
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .font(.footnote.weight(.semibold))
@@ -300,8 +313,12 @@ import SwiftUI
                     .foregroundColor(Theme.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 12)
-                Button("清除筛选") {
+                Button {
                     model.resetFilters()
+                } label: {
+                    Text("清除筛选")
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.semibold))
@@ -309,7 +326,7 @@ import SwiftUI
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
-            .cardSurface(radius: Theme.chipRadius)
+            .cardSurface(radius: Theme.cardRadius)
             .listRowSeparator(.hidden)
             .listRowInsets(rowInsets)
         }
@@ -466,6 +483,8 @@ import SwiftUI
             } label: {
                 Text("查看使用帮助")
                     .font(.footnote.weight(.semibold))
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.primary)
@@ -585,6 +604,30 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
+        // 金额排序平铺行与日分组行同款长按菜单：查看详情 / 编辑 / 再记一笔
+        .contextMenu {
+            Button {
+                handleRowTap(entry)
+            } label: {
+                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+            }
+            if entry.businessKind == .normal {
+                Button {
+                    app.sheets.present(.editor(.editEntry(entry)))
+                } label: {
+                    Label("编辑", systemImage: "pencil")
+                }
+                Button {
+                    app.sheets.present(.editor(.copyEntry(EntrySeed(
+                        type: entry.type,
+                        amount: Money.plain(entry.amount),
+                        categoryID: entry.categoryId,
+                        note: entry.noteText))))
+                } label: {
+                    Label("再记一笔", systemImage: "plus.square.on.square")
+                }
+            }
+        }
         .padding(.horizontal, 14)
         .cardSurface()
         .listRowSeparator(.hidden)
@@ -781,7 +824,8 @@ import SwiftUI
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(model.filterCount > 0 ? Theme.primary : Theme.text)
-                .frame(width: 34, height: 36)
+                // 38pt 给右上角角标留出落点：角标不再探出按钮压到右侧相邻按钮
+                .frame(width: 38, height: 36)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if model.filterCount > 0 {
@@ -792,7 +836,7 @@ import SwiftUI
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Theme.danger))
-                            .offset(x: 5, y: -2)
+                            .offset(x: 3, y: -2)
                             .accessibilityHidden(true)
                     }
                 }
@@ -964,6 +1008,13 @@ import SwiftUI
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
+                // 内容会从按钮栏下面滚过：实底铺到屏幕底边，顶部一条细线
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
         }
         .presentationDetents([.medium, .large])

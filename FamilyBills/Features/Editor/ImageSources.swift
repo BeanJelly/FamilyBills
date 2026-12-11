@@ -17,6 +17,7 @@ import UIKit
         PhotosPicker(selection: $selection, matching: .images) {
             Label(label, systemImage: systemImage)
                 .font(.footnote)
+                .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(minHeight: 44)
@@ -97,6 +98,7 @@ final class CameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, 
         } label: {
             Label("拍照", systemImage: "camera")
                 .font(.footnote)
+                .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(minHeight: 44)
@@ -134,6 +136,7 @@ final class CameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, 
         } label: {
             Label("粘贴识别", systemImage: "doc.on.clipboard")
                 .font(.footnote)
+                .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(minHeight: 44)

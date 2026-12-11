@@ -27,9 +27,19 @@ import SwiftUI
                     amountMaxRow
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("筛选账单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .accessibilityLabel("关闭筛选")
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("清除条件") {
                         model.resetFilters()
@@ -51,6 +61,13 @@ import SwiftUI
                 .buttonStyle(.glassProminent)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
+                // 内容会从按钮栏下面滚过：实底铺到屏幕底边，顶部一条细线
+                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Theme.borderLight)
+                        .frame(height: 1)
+                }
             }
             .task { await model.loadFilterOptions(app) }
             // 类型变化后分类不在列表则清空（同 Web 端 watch(type)）

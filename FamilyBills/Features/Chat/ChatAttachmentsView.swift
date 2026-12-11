@@ -122,6 +122,8 @@ private func chatFileSize(_ bytes: Int) -> String {
         } label: {
             Text("查看")
                 .font(.caption2)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
                 .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
         }
         .buttonStyle(.plain)
@@ -134,6 +136,8 @@ private func chatFileSize(_ bytes: Int) -> String {
             ShareLink(item: url) {
                 Text("分享")
                     .font(.caption2)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                     .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
             }
         } else {
@@ -142,6 +146,8 @@ private func chatFileSize(_ bytes: Int) -> String {
             } label: {
                 Text(downloadingID == file.id ? "下载中" : "下载")
                     .font(.caption2)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                     .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
             }
             .buttonStyle(.plain)
@@ -296,6 +302,8 @@ private func chatFileSize(_ bytes: Int) -> String {
                     Button(action: onRetry) {
                         Text("重试")
                             .font(.caption2)
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                             .foregroundColor(Theme.primary)
                     }
                     .buttonStyle(.plain)
@@ -309,6 +317,9 @@ private func chatFileSize(_ bytes: Int) -> String {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // 视觉保持 28pt，命中区扩到 44pt
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
                 .accessibilityLabel("移除附件" + draft.fileName)
             }
             if draft.status == .uploading {

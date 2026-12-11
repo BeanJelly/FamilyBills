@@ -34,7 +34,7 @@ import SwiftUI
                 ToolbarItem(placement: .principal) {
                     headerTitle
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         close()
                     } label: {
@@ -205,6 +205,8 @@ import SwiftUI
             .overlay(alignment: .bottom) {
                 jumpToUnreadButton(proxy)
             }
+            // 下滑收起键盘：聊天输入是单手高频操作，不把手伸到角落找收起键
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.initialized, initial: true) { _, value in
                 if value {
                     position(proxy)
@@ -371,6 +373,8 @@ import SwiftUI
 @MainActor private struct ChatComposerView: View {
     @Environment(AppModel.self) private var app
     let chat: ChatStore
+    /// 发送轻触觉（本地计数；ChatStore 无发送信号）
+    @State private var sendTick = 0
 
     var body: some View {
         @Bindable var chat = chat
@@ -378,7 +382,7 @@ import SwiftUI
             if !chat.attachmentDrafts.isEmpty {
                 uploadList
             }
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 ChatAttachmentPicker(
                     disabled: !canPickAttachments,
                     onError: { message in
@@ -387,7 +391,8 @@ import SwiftUI
                     onFiles: { files in
                         Task { await chat.addAttachments(app, files: files) }
                     })
-                TextField("和对方说点什么…", text: $chat.draft)
+                TextField("和对方说点什么…", text: $chat.draft, axis: .vertical)
+                    .lineLimit(1...4)
                     .submitLabel(.send)
                     .onSubmit {
                         sendDraft()
@@ -410,12 +415,13 @@ import SwiftUI
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(Theme.panel)
+        .background(Theme.panel.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(Theme.borderLight)
                 .frame(height: 1)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
     }
 
     private var uploadList: some View {
@@ -446,25 +452,27 @@ import SwiftUI
             .foregroundColor(length > chat.maxDraftLength ? Theme.danger : Theme.textMuted)
     }
 
+    /// 圆形发送钮：38pt 视觉装进 44pt 命中区，多行输入时不再占一整条横排
     private var sendButton: some View {
         Button {
             sendDraft()
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 13, weight: .medium))
-                Text("发送")
-                    .font(.footnote.weight(.semibold))
-            }
-            .foregroundStyle(Theme.onPrimary)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.onPrimary)
+                .frame(width: 38, height: 38)
         }
         .buttonStyle(.glassProminent)
         .tint(Theme.primary)
+        .clipShape(Circle())
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .disabled(!chat.canSend)
         .accessibilityLabel("发送消息")
     }
 
     private func sendDraft() {
+        sendTick += 1
         Task { await chat.send(app) }
     }
 }

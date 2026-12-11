@@ -21,6 +21,9 @@ final class TransferManagerModel {
     /// 未归档账户数（nil = 还没查到）
     private(set) var activeAccountCount: Int?
     private(set) var deletingTransferID: Int?
+    // 触觉反馈计数（删除 / 失败）
+    private(set) var successTick = 0
+    private(set) var errorTick = 0
 
     @ObservationIgnored private var generation = 0
 
@@ -84,6 +87,7 @@ final class TransferManagerModel {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             self.error = APIError.message(error)
+            errorTick += 1
         }
     }
 
@@ -106,10 +110,12 @@ final class TransferManagerModel {
         do {
             try await app.services.accounts.deleteTransfer(id: transfer.id, version: transfer.version)
             app.toast.success("已删除")
+            successTick += 1
             app.dataChanged()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
             await load(app)
         }
     }
@@ -175,6 +181,8 @@ final class TransferManagerModel {
             }
         }
         .presentationDetents([.medium, .large])
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task(id: app.revision) {
             await model.load(app)
             await model.checkAccounts(app)
@@ -241,21 +249,24 @@ final class TransferManagerModel {
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             if let count = model.activeAccountCount, count < 2 {
-                HStack(spacing: 4) {
+                // 提示与入口纵向分层：375pt 屏上一行塞不下会截断
+                VStack(alignment: .leading, spacing: 8) {
                     Text("需要至少两个可用账户，")
                         .font(.footnote)
                         .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                     Button {
                         app.sheets.dismiss()
                         app.router.open(.accounts)
                     } label: {
                         Label("去设置添加账户", systemImage: "wallet.pass")
                             .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundColor(Theme.primary)
                 }
-                .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("储蓄卡还信用卡、给对方转零花钱，都可以在这里记。")
                     .font(.footnote)
@@ -340,6 +351,7 @@ final class TransferManagerModel {
                                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                                     .fill(Theme.subtleBackground)
                             )
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -356,6 +368,7 @@ final class TransferManagerModel {
                                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                                     .fill(Theme.dangerBackground)
                             )
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -388,6 +401,7 @@ final class TransferManagerModel {
             Text(footerSummary)
                 .font(.caption)
                 .monospacedDigit()
+                .privacyRedacted()
                 .foregroundColor(Theme.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 10)

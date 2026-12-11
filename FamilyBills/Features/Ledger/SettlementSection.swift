@@ -142,10 +142,10 @@ import SwiftUI
                 statCell("待收回", brief.outstandingAmount)
             }
             HStack(spacing: 10) {
-                secondaryButton("登记到账", disabled: brief.outstandingAmount <= 0) {
+                secondaryButton("登记到账", disabled: brief.outstandingAmount <= 0, bordered: true) {
                     model.receivingEditor = model.receiptContext()
                 }
-                secondaryButton("查看待收回", disabled: false) {
+                secondaryButton("查看待收回", disabled: false, bordered: true) {
                     model.openReceivables(app)
                 }
             }
@@ -198,7 +198,9 @@ import SwiftUI
         }
     }
 
-    private func secondaryButton(_ title: String, disabled: Bool,
+    /// bordered = true：嵌在 subtleBackground 底（receivableBlock）里的按钮，
+    /// 用 panel 实底 + 0.75pt 描边，否则按钮与底色同色完全看不见
+    private func secondaryButton(_ title: String, disabled: Bool, bordered: Bool = false,
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -207,7 +209,11 @@ import SwiftUI
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .fill(Theme.subtleBackground)
+                        .fill(bordered ? Theme.panel : Theme.subtleBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .strokeBorder(bordered ? Theme.border : Color.clear, lineWidth: 0.75)
                 )
                 .foregroundColor(Theme.text)
                 .contentShape(Rectangle())

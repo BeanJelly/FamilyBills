@@ -23,17 +23,20 @@ import SwiftUI
             .navigationTitle("常用组合（\(typeTitle)）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("关闭")
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        // 置顶 / 取消置顶 / 删除成功后的轻触觉（模型已有 templateRevision 计数）
+        .sensoryFeedback(.success, trigger: model.templateRevision)
     }
 
     private var list: some View {
@@ -65,12 +68,7 @@ import SwiftUI
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
                             if template.pinned {
-                                Text("已置顶")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Theme.primarySoft))
-                                    .foregroundStyle(Theme.primary)
+                                StatusChip("已置顶", background: Theme.primarySoft, foreground: Theme.primary)
                             }
                         }
                         Text(template.note.isEmpty ? "无备注" : template.note)
@@ -91,7 +89,7 @@ import SwiftUI
         .padding(.vertical, 2)
     }
 
-    /// 尾部「置顶 / 取消置顶」「删除」
+    /// 尾部「置顶 / 取消置顶」「删除」（44pt 命中区收进 label，Image 本身不带命中区）
     private func actions(_ template: RecentTemplate) -> some View {
         HStack(spacing: 4) {
             Button {
@@ -100,9 +98,10 @@ import SwiftUI
                 Image(systemName: template.pinned ? "pin.slash" : "pin")
                     .font(.subheadline)
                     .foregroundStyle(template.pinned ? Theme.primary : Theme.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel(template.pinned ? "取消置顶" : "置顶组合")
             Button {
                 model.removeTemplate(key: template.key)
@@ -110,26 +109,20 @@ import SwiftUI
                 Image(systemName: "trash")
                     .font(.subheadline)
                     .foregroundStyle(Theme.danger)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel("删除组合")
         }
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "square.grid.2x2")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textFaint)
-            Text("当前类型还没有保存的常用组合，记一笔后会自动出现在这里。")
-                .font(.subheadline)
-                .foregroundStyle(Theme.textMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 32)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        AsyncStateView(
+            kind: .empty,
+            title: "还没有常用组合",
+            message: "当前类型还没有保存的常用组合，记一笔后会自动出现在这里。"
+        )
     }
 
     private func categoryOf(_ template: RecentTemplate) -> Category? {

@@ -18,7 +18,7 @@ import SwiftUI
         Picker("收支类型", selection: selection) {
             Label("支出", systemImage: "arrow.up.right").tag(EditorFormType.expense)
             Label("收入", systemImage: "arrow.down.left").tag(EditorFormType.income)
-            Label("转账", systemImage: "arrow.left.right").tag(EditorFormType.transfer)
+            Label("转账", systemImage: "arrow.left.arrow.right").tag(EditorFormType.transfer)
         }
         .pickerStyle(.segmented)
     }
@@ -58,10 +58,14 @@ import SwiftUI
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: Theme.cardRadius)
+                RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)
             )
         }
+        // 整块装进实底卡片：与分类 / 详情卡呼应，编辑器卡面层次统一
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
         .onAppear { amountFocused = true }
         .onChange(of: model.focusTick) { _, _ in
             amountFocused = true
@@ -136,12 +140,12 @@ import SwiftUI
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(selected ? Theme.primarySoft : Theme.panel)
+                .fill(selected ? Theme.primarySoft : Theme.subtleBackground)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .strokeBorder(selected ? Theme.primary : Theme.borderLight,
-                              lineWidth: selected ? 1.5 : 1)
+                .strokeBorder(selected ? Theme.primary : Color.clear,
+                              lineWidth: selected ? 1.5 : 0)
         )
     }
 }
@@ -233,30 +237,35 @@ import SwiftUI
     let model: EntryEditorModel
 
     var body: some View {
-        Button {
-            withAnimation(.snappy) {
-                model.detailsOpen.toggle()
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.snappy) {
+                    model.detailsOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.down")
+                        .font(.footnote)
+                        .rotationEffect(.degrees(model.detailsOpen ? 180 : 0))
+                    Text(model.detailsOpen ? "收起详情" : "详情 · 归属 / 账户 / 时间")
+                        .font(.footnote)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.textSecondary)
             }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.down")
-                    .font(.footnote)
-                    .rotationEffect(.degrees(model.detailsOpen ? 180 : 0))
-                Text(model.detailsOpen ? "收起详情" : "详情 · 归属 / 账户 / 时间")
-                    .font(.footnote)
-                if !model.detailsOpen {
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            if !model.detailsOpen && !model.detailSummaryChips.isEmpty {
+                // 收起时摘要胶囊放第二行横向滚动：不再和标题挤同一行
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(model.detailSummaryChips, id: \.self) { chip in
                             StatusChip(chip)
                         }
                     }
                 }
-                Spacer(minLength: 0)
             }
-            .foregroundStyle(Theme.textSecondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-        .contentShape(Rectangle())
-        .buttonStyle(.plain)
     }
 }

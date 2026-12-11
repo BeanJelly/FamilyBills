@@ -24,6 +24,9 @@ final class ReceivableEditorModel {
     var formError = ""
     private(set) var submitting = false
     var confirmDuplicate = false
+    // 触觉反馈计数（保存 / 失败）
+    private(set) var successTick = 0
+    private(set) var errorTick = 0
 
     @ObservationIgnored private var requestID = ""
 
@@ -157,6 +160,7 @@ final class ReceivableEditorModel {
                     note: trimmedNote.isEmpty ? nil : trimmedNote,
                     requestId: requestID))
                 app.toast.success(isAdvance ? "已标记代垫" : "已标记待报销")
+                successTick += 1
             case .receipt:
                 guard let receivable = context.receivable else { return false }
                 let parsed = Money.parse(trimmedAmount) ?? 0
@@ -174,6 +178,7 @@ final class ReceivableEditorModel {
                         requestId: requestID,
                         force: force ? true : nil))
                 app.toast.success("已登记到账 ¥" + Money.format(parsed))
+                successTick += 1
             case .edit:
                 guard let receivable = context.receivable else { return false }
                 _ = try await app.services.settlement.editReceivable(
@@ -187,6 +192,7 @@ final class ReceivableEditorModel {
                         note: trimmedNote.isEmpty ? nil : trimmedNote,
                         requestId: requestID))
                 app.toast.success("已调整报销约定")
+                successTick += 1
             }
             requestID = UUID().uuidString.lowercased()
             return true
@@ -196,6 +202,7 @@ final class ReceivableEditorModel {
                 confirmDuplicate = true
             } else {
                 app.toast.error(APIError.message(error))
+                errorTick += 1
             }
             return false
         }
@@ -230,6 +237,7 @@ final class ReceivableEditorModel {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.pageBackground)
             .navigationTitle(model.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -248,6 +256,8 @@ final class ReceivableEditorModel {
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(model.submitting)
+        .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
             await model.prepare(app)
         }

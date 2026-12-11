@@ -162,16 +162,18 @@ import PhotosUI
             confirmTarget = attachment
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 9, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(Theme.textSecondary)
-                .frame(width: 20, height: 20)
+                .frame(width: 22, height: 22)
                 .background(Circle().fill(Theme.panel))
                 .overlay(Circle().strokeBorder(Theme.border, lineWidth: 1))
-                .contentShape(Circle())
+                // 32×32 命中区：视觉保持小圆标，指尖不再要点准 20pt 小圈
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(busy)
-        .offset(x: 6, y: -6)
+        .offset(x: 5, y: -5)
         .accessibilityLabel("删除票据" + attachment.fileName)
     }
 }
@@ -235,6 +237,8 @@ import PhotosUI
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        // 液态玻璃圆底：压在深色 / 花哨的票据照片上仍清晰可辨
+        .glassEffect(.regular, in: .circle)
         .padding(.trailing, 8)
         .accessibilityLabel("关闭预览")
     }
