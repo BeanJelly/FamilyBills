@@ -111,6 +111,16 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 `xcodebuild -exportArchive` 配合 `ExportOptions.plist`。同时把 `project.yml` 里的
 `CODE_SIGN_STYLE`、`DEVELOPMENT_TEAM` 等改成你的开发者账号信息。
 
+## 自动截图
+
+每次推送到 `main`（有代码改动时），工作流会在 iOS 模拟器里把三个 Tab、主要二级页和弹层各截一张图
+（浅色 + 深色），推到仓库的 `ci-screens` 分支：`shots/*.png`、`logs/ui-test.log`、`SOURCE.txt`（记录是哪个提交的截图）。
+
+- App 带 `-uitest` 启动参数启动时（仅 DEBUG）不连服务器，全部接口由 `FamilyBills/App/UITestSupport.swift` 用假数据回答；
+  假数据由 `python -I tools/gen_uitest_fixtures.py` 按 `Core/Models` 的字段类型生成，生成文件不要手改。
+- 看图不用登录：`https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/shots/<场景名>.png`。
+- 取到本地：`python -I -X utf8 tools/ci_fetch_screens.py [输出目录]`（默认 `.ci-screens/<提交号前 7 位>/`）。
+
 ## 单元测试
 
 `FamilyBillsTests/` 是单元测试目标（Swift Testing），覆盖最容易出错、又没法靠点界面发现的纯逻辑：

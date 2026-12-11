@@ -2,7 +2,9 @@ import SwiftUI
 
 // 任务 A4 · 月份切换胶囊（docs/02-DESIGN-SYSTEM.md §6.9）
 // ‹ [12月 ▾] ›：胶囊内用 Menu + 两个 Picker（年 / 月）直接跳转。
-// 放在导航栏左上角；当年只显示「N月」，其它年份显示「yyyy年N月」，给右上角的操作留出位置。
+// 放在导航栏中间（principal，和 ReviewView 一样）：左上角位置只有 80 多 pt，放不下整个胶囊；
+// 当年只显示「N月」，其它年份显示「yyyy年N月」。
+
 
 @MainActor struct MonthPicker: View {
     @Binding private var month: String
@@ -37,8 +39,8 @@ import SwiftUI
                     }
                 }
             } label: {
-                // 只放「裸」Text：加了 padding / frame / contentShape / foregroundStyle，
-                // 系统就取不到菜单标题，导航栏里只剩空白
+                // 标签只放 Text 和文字样式。导航栏里显示空白不是写法问题，是位置太窄被压缩
+                //（UI-03 对照实验：同一个控件放页面里、右上角都正常）
                 Text(labelText)
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()

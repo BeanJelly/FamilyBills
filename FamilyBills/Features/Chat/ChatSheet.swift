@@ -440,7 +440,7 @@ import SwiftUI
         let length = chat.draft.count
         return Group {
             if length > 0 {
-                Text("\(length)/\(chat.maxDraftLength)")
+                Text("\(String(length))/\(String(chat.maxDraftLength))")
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundColor(length > chat.maxDraftLength ? Theme.danger : Theme.textMuted)

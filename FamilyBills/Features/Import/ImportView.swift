@@ -293,7 +293,7 @@ struct ImportView: View {
                 Task { await model.loadFile(url, app) }
             }
         }
-        .confirmationDialog("导入 \(model.importableRows.count) 条？", isPresented: $showConfirm,
+        .confirmationDialog("导入 \(String(model.importableRows.count)) 条？", isPresented: $showConfirm,
                             titleVisibility: .visible) {
             Button("开始导入") {
                 Task { await model.run(app) }
@@ -347,8 +347,8 @@ struct ImportView: View {
                     .font(.footnote)
                     .accessibilityHidden(true)
                 Text(model.formatLabel + " · " + model.fileName
-                     + " · 共 \(model.parseResult?.totalLines ?? 0) 行，可导入 \(model.importableRows.count) 条，"
-                     + "跳过 \(model.parseResult?.skipped ?? 0) 条，净额 " + Money.signed(model.netAmount))
+                     + " · 共 \(String(model.parseResult?.totalLines ?? 0)) 行，可导入 \(String(model.importableRows.count)) 条，"
+                     + "跳过 \(String(model.parseResult?.skipped ?? 0)) 条，净额 " + Money.signed(model.netAmount))
                     .font(.footnote)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
@@ -366,7 +366,7 @@ struct ImportView: View {
                 previewRow(row)
             }
             if model.importableRows.count > 50 {
-                Text("… 仅预览前 50 条，其余 \(model.importableRows.count - 50) 条格式相同")
+                Text("… 仅预览前 50 条，其余 \(String(model.importableRows.count - 50)) 条格式相同")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -464,7 +464,7 @@ struct ImportView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle")
-                        Text("导入 \(model.importableRows.count) 条")
+                        Text("导入 \(String(model.importableRows.count)) 条")
                             .font(.body.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity, minHeight: 40)
@@ -492,9 +492,9 @@ struct ImportView: View {
     }
 
     private var progressLine: String {
-        var text = "正在导入 \(model.progress.done) / \(model.importableRows.count)"
+        var text = "正在导入 \(String(model.progress.done)) / \(String(model.importableRows.count))"
         if model.progress.duplicated > 0 {
-            text += " · 已跳过疑似重复 \(model.progress.duplicated)"
+            text += " · 已跳过疑似重复 \(String(model.progress.duplicated))"
         }
         return text
     }
@@ -555,18 +555,18 @@ struct ImportView: View {
 
     /// 同 Web 端：导入完成：成功 N 条，跳过疑似重复 k 条，失败 j 条（有才显示对应段）
     private var doneTitle: String {
-        var text = "导入完成：成功 \(model.progress.ok) 条"
+        var text = "导入完成：成功 \(String(model.progress.ok)) 条"
         if model.progress.duplicated > 0 {
-            text += "，跳过疑似重复 \(model.progress.duplicated) 条"
+            text += "，跳过疑似重复 \(String(model.progress.duplicated)) 条"
         }
         if model.progress.failed > 0 {
-            text += "，失败 \(model.progress.failed) 条"
+            text += "，失败 \(String(model.progress.failed)) 条"
         }
         return text
     }
 
     private func failureRow(_ failure: ImportFailure) -> some View {
-        Text("第 \(failure.line) 行 · \(failure.note) —— \(failure.reason)")
+        Text("第 \(String(failure.line)) 行 · \(failure.note) —— \(failure.reason)")
             .font(.caption2)
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)

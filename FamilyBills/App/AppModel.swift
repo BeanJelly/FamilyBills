@@ -201,11 +201,11 @@ final class AppModel {
         let outcome = await offlineQueue.replay()
         if outcome.synced > 0 {
             usage.track(.offlineReplay)
-            toast.success("已同步 \(outcome.synced) 笔离线记账")
+            toast.success("已同步 \(String(outcome.synced)) 笔离线记账")
             dataChanged()
         }
         if !outcome.failures.isEmpty {
-            toast.show("有 \(outcome.failures.count) 笔离线记账未能同步，请在账单页处理", style: .warning)
+            toast.show("有 \(String(outcome.failures.count)) 笔离线记账未能同步，请在账单页处理", style: .warning)
         }
     }
 

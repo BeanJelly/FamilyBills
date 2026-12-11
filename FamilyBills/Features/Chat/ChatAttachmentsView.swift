@@ -302,7 +302,7 @@ private func chatFileSize(_ bytes: Int) -> String {
         case .failed:
             return "上传失败"
         case .uploading:
-            return draft.progress >= 0.99 ? "正在保存…" : "上传中 \(Int(draft.progress * 100))%"
+            return draft.progress >= 0.99 ? "正在保存…" : "上传中 \(String(Int(draft.progress * 100)))%"
         }
     }
 }

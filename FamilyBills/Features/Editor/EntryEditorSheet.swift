@@ -348,7 +348,7 @@ import SwiftUI
                     RoundedRectangle(cornerRadius: Theme.chipRadius)
                         .fill(Theme.insetBackground)
                 )
-                Text("\(model.note.count) / 200")
+                Text("\(String(model.note.count)) / 200")
                     .font(.caption2)
                     .foregroundStyle(Theme.textFaint)
             }
@@ -395,6 +395,13 @@ import SwiftUI
         .disabled(model.isSaving || (!model.isTransfer && model.categoryList.isEmpty))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        // 内容会从保存栏下面滚过：底色一直铺到屏幕底边，顶部一条细线。没有底色时按钮像浮在输入框上
+        .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 0.5)
+        }
     }
 
     private func rowLabel(_ title: String, systemImage: String) -> some View {

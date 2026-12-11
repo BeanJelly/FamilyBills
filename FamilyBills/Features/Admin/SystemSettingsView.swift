@@ -445,13 +445,13 @@ struct SystemSettingsView: View {
                 LazyVGrid(columns: usageColumns, spacing: 8) {
                     usageCard(String(usage.families), label: "家庭")
                     usageCard(String(usage.users), label: "用户")
-                    usageCard(String(usage.entries), label: "账目（近 30 天 +\(usage.entriesLast30d)）")
+                    usageCard(String(usage.entries), label: "账目（近 30 天 +\(String(usage.entriesLast30d))）")
                     usageCard(String(usage.chatMessages), label: "聊天消息")
                     usageCard(model.attachmentText, label: "附件存储")
                     usageCard(String(usage.pushSubscriptions), label: "推送订阅")
                     usageCard(String(usage.statements), label: "对账单")
-                    usageCard("\(usage.glm.maxPerFamilyPerWindow) 次/户",
-                              label: "识别额度（窗口已用 \(usage.glm.usedTotal)）")
+                    usageCard("\(String(usage.glm.maxPerFamilyPerWindow)) 次/户",
+                              label: "识别额度（窗口已用 \(String(usage.glm.usedTotal))）")
                 }
             } else {
                 ProgressView()

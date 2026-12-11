@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 任务 B1 · 账单 Tab 首页（移植 LedgerView.vue 列表与工具部分）。
-// 导航栏：MonthPicker / 全部日期胶囊 + 筛选按钮（条件角标）+「…」菜单；
+// 导航栏：中间 = MonthPicker / 全部日期胶囊；右上角 = 筛选按钮（条件角标）+「…」菜单 + 聊天 + 记一笔；
 // 批量管理模式下导航栏切为操作工具栏；列表按日分组（金额排序平铺）。
 
 @MainActor struct LedgerView: View {
@@ -606,10 +606,8 @@ import SwiftUI
                 manageTrailing
             }
         } else {
-            ToolbarItem(placement: .topBarLeading) {
-                principalView
-            }
-            // 【临时实验 UI-03，定因后删除】同一个月份胶囊再放到中间，对比左上角那个是否显示月份文字
+            // 月份胶囊放中间（principal）：放左上角时右侧有 4 个按钮，导航栏只给它 80 多 pt，
+            // 两个箭头占满后文字被挤成空白（UI-03 对照实验的结论）。标题让位给胶囊，底部 Tab 已标明页面
             ToolbarItem(placement: .principal) {
                 principalView
             }

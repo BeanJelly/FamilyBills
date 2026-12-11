@@ -44,6 +44,9 @@
 | 24 | `let t = Task { [weak self] in await self?.foo() }` 的闭包返回类型是 `Void?`，这样的 `t` 存不进 `Task<Void, Never>?`。闭包里写成 `_ = await self?.foo()`。 |
 | 25 | 调用工程里的 async 接口（如 `app.api.data(…)`）必须 `await`；`.frame(alignment:)` 要的是 `Alignment`（`.leading` / `.trailing`），不是 `HorizontalAlignment`；`strokeBorder` 是 `InsettableShape` 的方法，返回形状的属性要声明成 `some InsettableShape`。 |
 | 26 | **SDK 里的名字先查再用**（本工程不能本地编译，写错要等一轮 CI 才知道）：图片属性的键是 `kCGImageProperty*` 一族（宽度 `kCGImagePropertyPixelWidth`），`kCGImageSource*` 一族只有缩略图选项；`HTTPCookieStorage` 删 Cookie 用 `deleteCookie(_:)`。已经编译通过的写法不要顺手改。 |
+| 27 | **字符串里插值整数一律写 `\(String(…))`**（`.count`、年份、笔数……）。`Text("…\(year)…")`、`navigationTitle`、`confirmationDialog` 的字符串都按千分位格式化整数，会显示成「我们的 2,026」。`check_swift.py` 按写法拦：`.count`、`Int(…)`、名字里有 year / count / total / usage / days / line 等。 |
+| 28 | **比一个图标宽的自定义控件放导航栏中间（`ToolbarItem(placement: .principal)`），不放左上角**。右侧有 3–4 个按钮时左上角只有 80 多 pt，`‹ 12月 ›` 这种胶囊会被压扁，文字成空白。中间放了控件，页面标题就不再显示。 |
+| 29 | **多条 `AreaMark` 默认会堆叠**（两位成员的体重面积叠在一起）。每个系列写 `AreaMark(x:y:series: .value("系列", id), stacking: .unstacked)`。 |
 
 ## 2. Swift 6 写法要点（照抄即可，不要发挥）
 
@@ -150,7 +153,7 @@ while !Task.isCancelled {
 **易错点**
 
 * `Decimal`：比较 `<` `==`、加减乘都可直接用；转 `Double` 用 `doubleValue`；**不要** `Decimal(someDouble)`。
-* `String` 拼接里有可选项：先 `?? ""`。`Int` → `String(n)`。
+* `String` 拼接里有可选项：先 `?? ""`。`Int` → `String(n)`；字符串插值里的整数也一样，写成 `\(String(n))`（规则 27）。
 * `onChange(of:) { oldValue, newValue in }`（两个参数）；`.task(id:)` 首次出现也会执行——需要「仅变化时刷新」用 `onChange`。
 * `List` 里不要嵌套 `ScrollView`；长表单用 `Form` + `Section`。
 * **View 结构体里的辅助方法**（`private func` / `private var …: some View`）：所在结构体已标 `@MainActor` 即可；文件级的自由函数若访问 `AppModel` / Model，必须标 `@MainActor func`。

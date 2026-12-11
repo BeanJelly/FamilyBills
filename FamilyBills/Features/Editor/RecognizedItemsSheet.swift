@@ -20,7 +20,7 @@ import SwiftUI
                 .buttonStyle(.plain)
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("识别出 \(items.count) 笔")
+            .navigationTitle("识别出 \(String(items.count)) 笔")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

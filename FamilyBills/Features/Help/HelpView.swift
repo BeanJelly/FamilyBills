@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 任务 A7 · 使用帮助（移植 Web 端 views/HelpView.vue，文案逐字保留）
-// 原生适配：删去「装到主屏幕，开启提醒」一节；「三步上手」去掉键盘快捷键（改为悬浮「＋」）；
+// 原生适配：删去「装到主屏幕，开启提醒」一节；「三步上手」去掉键盘快捷键（改为导航栏右上角的「＋」）；
 // 「功能在哪里」去掉 "/" 聚焦快捷键；「截图识别」改为原生三入口（相册 / 拍照 / 粘贴）；
 // 新增「Face ID 解锁」一节。未登录时由 AuthFlowView 以 Sheet 呈现，登录后是 Route.help。
 
@@ -9,7 +9,6 @@ import SwiftUI
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacing) {
-                MonthMenuExperimentView()
                 stepsCard
                 payerCard
                 whereCard
@@ -26,23 +25,6 @@ import SwiftUI
         }
         .navigationTitle(Route.help.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            // 【临时实验 UI-03，定因后删除】工具栏右上角并排放三种写法，看哪种能显示文字
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu { Text("占位") } label: { Text("12月") }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu { Text("占位") } label: { Text("12月") }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Picker("月", selection: .constant(12)) {
-                    Text("12月").tag(12)
-                }
-                .pickerStyle(.menu)
-            }
-        }
     }
 
     // MARK: - 文本助手
@@ -98,7 +80,7 @@ import SwiftUI
     private var stepsCard: some View {
         PanelCard(title: "三步上手", systemImage: "book", content: {
                 VStack(alignment: .leading, spacing: 9) {
-                    stepRow(1, heading("记一笔") + Text("：点右下角悬浮「＋」，填金额、选分类即可保存；付款人可改选对方，帮对方垫付的账一目了然；截图可点「识别截图」自动填表。"))
+                    stepRow(1, heading("记一笔") + Text("：点右上角的「＋」，填金额、选分类即可保存；付款人可改选对方，帮对方垫付的账一目了然；截图可点「识别截图」自动填表。"))
                     stepRow(2, heading("请家人加入") + Text("：「我的 → 家庭成员与邀请」生成邀请链接，对方打开链接创建账号即可共用这本账；人数上限由管理员在「系统管理」中调整。"))
                     stepRow(3, heading("一起看结果") + Text("：统计页按月看分类排行（点任意分类可看全年走势、环比变化），年底有「年度报告」；资金账户余额和实际对不上时，用账户页的「对账」一键校准。"))
                 }

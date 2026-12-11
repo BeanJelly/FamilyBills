@@ -47,7 +47,7 @@
 | 可展开的筛选面板 | 「筛选」Sheet |
 | 搜索框 + 搜索历史胶囊 | `.searchable` + `.searchSuggestions` |
 | 无限滚动（IntersectionObserver） | `List` 末尾哨兵行 `onAppear` / `.task` 触发下一页 |
-| 右下角悬浮「记一笔」与聊天按钮 | 悬浮液态玻璃按钮（同一 `GlassEffectContainer`） |
+| 右下角悬浮「记一笔」与聊天按钮 | 导航栏右上角的 `AddEntryToolbarButton` / `ChatToolbarButton`（不用悬浮按钮） |
 | 底部导航胶囊 | 系统 `TabView`（Liquid Glass TabBar，下滑收起） |
 | 方向性页面转场 / 边缘右滑返回 | 系统导航转场与边缘返回手势（自动获得） |
 | 打开记账即聚焦金额 | `@FocusState` |

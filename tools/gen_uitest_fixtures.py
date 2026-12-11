@@ -737,8 +737,8 @@ def weights():
             })
     items.sort(key=lambda e: (e["recordedOn"], e["memberId"]), reverse=True)
     profiles = [
-        {"memberId": 1, "heightCm": 175, "gender": "M", "age": 34},
-        {"memberId": 2, "heightCm": 162, "gender": "F", "age": 32},
+        {"memberId": 1, "heightCm": 175, "gender": "MALE", "age": 34},
+        {"memberId": 2, "heightCm": 162, "gender": "FEMALE", "age": 32},
     ]
     return {"items": items, "profiles": profiles}
 

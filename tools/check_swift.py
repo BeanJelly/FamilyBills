@@ -337,6 +337,91 @@ def check_chart_content(code: str, rel: str) -> list[str]:
     return problems
 
 
+# 字符串里直接插值整数：Text("…\(year)…") 这类（LocalizedStringKey）会按千分位格式化，年报页曾显示成「我们的 2,026」。
+# 整数一律写成 \(String(…))。脚本不看类型，只按写法判断「看起来是整数」：
+# .count、Int(…)、名字里有 year / count / total / usage / days / line 这些词。
+INT_SAFE = re.compile(r"String\(|\.formatted\(|Money\.|LedgerDate\.|\bformat\w*\(|\bshort\(")
+CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|\d+")
+INT_WORDS = {
+    "year", "years", "count", "total", "usage", "days", "age", "pct", "version",
+    "line", "lines", "done", "ok", "failed", "duplicated", "skipped", "synced", "deleted",
+    "length", "number", "periods", "rest", "months", "height",
+}
+INT_IDENTS = {"dayofmonth"}
+IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
+    """字符串字面量里的插值：[(行号, 起点下标, 终点下标, 表达式)]。起点是 `\\(` 的反斜杠，终点是配对 `)` 的下一位。
+    跳过注释；插值里的括号正常配对（表达式里可以再有括号）。"""
+    found = []
+    i, n = 0, len(src)
+    line = 1
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            line += src.count("\n", i, j)
+            i = j
+        elif src.startswith('"""', i) or c == '"':
+            triple = src.startswith('"""', i)
+            closing = '"""' if triple else '"'
+            i += 3 if triple else 1
+            while i < n and not src.startswith(closing, i):
+                if src.startswith("\\(", i):
+                    depth, j = 1, i + 2
+                    while j < n and depth:
+                        if src[j] == "(":
+                            depth += 1
+                        elif src[j] == ")":
+                            depth -= 1
+                        j += 1
+                    found.append((line, i, j, src[i + 2:j - 1]))
+                    i = j
+                else:
+                    if src[i] == "\\":
+                        i += 1
+                    if i < n and src[i] == "\n":
+                        line += 1
+                    i += 1
+            i += 3 if triple else 1
+        else:
+            i += 1
+    return found
+
+
+def looks_like_int(expr: str) -> bool:
+    """插值表达式看起来是不是整数（不看类型，只看写法）"""
+    if INT_SAFE.search(expr):
+        return False
+    if ".count" in expr or re.search(r"\bInt\s*\(", expr):
+        return True
+    for name in IDENT.findall(expr):
+        if name.lower() in INT_IDENTS or re.match(r"max[A-Z]", name):
+            return True
+        if any(word.lower() in INT_WORDS for word in CAMEL_WORD.findall(name)):
+            return True
+    return False
+
+
+def check_int_interp(rel: str, raw: str) -> list[str]:
+    problems = []
+    for line, _start, _end, expr in string_interpolations(raw):
+        if looks_like_int(expr):
+            problems.append(
+                f"{rel}:{line}: [WARN] 字符串里直接插值整数 `\\({expr})`：Text / LocalizedStringKey 会加千分位"
+                f"（「我们的 2,026」），请写成 `\\(String(…))`"
+            )
+    return problems
+
+
 def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]:
     problems = []
     for pattern, why in FORBIDDEN:
@@ -353,6 +438,7 @@ def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]
     problems.extend(check_brackets(rel, code))
     problems.extend(check_isolation(code, rel, isolated_types))
     problems.extend(check_chart_content(code, rel))
+    problems.extend(check_int_interp(rel, raw))
     return problems, code
 
 

@@ -64,7 +64,7 @@ struct ReportCardView: View {
             Text("小 家 账 本")
                 .font(.headline)
                 .foregroundColor(Theme.primary)
-            Text("\(year) 年度账单")
+            Text("\(String(year)) 年度账单")
                 .font(.largeTitle.weight(.bold))
                 .foregroundColor(Theme.textHeading)
             Text("两个人的家庭账本 · 记下这一年")
@@ -258,7 +258,7 @@ struct ReportCardView: View {
     // MARK: - 页脚
 
     private var footer: some View {
-        Text("小家账本 · \(year) 年度记录")
+        Text("小家账本 · \(String(year)) 年度记录")
             .font(.caption)
             .foregroundColor(Theme.textMuted)
             .frame(maxWidth: .infinity, alignment: .center)

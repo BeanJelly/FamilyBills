@@ -111,19 +111,19 @@ enum RecurringMath {
     /// 剩余期数的时长描述：月频直接按月折年，周频按每周 7 天折月
     static func remainingDuration(_ item: Recurring, remainingPeriods: Int) -> String {
         if item.frequency == APIConstants.frequencyYearly {
-            return remainingPeriods == 1 ? "约 1 年" : "约 \(remainingPeriods) 年"
+            return remainingPeriods == 1 ? "约 1 年" : "约 \(String(remainingPeriods)) 年"
         }
         if item.frequency == APIConstants.frequencyInterval {
-            return "约 \(remainingPeriods * (item.intervalDays ?? 2)) 天"
+            return "约 \(String(remainingPeriods * (item.intervalDays ?? 2))) 天"
         }
         let months = item.frequency == APIConstants.frequencyWeekly
             ? Int((Double(remainingPeriods) * 7 / 30.4).rounded())
             : remainingPeriods
         let years = months / 12
         let rest = months % 12
-        if years != 0 && rest != 0 { return "约 \(years) 年 \(rest) 个月" }
-        if years != 0 { return "约 \(years) 年" }
-        return "约 \(months) 个月"
+        if years != 0 && rest != 0 { return "约 \(String(years)) 年 \(String(rest)) 个月" }
+        if years != 0 { return "约 \(String(years)) 年" }
+        return "约 \(String(months)) 个月"
     }
 
     /// 还款计划：剩余期次明细（第 paid+1 期起按扣款日升序；超过 200 期截断展示）
@@ -156,11 +156,11 @@ enum RecurringMath {
             let name = weekdayNames.indices.contains(iso) ? weekdayNames[iso] : weekdayNames[0]
             return "每周" + name
         case APIConstants.frequencyYearly:
-            return "每年 \(item.monthOfYear ?? 1) 月 \(item.dayOfMonth ?? 1) 日"
+            return "每年 \(String(item.monthOfYear ?? 1)) 月 \(String(item.dayOfMonth ?? 1)) 日"
         case APIConstants.frequencyInterval:
-            return "每 \(item.intervalDays ?? 2) 天"
+            return "每 \(String(item.intervalDays ?? 2)) 天"
         default:
-            return "每月 \(item.dayOfMonth ?? 1) 日"
+            return "每月 \(String(item.dayOfMonth ?? 1)) 日"
         }
     }
 

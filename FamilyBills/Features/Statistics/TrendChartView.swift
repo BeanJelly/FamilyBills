@@ -56,7 +56,7 @@ private struct SegmentValue: Identifiable {
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel {
                     if let m = value.as(Double.self) {
-                        Text("\(Int(m))月")
+                        Text("\(String(Int(m)))月")
                             .font(.caption2)
                             .foregroundStyle(Theme.textMuted)
                     }

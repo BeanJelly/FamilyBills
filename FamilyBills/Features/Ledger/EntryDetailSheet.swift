@@ -428,11 +428,11 @@ final class EntryDetailModel {
             fieldCell("发生时间", value: model.entry.occurredOn + " " + model.entry.timeText)
             fieldCell(
                 "录入",
-                value: model.entry.createdByNickname + " · " + LedgerDate.timestamp(model.entry.createdAt))
+                value: model.entry.createdByNickname + " · " + LedgerDate.shortStamp(model.entry.createdAt))
             if model.entry.updatedAt != model.entry.createdAt {
                 fieldCell(
                     "修改",
-                    value: model.entry.updatedByNickname + " · " + LedgerDate.timestamp(model.entry.updatedAt))
+                    value: model.entry.updatedByNickname + " · " + LedgerDate.shortStamp(model.entry.updatedAt))
             }
             if !model.entry.noteText.isEmpty {
                 noteCell

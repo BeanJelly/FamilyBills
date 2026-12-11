@@ -12,7 +12,7 @@ enum ReportCardRenderer {
         renderer.scale = 2
         guard let image = renderer.uiImage, let data = image.pngData() else { return nil }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("小家账本_\(year)年度账单.png")
+            .appendingPathComponent("小家账本_\(String(year))年度账单.png")
         do {
             try data.write(to: url, options: .atomic)
         } catch {

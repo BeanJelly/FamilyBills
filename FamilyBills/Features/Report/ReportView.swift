@@ -139,7 +139,7 @@ final class ReportModel {
         isSharing = true
         defer { isSharing = false }
         if let url = ReportCardRenderer.render(report: report, year: year) {
-            sharedFile = ReportShareFile(fileName: "小家账本_\(year)年度账单.png", url: url)
+            sharedFile = ReportShareFile(fileName: "小家账本_\(String(year))年度账单.png", url: url)
         } else {
             app.toast.show("当前设备无法生成图片")
         }
@@ -281,10 +281,10 @@ struct ReportView: View {
 
     private var hero: some View {
         VStack(spacing: 6) {
-            Text("我们的 \(model.year)")
+            Text("我们的 \(String(model.year))")
                 .font(.largeTitle.weight(.bold))
                 .foregroundColor(Theme.textHeading)
-            Text(model.isCurrentYear ? "截至 \(model.currentMonthNumber) 月" : "全年记录")
+            Text(model.isCurrentYear ? "截至 \(String(model.currentMonthNumber)) 月" : "全年记录")
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
@@ -295,13 +295,13 @@ struct ReportView: View {
     private func deltasRow(_ deltas: ReportYearDeltas) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: 6) {
-                Text("较 \(model.year - 1) 年：")
+                Text("较 \(String(model.year - 1)) 年：")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                 deltaChips(deltas)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("较 \(model.year - 1) 年：")
+                Text("较 \(String(model.year - 1)) 年：")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                 HStack(alignment: .center, spacing: 6) {
@@ -405,43 +405,41 @@ struct ReportView: View {
 
     private var monthsPanel: some View {
         let peak = model.maxMonthExpense
-        return PanelCard(title: "月度节奏", caption: "1–12 月收支对比") {
+        return PanelCard(title: "月度节奏", caption: "1–12 月支出") {
             HStack(alignment: .bottom, spacing: 6) {
                 ForEach(model.monthBars) { bar in
                     monthBarColumn(bar, peak: peak)
                 }
             }
             .frame(maxWidth: .infinity)
+            // 12 根柱子太窄，柱顶放不下金额：最高的月份写在柱子下面
+            if let top = model.monthBars.first(where: { $0.expense == peak }) {
+                Text("最高 " + String(top.month) + " 月 · ¥" + Money.compact(top.expense))
+                    .privacyRedacted()
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private func monthBarColumn(_ bar: ReportMonthBar, peak: Decimal) -> some View {
         let ratio = peak > 0 ? bar.expense.doubleValue / peak.doubleValue : 0
         let isPeak = bar.expense == peak && bar.expense > 0
-        return VStack(spacing: 4) {
-            Text(bar.expense > 0 ? "¥" + Money.compact(bar.expense) : " ").privacyRedacted()
+        return VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(isPeak ? Theme.primaryDark : Theme.primary.opacity(0.38))
+                .frame(height: max(ratio * 110, bar.expense > 0 ? 6 : 2))
+            Text(String(bar.month))
                 .font(.caption2)
                 .monospacedDigit()
                 .foregroundColor(isPeak ? Theme.primaryDark : Theme.textSecondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .frame(height: 14)
-            RoundedRectangle(cornerRadius: 3)
-                .fill(isPeak ? Theme.primaryDark : Theme.primary.opacity(0.38))
-                .frame(height: max(ratio * 84, bar.expense > 0 ? 6 : 2))
-            Text(String(bar.month) + "月")
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundColor(Theme.textSecondary)
-            Text(isPeak ? "全年最高" : " ")
-                .font(.caption2)
-                .foregroundColor(Theme.primaryDark)
-                .lineLimit(1)
-                .frame(height: 13)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(bar.month)月支出 ¥\(Money.format(bar.expense))" + (isPeak ? "，全年最高" : ""))
+        .accessibilityLabel(String(bar.month) + "月支出 ¥" + Money.format(bar.expense) + (isPeak ? "，全年最高" : ""))
     }
 
     // MARK: - 钱花在哪里（TOP5）
@@ -665,7 +663,7 @@ struct ReportView: View {
     // MARK: - 页脚
 
     private var footer: some View {
-        Text("小家账本 · \(model.year) 年度记录")
+        Text("小家账本 · \(String(model.year)) 年度记录")
             .font(.caption)
             .foregroundColor(Theme.textFaint)
             .frame(maxWidth: .infinity, alignment: .center)

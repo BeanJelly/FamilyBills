@@ -16,7 +16,9 @@ import SwiftUI
             .navigationTitle("收支统计")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { principalPicker }
+                // 放中间（principal）：左上角位置太窄，胶囊里的文字会被挤成空白
+                ToolbarItem(placement: .principal) { principalPicker }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     // 更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
                     HStack(spacing: 0) {
@@ -183,8 +185,8 @@ import SwiftUI
 
     private var dimensionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            StatSegmentControl(items: ["按月", "按年", "自定义"], selection: modeIndexBinding)
-            StatSegmentControl(items: scopeLabels, selection: scopeIndexBinding)
+            StatSegmentControl(items: ["按月", "按年", "自定义"], fillsWidth: true, selection: modeIndexBinding)
+            StatSegmentControl(items: scopeLabels, fillsWidth: true, selection: scopeIndexBinding)
             if model.mode == .custom {
                 DateField("开始", date: customStartBinding, in: customStartRange)
                 DateField("结束", date: customEndBinding, in: customEndRange)
@@ -995,6 +997,8 @@ import SwiftUI
 /// 统计页分段（周期 / 维度 / 趋势视图）：inset 底 + 选中白底胶囊（同 Web statistics-seg）
 @MainActor struct StatSegmentControl: View {
     let items: [String]
+    /// true：每一段等分、撑满整行（维度卡）；false：按文字宽度排（趋势卡的「总量 / 结构」）
+    var fillsWidth = false
     @Binding var selection: Int
 
     var body: some View {
@@ -1015,7 +1019,7 @@ import SwiftUI
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(isSelected ? Theme.panel : Color.clear)
                         )
-                        .frame(minHeight: 30)
+                        .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 30)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

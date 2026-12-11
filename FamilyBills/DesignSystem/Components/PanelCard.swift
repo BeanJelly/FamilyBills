@@ -84,7 +84,7 @@ import SwiftUI
         .animation(.snappy, value: clamped)
         .accessibilityElement()
         .accessibilityLabel("进度")
-        .accessibilityValue("\(Int((clamped * 100).rounded()))%")
+        .accessibilityValue("\(String(Int((clamped * 100).rounded())))%")
     }
 }
 

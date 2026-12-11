@@ -492,7 +492,7 @@ struct WeightSettingsView: View {
 
     private var profileSummary: String {
         if let profile = myProfile {
-            return "\(profile.heightCm)cm · " + (profile.gender == "MALE" ? "男" : "女") + " · \(profile.age) 岁"
+            return "\(String(profile.heightCm))cm · " + (profile.gender == "MALE" ? "男" : "女") + " · \(String(profile.age)) 岁"
         }
         return "去设置，解锁体脂率"
     }
@@ -642,13 +642,16 @@ struct WeightSettingsView: View {
         }
     }
 
-    /// 配方 (b)：面积渐变 + 折线 + 数据点；缺失日直接跳过（同 Web 的 connectNulls）
+    /// 配方 (b)：面积渐变 + 折线 + 数据点；缺失日直接跳过（同 Web 的 connectNulls）；每位成员一个系列，面积不堆叠
     private func trendChart(dates: [String]) -> some View {
         Chart {
             ForEach(chartSeries) { series in
                 ForEach(series.points, id: \.index) { point in
+                    // AreaMark 默认堆叠：两位成员的面积会叠在一起。按成员分成不同的系列，并且不堆叠
                     AreaMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value.doubleValue))
+                             y: .value("体重", point.value.doubleValue),
+                             series: .value("成员", series.memberID),
+                             stacking: .unstacked)
                         .interpolationMethod(.catmullRom)
                         .foregroundStyle(.linearGradient(
                             colors: [series.color.opacity(0.25), .clear],
@@ -725,7 +728,7 @@ struct WeightSettingsView: View {
 
     private var historyCard: some View {
         let history = model.items.sorted { $0.recordedOn > $1.recordedOn }
-        return PanelCard(title: "明细", caption: "\(history.count) 条") {
+        return PanelCard(title: "明细", caption: "\(String(history.count)) 条") {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(history) { item in
                     historyRow(item)

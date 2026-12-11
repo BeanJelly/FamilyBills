@@ -145,7 +145,7 @@ struct TagsSettingsView: View {
             Button("取消", role: .cancel) { deleting = nil }
         } message: {
             if let deleting {
-                Text("将从 \(deleting.usage) 笔账目的备注里摘除 #\(deleting.name)（账目本身不受影响）。")
+                Text("将从 \(String(deleting.usage)) 笔账目的备注里摘除 #\(deleting.name)（账目本身不受影响）。")
             }
         }
     }
@@ -163,7 +163,7 @@ struct TagsSettingsView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.textHeading)
                         .lineLimit(1)
-                    Text("\(item.usage) 笔账目")
+                    Text("\(String(item.usage)) 笔账目")
                         .font(.caption)
                         .foregroundStyle(Theme.textMuted)
                 }

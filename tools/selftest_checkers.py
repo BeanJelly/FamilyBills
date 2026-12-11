@@ -146,6 +146,27 @@ eq("闭包有多条语句 / 直接赋给属性 → 不报", scan(
     "func f() {\n    streamTask = Task { [weak self] in\n        await self?.run()\n    }\n"
     "    let task = Task { [weak self] in\n        await self?.run()\n        self?.clear()\n    }\n}\n"), [])
 
+# ---- check_swift.check_int_interp（字符串里直接插值整数会带千分位：「我们的 2,026」）----
+
+
+def interp(src):
+    return sw.check_int_interp("t.swift", src)
+
+
+eq("Text 插值年份 → 报", len(interp('Text("我们的 \\(model.year)")\n')), 1)
+eq("较去年（表达式）→ 报", len(interp('Text("较 \\(model.year - 1) 年：")\n')), 1)
+eq("包了 String → 不报", interp('Text("我们的 \\(String(model.year))")\n'), [])
+eq(".count → 报", len(interp('Text("\\(items.count) 条")\n')), 1)
+eq("同一行两处 → 报两条", len(interp('Text("\\(count) / \\(model.maxMembers) 位成员")\n')), 2)
+eq("Int(…) → 报", len(interp('Text("\\(Int(x * 100))%")\n')), 1)
+eq("camelCase 里的 total / max… → 报", len(interp('f("\\(usage.usedTotal) · \\(usage.glm.maxPerFamilyPerWindow)")\n')), 2)
+eq("金额 / 日期 / 已格式化 → 不报", interp('Text("¥\\(Money.format(x)) \\(date.formatted()) \\(LedgerDate.today()) \\(String(n))")\n'), [])
+eq("纯字符串表达式 → 不报", interp('Text("\\(entry.name) · \\(sort.rawValue)")\n'), [])
+eq("注释里的不算", interp('// Text("\\(year)")\n'), [])
+eq("字符串外面的括号不算", interp("f(year, count)\n"), [])
+eq("插值里带括号的表达式", len(interp('Text("\\(model.importableRows.count - 50) 条")\n')), 1)
+eq("多行字符串里的也算", len(interp('Text("""\n共 \\(total) 条\n""")\n')), 1)
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

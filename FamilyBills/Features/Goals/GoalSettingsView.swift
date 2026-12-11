@@ -350,7 +350,7 @@ struct GoalSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
                     MoneyText(goal.targetAmount, showsCurrency: true, font: .subheadline)
-                    Text("\(Int(progressPct(goal).rounded()))%")
+                    Text("\(String(Int(progressPct(goal).rounded())))%")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
@@ -414,7 +414,7 @@ struct GoalSettingsView: View {
                     toggleHistory(goal)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("存入历史（\(contributions.count)）")
+                        Text("存入历史（\(String(contributions.count))）")
                         Image(systemName: "chevron.down")
                             .font(.caption2)
                             .rotationEffect(.degrees(historyOpen.contains(goal.id) ? 180 : 0))
@@ -532,7 +532,7 @@ struct GoalSettingsView: View {
     @ViewBuilder
     private func archivedSection() -> some View {
         if !model.archivedGoals.isEmpty {
-            Text("已归档（\(model.archivedGoals.count)）")
+            Text("已归档（\(String(model.archivedGoals.count))）")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.textMuted)
                 .padding(.top, 4)
@@ -610,7 +610,7 @@ struct GoalSettingsView: View {
             dateText = "目标日期 " + targetOn
         }
         if days >= 0 {
-            return dateText + " · 还有 \(days) 天"
+            return dateText + " · 还有 \(String(days)) 天"
         }
         return dateText + " · 已到期"
     }

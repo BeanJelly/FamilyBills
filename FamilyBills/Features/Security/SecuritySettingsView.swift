@@ -169,10 +169,10 @@ final class SecurityModel {
             let result = try await app.services.backup.importBackup(json: data)
             var message = "已恢复：账目 \(result.entries)、转账 \(result.transfers)、分类 \(result.categories)、账户 \(result.accounts)、预算 \(result.budgets)、周期 \(result.recurring)、体重 \(result.weights)"
             if result.skippedExisting > 0 {
-                message += "、已存在跳过 \(result.skippedExisting)"
+                message += "、已存在跳过 \(String(result.skippedExisting))"
             }
             if result.skippedFuzzy > 0 {
-                message += "、备注有改动视为同一笔 \(result.skippedFuzzy)"
+                message += "、备注有改动视为同一笔 \(String(result.skippedFuzzy))"
             }
             app.usage.track(.backupImport)
             app.dataChanged()

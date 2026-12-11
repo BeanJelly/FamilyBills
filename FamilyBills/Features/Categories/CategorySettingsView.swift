@@ -124,7 +124,7 @@ struct CategorySettingsView: View {
                 Text(type == .expense ? "支出分类" : "收入分类")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.textHeading)
-                Text("\(list.count) 个")
+                Text("\(String(list.count)) 个")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
             }

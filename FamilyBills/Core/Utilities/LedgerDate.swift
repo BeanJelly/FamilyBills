@@ -117,7 +117,7 @@ enum LedgerDate {
 
     /// "2026 年 12 月"
     static func monthLabel(_ month: String) -> String {
-        "\(year(of: month)) 年 \(monthNumber(of: month)) 月"
+        "\(String(year(of: month))) 年 \(String(monthNumber(of: month))) 月"
     }
 
     /// "HH:mm:ss" → "HH:mm"；nil / 空 → ""
@@ -139,6 +139,13 @@ enum LedgerDate {
     /// 设备本地时区 "2026/11/16 09:12:33"
     static func timestamp(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: Locale(identifier: "zh_CN")))
+    }
+
+    /// 录入 / 修改时间的简短展示（上海时区）：今年 → "12-11 14:06"，其它年份 → "2024-05-06 10:22"
+    static func shortStamp(_ date: Date) -> String {
+        let parts = calendar(shanghai).dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let text = two(parts.month ?? 0) + "-" + two(parts.day ?? 0) + " " + two(parts.hour ?? 0) + ":" + two(parts.minute ?? 0)
+        return parts.year == currentYear() ? text : String(parts.year ?? 0) + "-" + text
     }
 
     // MARK: - 解析与转换
