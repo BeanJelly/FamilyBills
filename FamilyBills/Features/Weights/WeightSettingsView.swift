@@ -318,14 +318,14 @@ struct WeightSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 metricCell("起始", value: Money.compact(summary.start))
                 metricCell("当前", value: Money.compact(summary.current),
-                           detail: summary.currentOn.suffix(5))
+                           detail: String(summary.currentOn.suffix(5)))
                 fatCell(summary)
             }
         } else {
             HStack(alignment: .top, spacing: 12) {
                 metricCell("起始", value: Money.compact(summary.start))
                 metricCell("当前", value: Money.compact(summary.current),
-                           detail: summary.currentOn.suffix(5))
+                           detail: String(summary.currentOn.suffix(5)))
                 fatCell(summary)
             }
         }
