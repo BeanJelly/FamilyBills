@@ -1,9 +1,26 @@
 import SwiftUI
 
-// 任务 B4 · 全年记账热力图（周一起始的周列 + 5 档色阶 + 少…多图例）。
-// 单个 Canvas 绘制全年 ~370 格（原来是一格一个 RoundedRectangle + 一个手势），
-// 色阶在 StatisticsModel 建网格时预计算（cell.level），渲染零 Decimal 除法；
-// 点击用 SpatialTapGesture + 坐标换算 O(1) 命中，选中金额走缓存，不再 flatMap 全网格查找。
+// 任务 B4 · 全年记账热力图（Apple 健康风双行全年矩阵：上半年 1–6 月 + 下半年 7–12 月）。
+// 全宽自适应铺满卡片（不再横向滚动，由 Canvas 尺寸直接排布），自带月份刻度与周几标注；
+// 顶部健康风大字摘要随点按格子联动，点击用 SpatialTapGesture + 布局缓存 O(1) 命中。
+
+/// 单个半年的网格切片与布局缓存（Canvas 绘制与点击命中共用）
+private struct HeatmapHalf {
+    let weeks: [[HeatCell]]
+    let monthRange: ClosedRange<Int>
+}
+
+private final class HeatmapHitBox {
+    struct HalfMetrics {
+        let originX: CGFloat
+        let originY: CGFloat
+        let cellSize: CGFloat
+        let stride: CGFloat
+        let half: HeatmapHalf
+    }
+
+    var halves: [HalfMetrics] = []
+}
 
 @MainActor struct HeatmapView: View {
     /// 全年周历网格（周一起始的周列，全年；level 已预计算）
@@ -14,60 +31,30 @@ import SwiftUI
     @State private var selectedDate: String?
     /// 选中格子的支出（点选时记下，避免渲染时再遍历网格找）
     @State private var selectedExpense: Decimal = 0
+    @State private var hitBox = HeatmapHitBox()
 
-    private let cellSize: CGFloat = 13
-    private let cellGap: CGFloat = 3.5
+    private let weekdayGutter: CGFloat = 18
+    private let monthLabelHeight: CGFloat = 15
+    private let cellGap: CGFloat = 2.5
+    private let halfGap: CGFloat = 14
+    private let maxCellSize: CGFloat = 10.5
+    private let minCellSize: CGFloat = 6
 
-    /// 步长 = 格子 + 间距
-    private var stride: CGFloat { cellSize + cellGap }
-    private var canvasWidth: CGFloat {
-        CGFloat(grid.count) * stride - cellGap
-    }
+    /// 预留足够容纳最大格子尺寸的双行高度（10.5×7 + 2.5×6 + 15 = 103.5，两行 + 14 间距 = 221）
     private var canvasHeight: CGFloat {
-        7 * stride - cellGap
+        let rowHeight = monthLabelHeight + 7 * maxCellSize + 6 * cellGap
+        return rowHeight * 2 + halfGap
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Canvas { context, _ in
-                    for (weekIndex, week) in grid.enumerated() {
-                        for (dayIndex, cell) in week.enumerated() {
-                            guard cell.inYear else { continue }
-                            let rect = CGRect(
-                                x: CGFloat(weekIndex) * stride,
-                                y: CGFloat(dayIndex) * stride,
-                                width: cellSize,
-                                height: cellSize
-                            )
-                            let path = Path(roundedRect: rect, cornerRadius: 3)
-                            context.fill(path, with: .color(Theme.insetBackground))
-                            if cell.level > 0 {
-                                context.fill(path, with: .color(cellColor(cell.level)))
-                            }
-                            // 选中格子：细描边高亮
-                            if selectedDate == cell.date {
-                                context.stroke(path, with: .color(Theme.textHeading), lineWidth: 1)
-                            }
-                        }
-                    }
-                }
-                .frame(width: canvasWidth, height: canvasHeight)
-                .padding(.bottom, 2)
-                .contentShape(Rectangle())
-                .gesture(
-                    SpatialTapGesture().onEnded { value in
-                        handleTap(value.location)
-                    }
-                )
-            }
-            if let selected = selectedDate {
-                selectedLine(selected)
-            }
+        let stats = summaryStats
+        let halves = splitHalves
+        return VStack(alignment: .leading, spacing: 10) {
+            highlightHeader(stats: stats)
+            matrixCanvas(halves: halves)
             legend
         }
         .onChange(of: grid) { _, _ in
-            // 数据换了（翻年 / 维度切换）：选中格失效
             selectedDate = nil
             selectedExpense = 0
         }
@@ -76,57 +63,275 @@ import SwiftUI
         .accessibilityLabel("\(String(year)) 年记账热力图，全年支出 ¥" + Money.format(totalExpense))
     }
 
-    // MARK: - 点击命中
+    // MARK: - 顶部健康风摘要
 
-    /// (x, y) → (周列, 星期行)，O(1)；点到间距 / 年外格子忽略
-    private func handleTap(_ location: CGPoint) {
-        let weekIndex = Int(location.x / stride)
-        let dayIndex = Int(location.y / stride)
-        guard weekIndex >= 0, weekIndex < grid.count else { return }
-        let week = grid[weekIndex]
-        guard dayIndex >= 0, dayIndex < week.count else { return }
-        let cell = week[dayIndex]
-        guard cell.inYear else { return }
-        if selectedDate == cell.date {
-            selectedDate = nil
-            selectedExpense = 0
+    private func highlightHeader(stats: (activeDays: Int, peak: Decimal)) -> some View {
+        let isSelected = selectedDate != nil
+        let kicker = selectedDate ?? "\(String(year)) 年每日支出"
+        let heroAmount = isSelected ? selectedExpense : totalExpense
+        let heroColor: Color = isSelected
+            ? (selectedExpense > 0 ? Theme.primary : Theme.textMuted)
+            : Theme.textHeading
+
+        let subline: String
+        if isSelected {
+            if selectedExpense > 0 && totalExpense > 0 {
+                let share = (selectedExpense / totalExpense * 100).doubleValue
+                subline = "占全年支出 \(String(format: "%.1f", share))%"
+            } else {
+                subline = "当天无支出记录"
+            }
+        } else if stats.activeDays > 0 {
+            let avg = totalExpense / Decimal(stats.activeDays)
+            subline = "有账日均 ¥" + Money.format(avg) + " · 单日最高 ¥" + Money.format(stats.peak)
         } else {
-            selectedDate = cell.date
-            selectedExpense = cell.expense
+            subline = "点击格子查看单日支出"
+        }
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(kicker)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                Spacer(minLength: 8)
+                if isSelected {
+                    Button {
+                        withAnimation(.snappy) {
+                            selectedDate = nil
+                            selectedExpense = 0
+                        }
+                    } label: {
+                        Text("看全年")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(Theme.primary)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("记账 \(String(stats.activeDays)) 天")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                }
+            }
+
+            Text("¥" + Money.format(heroAmount))
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+                .foregroundColor(heroColor)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .privacyRedacted()
+
+            Text(subline)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .privacyRedacted()
         }
     }
 
-    /// 5 档色阶：1–3 档为 primary 以 25/50/75% 叠在 insetBackground 上，第 4 档 = primaryDark
+    // MARK: - 双行全年矩阵 Canvas
+
+    private func matrixCanvas(halves: [HeatmapHalf]) -> some View {
+        Canvas { context, size in
+            let maxCols = Swift.max(halves.map(\.weeks.count).max() ?? 26, 1)
+            let availableWidth = Swift.max(size.width - weekdayGutter, 100)
+            let rawCell = (availableWidth - CGFloat(maxCols - 1) * cellGap) / CGFloat(maxCols)
+            let cellSize = Swift.min(Swift.max(rawCell, minCellSize), maxCellSize)
+            let step = cellSize + cellGap
+            let blockHeight = monthLabelHeight + 7 * cellSize + 6 * cellGap
+            let totalHeight = blockHeight * CGFloat(halves.count) + halfGap * CGFloat(Swift.max(halves.count - 1, 0))
+            let startY = Swift.max((size.height - totalHeight) / 2, 0)
+
+            var recorded: [HeatmapHitBox.HalfMetrics] = []
+            for (halfIndex, half) in halves.enumerated() {
+                let topY = startY + CGFloat(halfIndex) * (blockHeight + halfGap)
+                let gridTopY = topY + monthLabelHeight
+                drawHalf(
+                    context: &context,
+                    half: half,
+                    originX: weekdayGutter,
+                    labelY: topY,
+                    gridTopY: gridTopY,
+                    cellSize: cellSize,
+                    step: step
+                )
+                recorded.append(HeatmapHitBox.HalfMetrics(
+                    originX: weekdayGutter,
+                    originY: gridTopY,
+                    cellSize: cellSize,
+                    stride: step,
+                    half: half
+                ))
+            }
+            hitBox.halves = recorded
+        }
+        .frame(height: canvasHeight)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            SpatialTapGesture().onEnded { value in
+                handleTap(value.location)
+            }
+        )
+    }
+
+    private func drawHalf(
+        context: inout GraphicsContext,
+        half: HeatmapHalf,
+        originX: CGFloat,
+        labelY: CGFloat,
+        gridTopY: CGFloat,
+        cellSize: CGFloat,
+        step: CGFloat
+    ) {
+        // 左侧星期标注：稀疏标出一 / 三 / 五 / 日，清爽不拥挤
+        let weekdayMarks: [(row: Int, label: String)] = [
+            (0, "一"), (2, "三"), (4, "五"), (6, "日")
+        ]
+        for mark in weekdayMarks {
+            let text = Text(mark.label)
+                .font(.system(size: 9))
+                .foregroundColor(Theme.textMuted)
+            let y = gridTopY + CGFloat(mark.row) * step + cellSize / 2
+            context.draw(text, at: CGPoint(x: originX - 5, y: y), anchor: UnitPoint(x: 1, y: 0.5))
+        }
+
+        // 顶部月份标注：对齐每个月首次出现的周列
+        var labeledMonths: Set<Int> = []
+        var lastLabelX: CGFloat = -100
+        for (weekIndex, week) in half.weeks.enumerated() {
+            if let firstMonth = week.first(where: { isCellActive($0, in: half.monthRange) })
+                .map({ monthOf($0.date) }),
+               !labeledMonths.contains(firstMonth) {
+                labeledMonths.insert(firstMonth)
+                let x = originX + CGFloat(weekIndex) * step
+                if x - lastLabelX >= 22 {
+                    let text = Text("\(String(firstMonth))月")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(Theme.textMuted)
+                    context.draw(text, at: CGPoint(x: x, y: labelY + monthLabelHeight / 2 - 1),
+                                 anchor: UnitPoint(x: 0, y: 0.5))
+                    lastLabelX = x
+                }
+            }
+        }
+
+        // 格子矩阵
+        let radius = Swift.min(cellSize * 0.28, 2.8)
+        for (weekIndex, week) in half.weeks.enumerated() {
+            for (dayIndex, cell) in week.enumerated() {
+                guard isCellActive(cell, in: half.monthRange) else { continue }
+                let rect = CGRect(
+                    x: originX + CGFloat(weekIndex) * step,
+                    y: gridTopY + CGFloat(dayIndex) * step,
+                    width: cellSize,
+                    height: cellSize
+                )
+                let path = Path(roundedRect: rect, cornerRadius: radius)
+                context.fill(path, with: .color(Theme.insetBackground))
+                if cell.level > 0 {
+                    context.fill(path, with: .color(cellColor(cell.level)))
+                }
+                if selectedDate == cell.date {
+                    let ring = Path(roundedRect: rect.insetBy(dx: -0.5, dy: -0.5), cornerRadius: radius + 0.5)
+                    context.stroke(ring, with: .color(Theme.textHeading), lineWidth: 1.5)
+                }
+            }
+        }
+    }
+
+    // MARK: - 点击命中
+
+    private func handleTap(_ location: CGPoint) {
+        for metrics in hitBox.halves {
+            let localX = location.x - metrics.originX
+            let localY = location.y - metrics.originY
+            guard localX >= 0, localY >= 0 else { continue }
+            let weekIndex = Int(localX / metrics.stride)
+            let dayIndex = Int(localY / metrics.stride)
+            guard weekIndex >= 0, weekIndex < metrics.half.weeks.count else { continue }
+            let week = metrics.half.weeks[weekIndex]
+            guard dayIndex >= 0, dayIndex < week.count else { continue }
+            let cell = week[dayIndex]
+            guard isCellActive(cell, in: metrics.half.monthRange) else { continue }
+            if selectedDate == cell.date {
+                selectedDate = nil
+                selectedExpense = 0
+            } else {
+                selectedDate = cell.date
+                selectedExpense = cell.expense
+            }
+            return
+        }
+    }
+
+    // MARK: - 数据切片与派生
+
+    private var splitHalves: [HeatmapHalf] {
+        let firstHalfRange = 1...6
+        let secondHalfRange = 7...12
+        let firstWeeks = grid.filter { week in
+            week.contains { isCellActive($0, in: firstHalfRange) }
+        }
+        let secondWeeks = grid.filter { week in
+            week.contains { isCellActive($0, in: secondHalfRange) }
+        }
+        return [
+            HeatmapHalf(weeks: firstWeeks, monthRange: firstHalfRange),
+            HeatmapHalf(weeks: secondWeeks, monthRange: secondHalfRange),
+        ]
+    }
+
+    private var summaryStats: (activeDays: Int, peak: Decimal) {
+        var active = 0
+        var peak = Decimal(0)
+        for week in grid {
+            for cell in week where cell.inYear && cell.expense > 0 {
+                active += 1
+                if cell.expense > peak {
+                    peak = cell.expense
+                }
+            }
+        }
+        return (active, peak)
+    }
+
+    private func isCellActive(_ cell: HeatCell, in monthRange: ClosedRange<Int>) -> Bool {
+        cell.inYear && monthRange.contains(monthOf(cell.date))
+    }
+
+    /// yyyy-MM-dd → 月份整数（1–12）
+    private func monthOf(_ date: String) -> Int {
+        guard date.count >= 7 else { return 0 }
+        let start = date.index(date.startIndex, offsetBy: 5)
+        let end = date.index(start, offsetBy: 2)
+        return Int(date[start..<end]) ?? 0
+    }
+
+    /// 5 档单色阶：1–3 档为品牌绿 24/48/74% 叠在 insetBackground 上，第 4 档 = primaryDark
     private func cellColor(_ level: Int) -> Color {
         switch level {
-        case 1: return Theme.primary.opacity(0.25)
-        case 2: return Theme.primary.opacity(0.5)
-        case 3: return Theme.primary.opacity(0.75)
+        case 1: return Theme.primary.opacity(0.24)
+        case 2: return Theme.primary.opacity(0.48)
+        case 3: return Theme.primary.opacity(0.74)
         case 4: return Theme.primaryDark
         default: return Color.clear
         }
-    }
-
-    private func selectedLine(_ date: String) -> some View {
-        Text("\(date)：¥" + Money.format(selectedExpense))
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundColor(Theme.textSecondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                Capsule().fill(Theme.insetBackground)
-            )
-            .privacyRedacted()
     }
 
     // MARK: - 图例
 
     private var legend: some View {
         HStack(spacing: 4) {
+            if selectedDate == nil {
+                Text("点击格子看单日支出")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+            }
             Spacer(minLength: 0)
             Text("少")
                 .font(.caption2)
@@ -140,14 +345,13 @@ import SwiftUI
         }
     }
 
-    /// 与格子一致的色样（insetBackground 底 + 主色叠加）
     private func swatch(_ level: Int) -> some View {
-        RoundedRectangle(cornerRadius: 3)
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
             .fill(Theme.insetBackground)
             .overlay(
-                RoundedRectangle(cornerRadius: 3)
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                     .fill(cellColor(level))
             )
-            .frame(width: cellSize, height: cellSize)
+            .frame(width: 9.5, height: 9.5)
     }
 }

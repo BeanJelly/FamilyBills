@@ -1,8 +1,7 @@
 import SwiftUI
 
-// 任务 B4 · 资金流向桑基图（Canvas 自绘：三列节点 + Path 贝塞尔色带）。
-// 收入列 → 账户列 → 支出列；色带按来源列着色（收入 income / 账户 primaryDark / 支出 primary），
-// 0.3 透明度；点色带显示「来源 → 目标：¥x」。
+// 任务 B4 · 资金流向桑基图（Canvas 自绘：列标题 + 胶囊节点 + 来源→目标渐变贝塞尔色带）。
+// 收入列 → 账户列 → 支出列；选中色带时高亮相连节点并淡化其余路径，支持复点取消与触觉反馈。
 
 /// 桑基布局：节点列与色带（Canvas 渲染与命中测试共用）
 struct FundFlowLayout {
@@ -18,13 +17,16 @@ struct FundFlowLayout {
 
     struct Ribbon {
         let linkIndex: Int
+        let sourceName: String
+        let targetName: String
         let startX: CGFloat
         let startYTop: CGFloat
         let startYBottom: CGFloat
         let endX: CGFloat
         let endYTop: CGFloat
         let endYBottom: CGFloat
-        let color: Color
+        let sourceColor: Color
+        let targetColor: Color
 
         func path() -> Path {
             let midX = (startX + endX) / 2
@@ -72,17 +74,27 @@ private final class FundFlowLayoutBox {
     @State private var selectedLinkIndex: Int?
     @State private var layoutBox = FundFlowLayoutBox()
 
-    private let nodeWidth: CGFloat = 10
+    private let nodeWidth: CGFloat = 8
     private let nodeGap: CGFloat = 10
-    private let canvasHeight: CGFloat = 280
+    private let headerHeight: CGFloat = 22
+    private let canvasHeight: CGFloat = 296
+    private let columnTitles = ["收入", "账户", "支出"]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             canvas
             if let index = selectedLinkIndex, flow.links.indices.contains(index) {
                 selectedLine(flow.links[index])
+            } else {
+                Text("点按任意流向色带查看金额详情")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
             }
         }
+        .onChange(of: flow) { _, _ in
+            selectedLinkIndex = nil
+        }
+        .sensoryFeedback(.selection, trigger: selectedLinkIndex)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(String(year)) 年资金流向图：收入分类流向账户，账户流向支出分类")
     }
@@ -92,34 +104,76 @@ private final class FundFlowLayoutBox {
     private var canvas: some View {
         Canvas { context, size in
             let layout = cachedLayout(width: size.width, height: size.height)
+
+            // 顶部三列小标题（对齐节点列中心）
+            for (index, title) in columnTitles.enumerated() where columnXs.indices.contains(index) {
+                let titleText = Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(Theme.textMuted)
+                context.draw(
+                    titleText,
+                    at: CGPoint(x: size.width * columnXs[index], y: headerHeight / 2),
+                    anchor: .center
+                )
+            }
+
+            let activeRibbon = selectedLinkIndex.flatMap { selected in
+                layout.ribbons.first(where: { $0.linkIndex == selected })
+            }
+
+            // 渐变贝塞尔色带（来源列颜色平滑过渡到目标列颜色）
             for (index, ribbon) in layout.ribbons.enumerated() {
-                // 选中色带高亮，其余降暗；未选择时统一中等透明度
                 let alpha: CGFloat
                 if let selected = selectedLinkIndex {
-                    alpha = ribbon.linkIndex == selected ? 0.62 : 0.18
+                    alpha = ribbon.linkIndex == selected ? 0.65 : 0.08
                 } else {
-                    alpha = 0.32
+                    alpha = 0.26
                 }
-                context.fill(layoutBox.ribbonPaths[index], with: .color(ribbon.color.opacity(alpha)))
+                let gradient = Gradient(colors: [
+                    ribbon.sourceColor.opacity(alpha),
+                    ribbon.targetColor.opacity(alpha),
+                ])
+                let shading = GraphicsContext.Shading.linearGradient(
+                    gradient,
+                    startPoint: CGPoint(x: ribbon.startX, y: 0),
+                    endPoint: CGPoint(x: ribbon.endX, y: 0)
+                )
+                context.fill(layoutBox.ribbonPaths[index], with: shading)
             }
+
+            // 胶囊节点 + 标签
             for column in layout.columns {
                 for node in column {
-                    let rect = CGRect(x: node.x - nodeWidth / 2, y: node.top,
-                                      width: nodeWidth, height: max(node.height, 2))
-                    context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(node.color))
+                    let isConnected = activeRibbon == nil
+                        || activeRibbon?.sourceName == node.name
+                        || activeRibbon?.targetName == node.name
+                    let nodeAlpha: CGFloat = isConnected ? 1.0 : 0.36
+                    let rect = CGRect(
+                        x: node.x - nodeWidth / 2,
+                        y: node.top,
+                        width: nodeWidth,
+                        height: max(node.height, 4)
+                    )
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: nodeWidth / 2),
+                        with: .color(node.color.opacity(nodeAlpha))
+                    )
                     // 注意：这里必须保持 Text 类型（context.draw 只收 Text）；
                     // iOS 27 SDK 移除了 Text.lineLimit，不能加截断
+                    let labelColor = isConnected
+                        ? (activeRibbon != nil ? Theme.textHeading : Theme.textSecondary)
+                        : Theme.textMuted.opacity(0.6)
                     let text = Text(node.name)
-                        .font(.caption2)
-                        .foregroundColor(Theme.textSecondary)
+                        .font(activeRibbon != nil && isConnected ? .caption2.weight(.semibold) : .caption2)
+                        .foregroundColor(labelColor)
                     let point: CGPoint
                     let anchor: UnitPoint
                     if node.labelLeading {
                         anchor = UnitPoint(x: 1, y: 0.5)
-                        point = CGPoint(x: node.x - nodeWidth / 2 - 4, y: node.top + node.height / 2)
+                        point = CGPoint(x: node.x - nodeWidth / 2 - 5, y: node.top + node.height / 2)
                     } else {
                         anchor = UnitPoint(x: 0, y: 0.5)
-                        point = CGPoint(x: node.x + nodeWidth / 2 + 4, y: node.top + node.height / 2)
+                        point = CGPoint(x: node.x + nodeWidth / 2 + 5, y: node.top + node.height / 2)
                     }
                     context.draw(text, at: point, anchor: anchor)
                 }
@@ -136,20 +190,39 @@ private final class FundFlowLayoutBox {
     }
 
     private func selectedLine(_ link: FundFlowLink) -> some View {
-        Text("\(link.source) → \(link.target)：¥" + Money.format(link.value))
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundColor(Theme.textSecondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.chipRadius)
-                    .fill(Theme.insetBackground)
-            )
-            .privacyRedacted()
+        let sourceTotal = flow.links
+            .filter { $0.source == link.source }
+            .reduce(Decimal(0)) { $0 + $1.value }
+        let share = sourceTotal > 0
+            ? Int(((link.value / sourceTotal) * 100).rounded(toPlaces: 0).doubleValue)
+            : 0
+
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(link.source) → \(link.target)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(Theme.textHeading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 8)
+            Text("¥" + Money.format(link.value))
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.primary)
+            if share > 0 {
+                Text("\(String(share))%")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
+                .fill(Theme.insetBackground)
+        )
+        .privacyRedacted()
     }
 
     // MARK: - 布局计算
@@ -171,19 +244,19 @@ private final class FundFlowLayoutBox {
     private let columnXs: [CGFloat] = [0.22, 0.5, 0.78]
 
     private func makeLayout(width: CGFloat, height: CGFloat) -> FundFlowLayout {
-        let usableHeight = height - nodeGap * 2
+        let plotTop = headerHeight + 4
+        let usableHeight = Swift.max(height - plotTop - nodeGap, 40)
         let incomeNodes = flow.incomeNodes
         let accountNodes = flow.accountNodes
         let expenseNodes = flow.expenseNodes
 
-        // 节点流入 / 流出一次 O(L) 遍历算好（原来是每个节点两次全量 filter → O(L²)）
+        // 节点流入 / 流出一次 O(L) 遍历算好
         var nodeInflow: [String: Decimal] = [:]
         var nodeOutflow: [String: Decimal] = [:]
         for link in flow.links {
             nodeOutflow[link.source, default: 0] += link.value
             nodeInflow[link.target, default: 0] += link.value
         }
-        // 节点流量 = 吞吐量（流入 / 流出取大者；账户列流入 ≈ 流出，列间高度可比）
         func nodeValue(_ name: String) -> Decimal {
             let inflow = nodeInflow[name] ?? 0
             let outflow = nodeOutflow[name] ?? 0
@@ -200,9 +273,9 @@ private final class FundFlowLayoutBox {
             let total = columnTotal(names)
             guard total > 0 else { return [] }
             let gaps = CGFloat(names.count - 1) * nodeGap
-            let available = usableHeight - gaps
+            let available = Swift.max(usableHeight - gaps, 20)
             let x = width * xFraction
-            var cursor = nodeGap
+            var cursor = plotTop
             var result: [FundFlowLayout.Node] = []
             for name in names {
                 let value = nodeValue(name)
@@ -241,7 +314,6 @@ private final class FundFlowLayoutBox {
             }
         }
 
-        // 色带：在来源 / 目标节点内按出现顺序自上而下分配槽位
         var slotsOut: [String: CGFloat] = [:]
         var slotsIn: [String: CGFloat] = [:]
         var ribbons: [FundFlowLayout.Ribbon] = []
@@ -250,8 +322,8 @@ private final class FundFlowLayoutBox {
                   let sourceX = nodeX[link.source],
                   let targetTop = nodeTop[link.target], let targetHeight = nodeHeight[link.target],
                   let targetX = nodeX[link.target],
-                  let sourceColor = nodeColor[link.source] else { continue }
-            // 节点自身的流量做分母（色带厚度按占节点高度比例）
+                  let sourceColor = nodeColor[link.source],
+                  let targetColor = nodeColor[link.target] else { continue }
             let sourceValue = nodeValue(link.source)
             let targetValue = nodeValue(link.target)
             guard sourceValue > 0, targetValue > 0 else { continue }
@@ -261,13 +333,16 @@ private final class FundFlowLayoutBox {
             let targetOffset = slotsIn[link.target] ?? 0
             ribbons.append(FundFlowLayout.Ribbon(
                 linkIndex: index,
-                startX: sourceX,
+                sourceName: link.source,
+                targetName: link.target,
+                startX: sourceX + nodeWidth / 2,
                 startYTop: sourceTop + sourceOffset,
                 startYBottom: sourceTop + sourceOffset + thicknessSource,
-                endX: targetX,
+                endX: targetX - nodeWidth / 2,
                 endYTop: targetTop + targetOffset,
                 endYBottom: targetTop + targetOffset + thicknessTarget,
-                color: sourceColor
+                sourceColor: sourceColor,
+                targetColor: targetColor
             ))
             slotsOut[link.source] = sourceOffset + thicknessSource
             slotsIn[link.target] = targetOffset + thicknessTarget
@@ -291,7 +366,6 @@ private final class FundFlowLayoutBox {
             selectedLinkIndex = nil
             return
         }
-        // 复用预建 Path（与 ribbons 一一对应），点选不再重建贝塞尔曲线
         var found: Int?
         for (index, ribbon) in layout.ribbons.enumerated() {
             if layoutBox.ribbonPaths.indices.contains(index),
@@ -300,6 +374,6 @@ private final class FundFlowLayoutBox {
                 break
             }
         }
-        selectedLinkIndex = found
+        selectedLinkIndex = found == selectedLinkIndex ? nil : found
     }
 }

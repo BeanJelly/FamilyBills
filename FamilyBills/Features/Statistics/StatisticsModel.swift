@@ -138,7 +138,20 @@ final class StatisticsModel {
     @ObservationIgnored private var extrasLoadedKey = ""
     @ObservationIgnored private var visualsLoadedKey = ""
 
-    init() {}
+    init() {
+        #if DEBUG
+        if UITestSupport.isActive {
+            switch UITestSupport.argument("stats-mode") {
+            case "year": mode = .year
+            case "custom": mode = .custom
+            default: break
+            }
+            if UITestSupport.argument("stats-trend") == "structure" {
+                trendView = .structure
+            }
+        }
+        #endif
+    }
 
     // MARK: - 派生：周期 / 维度
 
@@ -385,8 +398,14 @@ final class StatisticsModel {
         }
     }
 
-    /// trends 更新后重建结构视图序列（总额 TOP5 + 「其他」聚合）
+    /// trends 更新后重建分类走势索引（环比 / 下钻 O(1) 查找）与结构视图序列（总额 TOP5 + 「其他」聚合）
     private func rebuildStructureSeries() {
+        var lookup: [Int: CategoryTrend] = [:]
+        for trend in trends {
+            lookup[trend.categoryId] = trend
+        }
+        trendByID = lookup
+
         let sorted = trends.sorted { $0.total > $1.total }
         var series = sorted.prefix(5).map { trend in
             StructureSeries(name: trend.name, color: trend.color, monthly: trend.monthly)
@@ -402,6 +421,15 @@ final class StatisticsModel {
             series.append(StructureSeries(name: "其他", color: nil, monthly: monthly))
         }
         structureSeries = series
+
+        #if DEBUG
+        if UITestSupport.isActive,
+           UITestSupport.argument("stats-trend-sheet") == "1",
+           trendSelection == nil,
+           let top = sorted.first {
+            trendSelection = top
+        }
+        #endif
     }
 
     /// compare 更新后重建两年对比行

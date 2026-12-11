@@ -14,12 +14,15 @@ final class ScreenshotTests: XCTestCase {
         var sheet: String?
         /// 截完首屏后再向上滑几次（每滑一次截一张）
         var swipes: Int = 0
+        /// 附加启动参数（例如统计页切换结构 / 按年 / 分类走势抽屉）
+        var extraArgs: [String] = []
 
         var arguments: [String] {
             var args = ["-uitest", "-uitest-appearance", appearance]
             if let tab { args += ["-uitest-tab", tab] }
             if let route { args += ["-uitest-route", route] }
             if let sheet { args += ["-uitest-sheet", sheet] }
+            args += extraArgs
             return args
         }
     }
@@ -33,9 +36,17 @@ final class ScreenshotTests: XCTestCase {
         var list: [Scene] = [
             Scene(name: "tab-ledger", tab: "ledger", swipes: 2),
             Scene(name: "tab-statistics", tab: "statistics", swipes: 3),
+            Scene(name: "tab-statistics-structure", tab: "statistics",
+                  extraArgs: ["-uitest-stats-trend", "structure"]),
+            Scene(name: "tab-statistics-year", tab: "statistics", swipes: 3,
+                  extraArgs: ["-uitest-stats-mode", "year"]),
+            Scene(name: "sheet-category-trend", tab: "statistics",
+                  extraArgs: ["-uitest-stats-trend-sheet", "1"]),
             Scene(name: "tab-settings", tab: "settings", swipes: 1),
             Scene(name: "dark-tab-ledger", appearance: "dark", tab: "ledger"),
             Scene(name: "dark-tab-statistics", appearance: "dark", tab: "statistics", swipes: 1),
+            Scene(name: "dark-tab-statistics-year", appearance: "dark", tab: "statistics", swipes: 2,
+                  extraArgs: ["-uitest-stats-mode", "year"]),
             Scene(name: "dark-tab-settings", appearance: "dark", tab: "settings"),
         ]
         for route in routes {
@@ -64,7 +75,8 @@ final class ScreenshotTests: XCTestCase {
             app.launchArguments = scene.arguments
             app.launch()
             // 等首屏数据到位（假数据是同步回答的，主要是等动画和自动弹出的 Sheet）
-            sleep(scene.sheet == nil ? 4 : 6)
+            let hasSheet = scene.sheet != nil || scene.extraArgs.contains("-uitest-stats-trend-sheet")
+            sleep(hasSheet ? 6 : 4)
             if shoot(scene.name, to: directory) { written += 1 }
             if scene.swipes > 0 {
                 for index in 1...scene.swipes {
