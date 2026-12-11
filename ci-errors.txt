@@ -1,0 +1,7 @@
+run: https://github.com/BeanJelly/FamilyBills/actions/runs/48784004922
+commit: 946094314cbc9478235da81a158ae19d56d49ab0
+2026-12-11 12:38:49Z
+
+===== error 行（去重，最多 300 条）=====
+    |                         `- error: escaping closure captures non-escaping parameter 'loader'
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AuthenticatedImage.swift:48:25: error: escaping closure captures non-escaping parameter 'loader'

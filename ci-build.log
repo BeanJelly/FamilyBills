@@ -1,0 +1,842 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild -project FamilyBills.xcodeproj -scheme FamilyBills -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath /Users/runner/work/_temp/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+
+Build settings from command line:
+    CODE_SIGN_IDENTITY = 
+    CODE_SIGNING_ALLOWED = NO
+    CODE_SIGNING_REQUIRED = NO
+    DEVELOPMENT_TEAM = 
+    SDKROOT = iphoneos27.1
+
+note: Using codesigning identity override: 
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (1 target)
+    Target 'FamilyBills' in project 'FamilyBills' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ExecuteExternalTool /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -isysroot /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk -x c -c /dev/null
+
+ExecuteExternalTool /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/actool --print-asset-tag-combinations --output-format xml1 /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets
+
+ExecuteExternalTool /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/actool --version --output-format xml1
+
+ExecuteExternalTool /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version
+
+ExecuteExternalTool /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld -version_details
+
+Build description signature: fb1c8a4e103cdf37f1d470c056648bd8
+Build description path: /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/XCBuildData/fb1c8a4e103cdf37f1d470c056648bd8.xcbuilddata
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/ModuleCache.noindex
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/ModuleCache.noindex
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/CompilationCache.noindex
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/CompilationCache.noindex
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Products
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Products
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex
+
+ClangStatCache /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk /Users/runner/work/_temp/DerivedData/SDKStatCaches.noindex/iphoneos27.1-24A94232-e829b21a6f8c9b70876ba0858053c0442866d66f27be705873c55a4609c58824.sdkstatcache
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk -o /Users/runner/work/_temp/DerivedData/SDKStatCaches.noindex/iphoneos27.1-24A94232-e829b21a6f8c9b70876ba0858053c0442866d66f27be705873c55a4609c58824.sdkstatcache
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills-f79e65954229a6681d90d57ed545b73c-VFS-iphoneos/all-product-headers.yaml
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills-f79e65954229a6681d90d57ed545b73c-VFS-iphoneos/all-product-headers.yaml
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/PrecompiledHeaders
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/PrecompiledHeaders
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/ExplicitPrecompiledModules
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+CreateBuildDirectory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Release-iphoneos
+    cd /Users/runner/work/FamilyBills/FamilyBills/FamilyBills.xcodeproj
+    builtin-create-build-directory /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/EagerLinkingTBDs/Release-iphoneos
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills_const_extract_protocols.json (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills_const_extract_protocols.json
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftFileList (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftFileList
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftConstValuesFileList (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftConstValuesFileList
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.LinkFileList (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.LinkFileList
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-OutputFileMap.json (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-OutputFileMap.json
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.hmap
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.DependencyStaticMetadataFileList (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.DependencyStaticMetadataFileList
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.DependencyMetadataFileList (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills.DependencyMetadataFileList
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-project-headers.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-project-headers.hmap
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-own-target-headers.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-own-target-headers.hmap
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-generated-files.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-generated-files.hmap
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-target-headers.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-target-headers.hmap
+
+WriteAuxiliaryFile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-non-framework-target-headers.hmap (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    write-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-non-framework-target-headers.hmap
+
+MkDir /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    /bin/mkdir -p /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app
+
+MkDir /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/unthinned (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    /bin/mkdir -p /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/unthinned
+
+MkDir /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    /bin/mkdir -p /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned
+
+GenerateAssetSymbols /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/actool /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets --compile /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app --output-format human-readable-text --notices --warnings --export-dependency-info /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_dependencies --output-partial-info-plist /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist --app-icon AppIcon --accent-color AccentColor --compress-pngs --enable-on-demand-resources YES --development-region zh-Hans --target-device iphone --minimum-deployment-target 26.0 --platform iphoneos --bundle-identifier net.wangmazi.familybills --generate-swift-asset-symbol-extensions NO --generate-swift-asset-symbols /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.swift --generate-objc-asset-symbols /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.h --generate-asset-symbol-index /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols-Index.plist
+/* com.apple.actool.compilation-results */
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols-Index.plist
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.h
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.swift
+
+
+CompileAssetCatalogVariant thinned /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/actool /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets --compile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned --output-format human-readable-text --notices --warnings --export-dependency-info /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_dependencies_thinned --output-partial-info-plist /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist_thinned --app-icon AppIcon --accent-color AccentColor --compress-pngs --enable-on-demand-resources YES --development-region zh-Hans --target-device iphone --minimum-deployment-target 26.0 --platform iphoneos
+/* com.apple.actool.compilation-results */
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist_thinned
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned/AppIcon60x60@2x.png
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned/AppIcon76x76@2x~ipad.png
+/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned/Assets.car
+
+
+SwiftDriver FamilyBills normal arm64 com.apple.xcode.tools.swift.compiler (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    builtin-SwiftDriver -- /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name FamilyBills -O -whole-module-optimization @/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftFileList -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk -target arm64-apple-ios26.0 -g -module-cache-path /Users/runner/work/_temp/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 6 -I /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -F /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -c -num-threads 3 -Xcc -ivfsstatcache -Xcc /Users/runner/work/_temp/DerivedData/SDKStatCaches.noindex/iphoneos27.1-24A94232-e829b21a6f8c9b70876ba0858053c0442866d66f27be705873c55a4609c58824.sdkstatcache -output-file-map /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/runner/work/_temp/DerivedData/ModuleCache.noindex -sdk-module-cache-path /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Users/runner/work/_temp/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills_const_extract_protocols.json -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-generated-files.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-own-target-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-project-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/include -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources -emit-objc-header -emit-objc-header-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-Swift.h -working-directory /Users/runner/work/FamilyBills/FamilyBills -no-emit-module-separately-wmo
+
+LinkAssetCatalog /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Resources/Assets.xcassets (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    builtin-linkAssetCatalog --thinned /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/thinned --thinned-dependencies /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_dependencies_thinned --thinned-info-plist-content /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist_thinned --unthinned /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_output/unthinned --unthinned-dependencies /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_dependencies_unthinned --unthinned-info-plist-content /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist_unthinned --output /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app --plist-output /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist
+note: Emplaced /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/AppIcon60x60@2x.png (in target 'FamilyBills' from project 'FamilyBills')
+note: Emplaced /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/AppIcon76x76@2x~ipad.png (in target 'FamilyBills' from project 'FamilyBills')
+note: Emplaced /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/Assets.car (in target 'FamilyBills' from project 'FamilyBills')
+
+ProcessInfoPlistFile /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/Info.plist /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Support/Info.plist (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    builtin-infoPlistUtility /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Support/Info.plist -producttype com.apple.product-type.application -genpkginfo /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/PkgInfo -expandbuildsettings -format binary -platform iphoneos -additionalcontentfile /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/assetcatalog_generated_info.plist -requiredArchitecture arm64 -o /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/FamilyBills.app/Info.plist
+
+SwiftDriver\ Compilation FamilyBills normal arm64 com.apple.xcode.tools.swift.compiler (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    builtin-Swift-Compilation -- /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name FamilyBills -O -whole-module-optimization @/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.SwiftFileList -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk -target arm64-apple-ios26.0 -g -module-cache-path /Users/runner/work/_temp/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 6 -I /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -F /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -c -num-threads 3 -Xcc -ivfsstatcache -Xcc /Users/runner/work/_temp/DerivedData/SDKStatCaches.noindex/iphoneos27.1-24A94232-e829b21a6f8c9b70876ba0858053c0442866d66f27be705873c55a4609c58824.sdkstatcache -output-file-map /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/runner/work/_temp/DerivedData/ModuleCache.noindex -sdk-module-cache-path /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Users/runner/work/_temp/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills_const_extract_protocols.json -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-generated-files.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-own-target-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-project-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/include -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources -emit-objc-header -emit-objc-header-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-Swift.h -working-directory /Users/runner/work/FamilyBills/FamilyBills -no-emit-module-separately-wmo
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrauth-DDOCR32SDAHNULAOX8W71D4SL.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stddef-EB0AD6VGDTT0AJ6FT1YY5BM2A.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-BY6EX9ZYNIV8WW071KAYWDNKP.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrcheck-BOYQRVUOYGZUL1H529A9CAS52.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_float-3RQT7NJ61TE2M05GXDBYEX88J.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftShims-CCGC4GTA4MWH03B3KJ0DBSPDP.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_AvailabilityInternal-AC45WKRAF2K7CRL0VZC51B4XF.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdarg-6D1Q0LKBFFO91J89AIL2G4GYC.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DeveloperToolsSupport-CLD20YC3CI7ALNMZWE2V28UBR.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdbool-9Z0YD1M9Y3BC7E41LCMSAMIII.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation1-DXZKC5GSI2NW7MDGWHC1BN83W.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation2-1ZV0BORJ65HE1DKEW8ZTDOFGS.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_limits-A95TGDNZ9CQASXXZUAIE3BY3X.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ExtensionFoundation-6HQAXHPG0OVHJYPH6V1R13XL0.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/string_h-7EU6ZZM6FYDY7REL87O7NSFYB.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdint-1LV5UUGJWSH9A3NNLIC1VBNVI.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_tgmath-DF62DD284MRUFKQC49QBVT04S.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/sys_types-2DE5I419W1Z8KS79F7B7VDJCI.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation3-DR5O477XX2W8G5IRNJ6M9VL6O.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdatomic-4KZ9Y1007JTSGV3Z0HF7OTTWO.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_intrinsics-6HMMCXQ2YPZJR9QSI9R5QT0U4.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_inttypes-BD32Y2LXMEXA9ORYV1WO3MBZ1.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Darwin-CUI43YUI11XQPQXNTZAQQHQH3.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/simd-4K6TOREEJ71OEAMF4FAJFCFNP.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MachO-A9JOCV0YG9MS8FVAVSJSO6CND.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ObjectiveC-45HDWYJTW7ALU5ESVUQY6VHLP.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_object-35BRIFIC8Z0IAGS5N7ALTRZZT.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_workgroup-58B5OG0KDBWAT0T3KVG6A1XKI.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Dispatch-C6B3X78RFMZXQPI6IJNLWRQVE.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Spatial-4NZMP7HQDNDJXPECVEGN8FKJ8.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/XPC-82ZXA527SKFYLV6WV70DHFRZ1.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/dnssd-84UYYK67YODIJ1F4EBRXJIKMT.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreFoundation-8RCUWITJA3C0HQECJ0OVD9JUA.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os-573X4EFW810902HO53FT4IGCD.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CFNetwork-9GOK3D0E92VEVYRTESMV8QU3K.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudioTypes-DZBXEJFJY6C7TXKQ46V3Z3986.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Security-EDF4M7DYNJQH860RG8UW9TZAO.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreGraphics-A9Q1AYIZCV3EGGHSV4V3PQXU0.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudio-44X86NZUE1JSXGR68L0NWK7W4.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Foundation-73T3EGMPSO8G8MTB6PE2E9ZH4.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ImageIO-2FWG71IHD8DFHYQ2UOUGWS5A9.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreText-3QDSHTC5K6SCEW4DLH7UWJI5D.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_LocationEssentials-3S8S4V28QLFO9VLVJQBXB0NT2.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UserNotifications-A855TJDMRJJ2AYMF5ZAFKCXBS.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Network-F3LHNCAW9LQ7N6GDZSMZNIEV8.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Accessibility-85ZTCAVNJ54NGLARTTP9QN4NV.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreLocation-8A2UW0UTNHCINBTBAWT0YB91D.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/FileProvider-D7PT2O80VEF9XGAXJVHD3M37I.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVRouting-IOCV2F11OM814FMHE18ZZOVQ.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/IOSurface-8QG22XGC4QA22JKONVNXHF4VG.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-4YR57JVRTFL5C4UC9A42DE4LB.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/LocalAuthentication-90FYWBHI9JK70RUJP4X3HAGCV.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OSLog-B86ISM6S1RCM3ES10OC57BVPZ.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMotion-CMDJA4342OV7LD2SGP8EIF1XZ.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreData-E1J4KM3O3SIQ1XMYXW0TYBC8I.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreTransferable-F5EHZZ8YAYOZUELJ2SJNBYZK2.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DataDetection-9SDDDE9BO9U7HALIWKQXQNLEB.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Symbols-EDU449U6JIENK5EWIJ1FHFAPC.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CloudKit-66KAZ27ZGF5E7IS73F0FNYPPT.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMIDI-BCGVILJO4OYYSVG4PKYPMTB00.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OpenGLES-7GG9TPF3B3JN1MTO7O61ZD3T.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Metal-BI9AVUUIM1B9EI3GTRNK81GNY.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIUtilities-7EO9F8BCRRUS32QXJU3KIYKTN.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AudioToolbox-47D2HETW4XU441EDRWI782FV4.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreVideo-99D2MGVRPAR4H9DJ5BZL8ML06.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreImage-3DYFTP48QU60GXNULTENM47M6.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/QuartzCore-EA93BZM4M35X4Y0CSVKFCLI9J.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMedia-7P4TQ2YQZ77ZMHEFBFNMO6EY3.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUICore-BU4EDJ6FWGEO5NUYGMRKFUSMF.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIKit-BMV599SGEIPUUNAE4H23DN78V.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFAudio-90UR8I7ZIWA095UTPFIDHIOX5.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/VideoToolbox-61FWSMXL1SBCB3DSYT5M2K637.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MediaToolbox-2HG8M1WAP1R9863Y83YPVD3XU.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFoundation-2H3G380J4CCH1PFZRSZCWCCYW.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Photos-2RQEH28I8CWJ3NKBYYX6SA9QA.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUI-CFG5OG3DUU8J2E7BBY9C9HSJ.pcm
+
+SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/PhotosUI-1EHUTOOQW6EE3NLPJJX2VNJBS.pcm
+
+SwiftCompile normal arm64 Compiling\ APIClient.swift,\ APIError.swift,\ AccountFlowView.swift,\ AccountFormSheet.swift,\ AccountModels.swift,\ AccountService.swift,\ AccountsSettingsView.swift,\ AdminModels.swift,\ AdminService.swift,\ AmbientBackground.swift,\ AppLockView.swift,\ AppModel.swift,\ AppSettings.swift,\ AppSheetView.swift,\ ArithmeticEvaluator.swift,\ AsyncStateView.swift,\ AttachmentGrid.swift,\ AuthFlowView.swift,\ AuthModels.swift,\ AuthService.swift,\ AuthenticatedImage.swift,\ Avatars.swift,\ BackupService.swift,\ BaseEnums.swift,\ Beneficiary.swift,\ BeneficiaryDetailSheet.swift,\ BudgetModels.swift,\ BudgetService.swift,\ BudgetSettingsView.swift,\ BudgetYearlyCard.swift,\ CSVImportParser.swift,\ CategoryFormSheet.swift,\ CategoryIconView.swift,\ CategorySettingsView.swift,\ CategoryTrendSheet.swift,\ ChatAttachmentsView.swift,\ ChatMessageRow.swift,\ ChatModels.swift,\ ChatPreviewSheet.swift,\ ChatService.swift,\ ChatSheet.swift,\ ChatStore.swift,\ ConnectivityMonitor.swift,\ CreditBillCard.swift,\ DemoData.swift,\ DemoViews.swift,\ EditorComponents.swift,\ EntryDetailSheet.swift,\ EntryEditorModel.swift,\ EntryEditorSheet.swift,\ EntryHistoryView.swift,\ EntryModels.swift,\ EntryService.swift,\ ExportSheet.swift,\ FamilyBillsApp.swift,\ FamilySettingsView.swift,\ FeaturesStore.swift,\ FileReading.swift,\ FundFlowView.swift,\ Glass.swift,\ GoalFormSheet.swift,\ GoalSettingsView.swift,\ Hashtags.swift,\ HeatmapView.swift,\ HelpView.swift,\ ImageCompression.swift,\ ImageSources.swift,\ ImportView.swift,\ InsightModels.swift,\ JoinView.swift,\ KeyValueStore.swift,\ LedgerDate.swift,\ LedgerExtras.swift,\ LedgerFilterSheet.swift,\ LedgerModel.swift,\ LedgerRow.swift,\ LedgerView.swift,\ LoginView.swift,\ MainTabView.swift,\ Money.swift,\ MoneyText.swift,\ MonthPicker.swift,\ MultipartBody.swift,\ NetWorthView.swift,\ NotificationSettingsView.swift,\ Notifications.swift,\ OfflineCache.swift,\ OfflineQueue.swift,\ PanelCard.swift,\ Pickers.swift,\ PrimaryActions.swift,\ PrivacyRedacted.swift,\ PrivacyShield.swift,\ QuickActions.swift,\ QuickEntryStore.swift,\ QuickTags.swift,\ ReceivableDetailSheet.swift,\ ReceivableEditorSheet.swift,\ ReceivableHistorySheet.swift,\ ReceivablesView.swift,\ RecognitionController.swift,\ RecognizedItemsSheet.swift,\ ReconcileSheet.swift,\ RecoveryEditorSheet.swift,\ RecurringFormSheet.swift,\ RecurringMath.swift,\ RecurringModels.swift,\ RecurringService.swift,\ RecurringSettingsView.swift,\ RegisterView.swift,\ RepaymentPlanSheet.swift,\ ReportCardRenderer.swift,\ ReportCardView.swift,\ ReportView.swift,\ ReviewView.swift,\ RootView.swift,\ RouteDestinationView.swift,\ Router.swift,\ SavingsModels.swift,\ SavingsService.swift,\ SecuritySettingsView.swift,\ Services.swift,\ SessionStore.swift,\ SettingsHomeView.swift,\ SettlementModels.swift,\ SettlementSection.swift,\ SettlementService.swift,\ SheetCoordinator.swift,\ StatementModels.swift,\ StatementService.swift,\ StatementSheet.swift,\ StatisticsModel.swift,\ StatisticsModels.swift,\ StatisticsService.swift,\ StatisticsView.swift,\ SubscriptionsView.swift,\ SummaryCards.swift,\ SystemSettingsView.swift,\ TaggedNoteText.swift,\ TagsSettingsView.swift,\ TemplateManagerSheet.swift,\ Theme.swift,\ ToastCenter.swift,\ ToastOverlay.swift,\ TokenManagerView.swift,\ TokenService.swift,\ TransferManagerSheet.swift,\ TrashView.swift,\ TrendChartView.swift,\ UITestFixtures+Generated.swift,\ UITestSupport.swift,\ UsageTracker.swift,\ WeightModels.swift,\ WeightService.swift,\ WeightSettingsView.swift,\ GeneratedAssetSymbols.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/APIClient.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/APIError.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/NetWorth/AccountFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/AccountFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AccountModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AccountService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/AccountsSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AdminModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AdminService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/AmbientBackground.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/AppLockView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppSettings.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppSheetView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/ArithmeticEvaluator.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AsyncStateView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/AttachmentGrid.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/AuthFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AuthModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AuthService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AuthenticatedImage.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/Avatars.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/BackupService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/BaseEnums.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Beneficiary.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/BeneficiaryDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/BudgetModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/BudgetService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/CSVImportParser.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Categories/CategoryFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/CategoryIconView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Categories/CategorySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/CategoryTrendSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatAttachmentsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatMessageRow.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/ChatModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatPreviewSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/ChatService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/ConnectivityMonitor.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/CreditBillCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Demo/DemoData.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Demo/DemoViews.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EditorComponents.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/EntryDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EntryEditorModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EntryEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/EntryHistoryView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/EntryModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/EntryService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/ExportSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/FamilyBillsApp.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Family/FamilySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/FeaturesStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/FileReading.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/FundFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Glass.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Goals/GoalFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Goals/GoalSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Hashtags.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/HeatmapView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/ImageCompression.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/ImageSources.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Import/ImportView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/InsightModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/JoinView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/KeyValueStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/LedgerDate.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerExtras.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerFilterSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerRow.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/LoginView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/MainTabView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Money.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/MoneyText.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/MonthPicker.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/MultipartBody.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/NetWorth/NetWorthView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Notifications/NotificationSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/Notifications.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/OfflineCache.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/OfflineQueue.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/PanelCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/Pickers.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/PrimaryActions.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/PrivacyRedacted.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/PrivacyShield.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/QuickActions.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/QuickEntryStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/QuickTags.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivableDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/ReceivableEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivableHistorySheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivablesView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/RecognitionController.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/RecognizedItemsSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/ReconcileSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/RecoveryEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/RecurringMath.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/RecurringModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/RecurringService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/RegisterView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RepaymentPlanSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportCardRenderer.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportCardView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Review/ReviewView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/RootView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/RouteDestinationView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/Router.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/SavingsModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/SavingsService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Security/SecuritySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/Services.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/SessionStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Settings/SettingsHomeView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/SettlementModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/SettlementSection.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/SettlementService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/SheetCoordinator.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/StatementModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/StatementService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statements/StatementSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/StatisticsModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/StatisticsService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Subscriptions/SubscriptionsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/SummaryCards.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/TaggedNoteText.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Tags/TagsSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/TemplateManagerSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Theme.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/ToastCenter.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/ToastOverlay.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Security/TokenManagerView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/TokenService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/TransferManagerSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Trash/TrashView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/TrendChartView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/UITestFixtures+Generated.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/UITestSupport.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/UsageTracker.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/WeightModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/WeightService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Weights/WeightSettingsView.swift /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.swift /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreData.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreLocation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/os.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Dispatch.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation3.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/LightweightCodeRequirements.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AVFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ImageIO.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Combine.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Photos.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Foundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_StringProcessing.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Network.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/FileProvider.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AVFAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/UniformTypeIdentifiers.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreVideo.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_Builtin_float.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreText.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/SwiftUICore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Symbols.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/QuartzCore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/XPC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Metal.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/PhotosUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreTransferable.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Accessibility.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Charts.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Darwin.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreImage.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/MediaToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMIDI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CryptoKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/System.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMotion.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ExtensionFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Observation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CloudKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Swift.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_Concurrency.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation1.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/simd.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMedia.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/OSLog.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/DataDetection.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/DeveloperToolsSupport.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation2.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreGraphics.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Distributed.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Spatial.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AudioToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_PhotosUI_SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/UIKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ObjectiveC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/VideoToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/LocalAuthentication.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/QuartzCore-EA93BZM4M35X4Y0CSVKFCLI9J.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Security-EDF4M7DYNJQH860RG8UW9TZAO.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_limits-A95TGDNZ9CQASXXZUAIE3BY3X.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_workgroup-58B5OG0KDBWAT0T3KVG6A1XKI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_float-3RQT7NJ61TE2M05GXDBYEX88J.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/LocalAuthentication-90FYWBHI9JK70RUJP4X3HAGCV.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/FileProvider-D7PT2O80VEF9XGAXJVHD3M37I.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUI-CFG5OG3DUU8J2E7BBY9C9HSJ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftShims-CCGC4GTA4MWH03B3KJ0DBSPDP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation2-1ZV0BORJ65HE1DKEW8ZTDOFGS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrauth-DDOCR32SDAHNULAOX8W71D4SL.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/sys_types-2DE5I419W1Z8KS79F7B7VDJCI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ImageIO-2FWG71IHD8DFHYQ2UOUGWS5A9.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_object-35BRIFIC8Z0IAGS5N7ALTRZZT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreFoundation-8RCUWITJA3C0HQECJ0OVD9JUA.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdarg-6D1Q0LKBFFO91J89AIL2G4GYC.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreLocation-8A2UW0UTNHCINBTBAWT0YB91D.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdint-1LV5UUGJWSH9A3NNLIC1VBNVI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Dispatch-C6B3X78RFMZXQPI6IJNLWRQVE.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_inttypes-BD32Y2LXMEXA9ORYV1WO3MBZ1.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUICore-BU4EDJ6FWGEO5NUYGMRKFUSMF.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/string_h-7EU6ZZM6FYDY7REL87O7NSFYB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/XPC-82ZXA527SKFYLV6WV70DHFRZ1.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_intrinsics-6HMMCXQ2YPZJR9QSI9R5QT0U4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/PhotosUI-1EHUTOOQW6EE3NLPJJX2VNJBS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Darwin-CUI43YUI11XQPQXNTZAQQHQH3.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/IOSurface-8QG22XGC4QA22JKONVNXHF4VG.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-BY6EX9ZYNIV8WW071KAYWDNKP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MediaToolbox-2HG8M1WAP1R9863Y83YPVD3XU.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DataDetection-9SDDDE9BO9U7HALIWKQXQNLEB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreText-3QDSHTC5K6SCEW4DLH7UWJI5D.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-4YR57JVRTFL5C4UC9A42DE4LB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Accessibility-85ZTCAVNJ54NGLARTTP9QN4NV.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AudioToolbox-47D2HETW4XU441EDRWI782FV4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreData-E1J4KM3O3SIQ1XMYXW0TYBC8I.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os-573X4EFW810902HO53FT4IGCD.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OSLog-B86ISM6S1RCM3ES10OC57BVPZ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreTransferable-F5EHZZ8YAYOZUELJ2SJNBYZK2.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Spatial-4NZMP7HQDNDJXPECVEGN8FKJ8.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation1-DXZKC5GSI2NW7MDGWHC1BN83W.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Foundation-73T3EGMPSO8G8MTB6PE2E9ZH4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/dnssd-84UYYK67YODIJ1F4EBRXJIKMT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreVideo-99D2MGVRPAR4H9DJ5BZL8ML06.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFAudio-90UR8I7ZIWA095UTPFIDHIOX5.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ExtensionFoundation-6HQAXHPG0OVHJYPH6V1R13XL0.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreGraphics-A9Q1AYIZCV3EGGHSV4V3PQXU0.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Photos-2RQEH28I8CWJ3NKBYYX6SA9QA.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_tgmath-DF62DD284MRUFKQC49QBVT04S.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVRouting-IOCV2F11OM814FMHE18ZZOVQ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OpenGLES-7GG9TPF3B3JN1MTO7O61ZD3T.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_AvailabilityInternal-AC45WKRAF2K7CRL0VZC51B4XF.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ObjectiveC-45HDWYJTW7ALU5ESVUQY6VHLP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMedia-7P4TQ2YQZ77ZMHEFBFNMO6EY3.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrcheck-BOYQRVUOYGZUL1H529A9CAS52.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/VideoToolbox-61FWSMXL1SBCB3DSYT5M2K637.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_LocationEssentials-3S8S4V28QLFO9VLVJQBXB0NT2.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIUtilities-7EO9F8BCRRUS32QXJU3KIYKTN.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudioTypes-DZBXEJFJY6C7TXKQ46V3Z3986.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/simd-4K6TOREEJ71OEAMF4FAJFCFNP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stddef-EB0AD6VGDTT0AJ6FT1YY5BM2A.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFoundation-2H3G380J4CCH1PFZRSZCWCCYW.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CloudKit-66KAZ27ZGF5E7IS73F0FNYPPT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdbool-9Z0YD1M9Y3BC7E41LCMSAMIII.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMotion-CMDJA4342OV7LD2SGP8EIF1XZ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Symbols-EDU449U6JIENK5EWIJ1FHFAPC.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMIDI-BCGVILJO4OYYSVG4PKYPMTB00.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Metal-BI9AVUUIM1B9EI3GTRNK81GNY.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UserNotifications-A855TJDMRJJ2AYMF5ZAFKCXBS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation3-DR5O477XX2W8G5IRNJ6M9VL6O.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIKit-BMV599SGEIPUUNAE4H23DN78V.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudio-44X86NZUE1JSXGR68L0NWK7W4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Network-F3LHNCAW9LQ7N6GDZSMZNIEV8.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CFNetwork-9GOK3D0E92VEVYRTESMV8QU3K.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MachO-A9JOCV0YG9MS8FVAVSJSO6CND.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreImage-3DYFTP48QU60GXNULTENM47M6.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdatomic-4KZ9Y1007JTSGV3Z0HF7OTTWO.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DeveloperToolsSupport-CLD20YC3CI7ALNMZWE2V28UBR.pcm /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-dependencies-1.json (in target 'FamilyBills' from project 'FamilyBills')
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/APIClient.swift:32:17: warning: stored property 'lastReportedAt' of 'Sendable'-conforming class 'UploadProgressDelegate' is mutable
+ 30 |     /// 每次都要切回主线程改状态、刷新界面，所以最多每 100 毫秒上报一次；发完的那一次一定上报。
+ 31 |     /// 这两个值只在 URLSession 的委托队列上读写。
+ 32 |     private var lastReportedAt = Date.distantPast
+    |                 `- warning: stored property 'lastReportedAt' of 'Sendable'-conforming class 'UploadProgressDelegate' is mutable
+ 33 |     private var reportedFinish = false
+ 34 | 
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/AuthFlowView.swift:44:13: warning: result of 'try?' is unused [#NoUsage]
+42 |         .task {
+43 |             // 公开 features：决定登录页是否展示注册入口
+44 |             try? await app.features.get()
+   |             `- warning: result of 'try?' is unused [#NoUsage]
+45 |         }
+46 |         .onChange(of: app.router.pendingJoinToken, initial: true) { _, token in
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift:404:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+402 |             + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
+403 |                 .fontWeight(.semibold).foregroundColor(Theme.primary)
+404 |             + Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+405 |             // Text 与 Text 用 + 拼接时中间不能插 View 修饰符，所以整句一起打码
+406 |             .privacyRedacted()
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift:402:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+400 |             + Text("+¥" + Money.format(model.carryIn)).fontWeight(.semibold).foregroundColor(Theme.primary)
+401 |             + Text("，本月可用 ").foregroundColor(Theme.textSecondary)
+402 |             + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+403 |                 .fontWeight(.semibold).foregroundColor(Theme.primary)
+404 |             + Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift:401:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+399 |         (Text("上月结转 ").foregroundColor(Theme.textSecondary)
+400 |             + Text("+¥" + Money.format(model.carryIn)).fontWeight(.semibold).foregroundColor(Theme.primary)
+401 |             + Text("，本月可用 ").foregroundColor(Theme.textSecondary)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+402 |             + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
+403 |                 .fontWeight(.semibold).foregroundColor(Theme.primary)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift:400:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+398 |     private var carryBanner: some View {
+399 |         (Text("上月结转 ").foregroundColor(Theme.textSecondary)
+400 |             + Text("+¥" + Money.format(model.carryIn)).fontWeight(.semibold).foregroundColor(Theme.primary)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+401 |             + Text("，本月可用 ").foregroundColor(Theme.textSecondary)
+402 |             + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift:184:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+182 |                 + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+183 |                     .foregroundColor(over ? Theme.danger : Theme.textHeading)
+184 |                 + Text(pctText).foregroundColor(Theme.textSecondary))
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+185 |                 .font(.footnote)
+186 |                 .monospacedDigit()
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift:182:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+180 |                 + Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
+181 |                 + Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
+182 |                 + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+183 |                     .foregroundColor(over ? Theme.danger : Theme.textHeading)
+184 |                 + Text(pctText).foregroundColor(Theme.textSecondary))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift:181:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+179 |             (Text("年预算 ").foregroundColor(Theme.textSecondary)
+180 |                 + Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
+181 |                 + Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+182 |                 + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+183 |                     .foregroundColor(over ? Theme.danger : Theme.textHeading)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift:180:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+178 |         return VStack(alignment: .leading, spacing: 8) {
+179 |             (Text("年预算 ").foregroundColor(Theme.textSecondary)
+180 |                 + Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+181 |                 + Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
+182 |                 + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:84:53: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 82 |         PanelCard(title: "三步上手", systemImage: "book", content: {
+ 83 |                 VStack(alignment: .leading, spacing: 9) {
+ 84 |                     stepRow(1, heading("记一笔") + Text("：点右上角的「＋」，填金额、选分类即可保存；付款人可改选对方，帮对方垫付的账一目了然；截图可点「识别截图」自动填表。"))
+    |                                               `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 85 |                     stepRow(2, heading("请家人加入") + Text("：「我的 → 家庭成员与邀请」生成邀请链接，对方打开链接创建账号即可共用这本账；人数上限由管理员在「系统管理」中调整。"))
+ 86 |                     stepRow(3, heading("一起看结果") + Text("：统计页按月看分类排行（点任意分类可看全年走势、环比变化），年底有「年度报告」；资金账户余额和实际对不上时，用账户页的「对账」一键校准。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:85:59: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 83 |                 VStack(alignment: .leading, spacing: 9) {
+ 84 |                     stepRow(1, heading("记一笔") + Text("：点右上角的「＋」，填金额、选分类即可保存；付款人可改选对方，帮对方垫付的账一目了然；截图可点「识别截图」自动填表。"))
+ 85 |                     stepRow(2, heading("请家人加入") + Text("：「我的 → 家庭成员与邀请」生成邀请链接，对方打开链接创建账号即可共用这本账；人数上限由管理员在「系统管理」中调整。"))
+    |                                                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 86 |                     stepRow(3, heading("一起看结果") + Text("：统计页按月看分类排行（点任意分类可看全年走势、环比变化），年底有「年度报告」；资金账户余额和实际对不上时，用账户页的「对账」一键校准。"))
+ 87 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:86:59: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 84 |                     stepRow(1, heading("记一笔") + Text("：点右上角的「＋」，填金额、选分类即可保存；付款人可改选对方，帮对方垫付的账一目了然；截图可点「识别截图」自动填表。"))
+ 85 |                     stepRow(2, heading("请家人加入") + Text("：「我的 → 家庭成员与邀请」生成邀请链接，对方打开链接创建账号即可共用这本账；人数上限由管理员在「系统管理」中调整。"))
+ 86 |                     stepRow(3, heading("一起看结果") + Text("：统计页按月看分类排行（点任意分类可看全年走势、环比变化），年底有「年度报告」；资金账户余额和实际对不上时，用账户页的「对账」一键校准。"))
+    |                                                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 87 |                 }
+ 88 |         })
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:96:125: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 94 |         PanelCard(title: "「付款人」和「归属」是什么", systemImage: "person.2", content: {
+ 95 |                 VStack(alignment: .leading, spacing: 9) {
+ 96 |                     bodyText(Text("付款人 = 这笔钱实际谁掏的；归属 = 这笔账算") + heading("家庭公共") + Text("，还是某个人自己的。"))
+    |                                                                                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 97 |                     bodyText(Text("默认归属家庭公共，日常开销不用改；给个人的开支（比如一方的爱好）在记账详情里改成对应成员，统计页「钱为谁花」就会分开算。"))
+ 98 |                     tipText(heading("金色 / 玫色") + Text("首字标记代表两位成员（第一位金色、第二位玫色），全局一致。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:96:99: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 94 |         PanelCard(title: "「付款人」和「归属」是什么", systemImage: "person.2", content: {
+ 95 |                 VStack(alignment: .leading, spacing: 9) {
+ 96 |                     bodyText(Text("付款人 = 这笔钱实际谁掏的；归属 = 这笔账算") + heading("家庭公共") + Text("，还是某个人自己的。"))
+    |                                                               `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 97 |                     bodyText(Text("默认归属家庭公共，日常开销不用改；给个人的开支（比如一方的爱好）在记账详情里改成对应成员，统计页「钱为谁花」就会分开算。"))
+ 98 |                     tipText(heading("金色 / 玫色") + Text("首字标记代表两位成员（第一位金色、第二位玫色），全局一致。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:98:56: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 96 |                     bodyText(Text("付款人 = 这笔钱实际谁掏的；归属 = 这笔账算") + heading("家庭公共") + Text("，还是某个人自己的。"))
+ 97 |                     bodyText(Text("默认归属家庭公共，日常开销不用改；给个人的开支（比如一方的爱好）在记账详情里改成对应成员，统计页「钱为谁花」就会分开算。"))
+ 98 |                     tipText(heading("金色 / 玫色") + Text("首字标记代表两位成员（第一位金色、第二位玫色），全局一致。"))
+    |                                                `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+ 99 |                 }
+100 |         })
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:121:62: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+    |                                                      `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+123 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:121:42: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+    |                                      `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+123 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:121:25: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+    |                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+123 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:120:139: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+118 |         PanelCard(title: "截图识别", systemImage: "camera", content: {
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+    |                                                                                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:120:113: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+118 |         PanelCard(title: "截图识别", systemImage: "camera", content: {
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+    |                                                                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:120:93: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+118 |         PanelCard(title: "截图识别", systemImage: "camera", content: {
+119 |                 VStack(alignment: .leading, spacing: 9) {
+120 |                     bodyText(Text("点「记一笔」里的「识别截图」，可以从") + heading("相册") + Text("选择、直接") + heading("拍照")
+    |                                                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+121 |                         + Text("，或") + heading("粘贴") + Text("剪贴板里的账单截图。"))
+122 |                     tipText(Text("识别结果先填入表单由你核对，再点保存；快捷指令全自动模式见下一条。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:132:56: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+130 |         PanelCard(title: "iOS 快捷指令：拍照自动记账", systemImage: "bolt.circle", content: {
+131 |                 VStack(alignment: .leading, spacing: 9) {
+132 |                     stepRow(1, heading("生成 Token") + Text("：到「我的 → 账号与安全」生成一个 API Token。"))
+    |                                                    `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+133 |                     stepRow(2, heading("配置快捷指令") + Text("：在 iPhone 的「快捷指令」App 里配置拍照识别。"))
+134 |                     stepRow(3, heading("拍照记账") + Text("：拍下小票即可自动入账，不用打开 App。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:133:62: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+131 |                 VStack(alignment: .leading, spacing: 9) {
+132 |                     stepRow(1, heading("生成 Token") + Text("：到「我的 → 账号与安全」生成一个 API Token。"))
+133 |                     stepRow(2, heading("配置快捷指令") + Text("：在 iPhone 的「快捷指令」App 里配置拍照识别。"))
+    |                                                  `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+134 |                     stepRow(3, heading("拍照记账") + Text("：拍下小票即可自动入账，不用打开 App。"))
+135 |                     tipText(Text("识别结果会先给你确认再入账，不会静默记账。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:134:56: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+132 |                     stepRow(1, heading("生成 Token") + Text("：到「我的 → 账号与安全」生成一个 API Token。"))
+133 |                     stepRow(2, heading("配置快捷指令") + Text("：在 iPhone 的「快捷指令」App 里配置拍照识别。"))
+134 |                     stepRow(3, heading("拍照记账") + Text("：拍下小票即可自动入账，不用打开 App。"))
+    |                                                `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+135 |                     tipText(Text("识别结果会先给你确认再入账，不会静默记账。"))
+136 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:146:25: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+144 |                 VStack(alignment: .leading, spacing: 9) {
+145 |                     bodyText(Text("翻到账单页的上一个自然月，会出现「生成对账单」入口。对账单是当月账目的") + heading("快照")
+146 |                         + Text("：净支出、分类 TOP5、两人各自的收支、还挂着的待收回，一目了然。"))
+    |                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+147 |                     bodyText(Text("两人各自点「确认无误」，全部确认后该月标记「已对清」；发现漏记点「重新对账」，快照按最新账目更新；有争议的账点「有疑问」写一句话，对方手机会收到提醒。"))
+148 |                     tipText(Text("每月 1 日自动生成上月的对账单并推送；年度报告页能看到全年 12 个月的对账状态。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:145:144: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+143 |         PanelCard(title: "月度对账单：月底把账对清", systemImage: "doc.text", content: {
+144 |                 VStack(alignment: .leading, spacing: 9) {
+145 |                     bodyText(Text("翻到账单页的上一个自然月，会出现「生成对账单」入口。对账单是当月账目的") + heading("快照")
+    |                                                                          `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+146 |                         + Text("：净支出、分类 TOP5、两人各自的收支、还挂着的待收回，一目了然。"))
+147 |                     bodyText(Text("两人各自点「确认无误」，全部确认后该月标记「已对清」；发现漏记点「重新对账」，快照按最新账目更新；有争议的账点「有疑问」写一句话，对方手机会收到提醒。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:159:86: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+157 |                 VStack(alignment: .leading, spacing: 9) {
+158 |                     bodyText(Text("家庭聊天框直接发送这些命令，会立即回复统计摘要："))
+159 |                     bulletRow(heading("/本月") + Text(" · ") + heading("/上月") + Text(" — 当期支出 / 收入 / 结余和花钱最多的分类"))
+    |                                                                             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+160 |                     bulletRow(heading("/预算") + Text(" — 本月预算用了多少、还剩多少"))
+161 |                     bulletRow(heading("/待收回") + Text(" — 还挂着的报销与代垫"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:159:65: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+157 |                 VStack(alignment: .leading, spacing: 9) {
+158 |                     bodyText(Text("家庭聊天框直接发送这些命令，会立即回复统计摘要："))
+159 |                     bulletRow(heading("/本月") + Text(" · ") + heading("/上月") + Text(" — 当期支出 / 收入 / 结余和花钱最多的分类"))
+    |                                                            `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+160 |                     bulletRow(heading("/预算") + Text(" — 本月预算用了多少、还剩多少"))
+161 |                     bulletRow(heading("/待收回") + Text(" — 还挂着的报销与代垫"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:159:50: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+157 |                 VStack(alignment: .leading, spacing: 9) {
+158 |                     bodyText(Text("家庭聊天框直接发送这些命令，会立即回复统计摘要："))
+159 |                     bulletRow(heading("/本月") + Text(" · ") + heading("/上月") + Text(" — 当期支出 / 收入 / 结余和花钱最多的分类"))
+    |                                              `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+160 |                     bulletRow(heading("/预算") + Text(" — 本月预算用了多少、还剩多少"))
+161 |                     bulletRow(heading("/待收回") + Text(" — 还挂着的报销与代垫"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:160:50: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+158 |                     bodyText(Text("家庭聊天框直接发送这些命令，会立即回复统计摘要："))
+159 |                     bulletRow(heading("/本月") + Text(" · ") + heading("/上月") + Text(" — 当期支出 / 收入 / 结余和花钱最多的分类"))
+160 |                     bulletRow(heading("/预算") + Text(" — 本月预算用了多少、还剩多少"))
+    |                                              `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+161 |                     bulletRow(heading("/待收回") + Text(" — 还挂着的报销与代垫"))
+162 |                     tipText(Text("数字与统计页同源，月底对账前先发一条 /本月 心里有数。"))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:161:53: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+159 |                     bulletRow(heading("/本月") + Text(" · ") + heading("/上月") + Text(" — 当期支出 / 收入 / 结余和花钱最多的分类"))
+160 |                     bulletRow(heading("/预算") + Text(" — 本月预算用了多少、还剩多少"))
+161 |                     bulletRow(heading("/待收回") + Text(" — 还挂着的报销与代垫"))
+    |                                               `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+162 |                     tipText(Text("数字与统计页同源，月底对账前先发一条 /本月 心里有数。"))
+163 |                 }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:172:21: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+170 |         PanelCard(title: "为什么两个收支数字不一样", systemImage: "building.columns", content: {
+171 |                 bodyText(Text("统计页「净支出」按") + heading("消费口径") + Text("：退款会冲减原支出；顶部收支摘要按") + heading("资金流")
+172 |                     + Text("：钱实际进出多少算多少。两边不同是正常的——一个回答「实际花了多少」，一个回答「账户过了多少账」。统计页分类排行按消费口径（与预算、对账单一致）。"))
+    |                     `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+173 |         })
+174 |     }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:171:150: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+169 |     private var numbersCard: some View {
+170 |         PanelCard(title: "为什么两个收支数字不一样", systemImage: "building.columns", content: {
+171 |                 bodyText(Text("统计页「净支出」按") + heading("消费口径") + Text("：退款会冲减原支出；顶部收支摘要按") + heading("资金流")
+    |                                                                                          `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+172 |                     + Text("：钱实际进出多少算多少。两边不同是正常的——一个回答「实际花了多少」，一个回答「账户过了多少账」。统计页分类排行按消费口径（与预算、对账单一致）。"))
+173 |         })
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:171:88: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+169 |     private var numbersCard: some View {
+170 |         PanelCard(title: "为什么两个收支数字不一样", systemImage: "building.columns", content: {
+171 |                 bodyText(Text("统计页「净支出」按") + heading("消费口径") + Text("：退款会冲减原支出；顶部收支摘要按") + heading("资金流")
+    |                                                              `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+172 |                     + Text("：钱实际进出多少算多少。两边不同是正常的——一个回答「实际花了多少」，一个回答「账户过了多少账」。统计页分类排行按消费口径（与预算、对账单一致）。"))
+173 |         })
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift:171:62: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+169 |     private var numbersCard: some View {
+170 |         PanelCard(title: "为什么两个收支数字不一样", systemImage: "building.columns", content: {
+171 |                 bodyText(Text("统计页「净支出」按") + heading("消费口径") + Text("：退款会冲减原支出；顶部收支摘要按") + heading("资金流")
+    |                                            `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+172 |                     + Text("：钱实际进出多少算多少。两边不同是正常的——一个回答「实际花了多少」，一个回答「账户过了多少账」。统计页分类排行按消费口径（与预算、对账单一致）。"))
+173 |         })
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivablesView.swift:442:21: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+440 |                         + " · 已收 ¥" + Money.format(item.receivedAmount) + " · 待收 ")
+441 |                     .foregroundColor(Theme.textMuted)
+442 |                     + Text("¥" + Money.format(item.outstandingAmount))
+    |                     `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+443 |                     .fontWeight(.semibold)
+444 |                     .foregroundColor(Theme.textHeading))
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:385:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+383 |         var text = Text(RecurringMath.frequencyLabel(item)).foregroundColor(Theme.textMuted)
+384 |             + Text(" · ").foregroundColor(Theme.textFaint)
+385 |             + Text(item.memberNickname + " 付款").foregroundColor(Theme.textMuted)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+386 |         if row.status == .active {
+387 |             text = text
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:384:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+382 |         let item = row.item
+383 |         var text = Text(RecurringMath.frequencyLabel(item)).foregroundColor(Theme.textMuted)
+384 |             + Text(" · ").foregroundColor(Theme.textFaint)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+385 |             + Text(item.memberNickname + " 付款").foregroundColor(Theme.textMuted)
+386 |         if row.status == .active {
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:389:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+387 |             text = text
+388 |                 + Text(" · ").foregroundColor(Theme.textFaint)
+389 |                 + Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+390 |             let days = row.daysUntil
+391 |             let label: String
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:388:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+386 |         if row.status == .active {
+387 |             text = text
+388 |                 + Text(" · ").foregroundColor(Theme.textFaint)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+389 |                 + Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted)
+390 |             let days = row.daysUntil
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:403:33: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+401 |                 if days <= 3 {
+402 |                     // iOS 27 SDK 移除了 Text.weight，用 bold（Text.bold() 仍在）
+403 |                     text = text + suffix.bold().foregroundColor(Theme.primary)
+    |                                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+404 |                 } else {
+405 |                     text = text + suffix.foregroundColor(Theme.textSecondary)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift:405:33: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+403 |                     text = text + suffix.bold().foregroundColor(Theme.primary)
+404 |                 } else {
+405 |                     text = text + suffix.foregroundColor(Theme.textSecondary)
+    |                                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+406 |                 }
+407 |             }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportView.swift:569:24: warning: value 'row' was defined but never used; consider replacing with boolean test [#NoUsage]
+567 |                     .monospacedDigit()
+568 |                     .foregroundColor(Theme.textSecondary)
+569 |                 if let row = cell.row {
+    |                        `- warning: value 'row' was defined but never used; consider replacing with boolean test [#NoUsage]
+570 |                     if cell.isClosed {
+571 |                         Image(systemName: "checkmark")
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsModel.swift:266:35: warning: immutable value 'current' was never used; consider replacing with '_' or removing it [#NoUsage]
+264 |     /// 月环比（月模式）：选中月支出 vs 上月支出；1 月无上月不显示
+265 |     var monthDelta: StatDelta? {
+266 |         guard mode == .month, let current else { return nil }
+    |                                   `- warning: immutable value 'current' was never used; consider replacing with '_' or removing it [#NoUsage]
+267 |         let month = LedgerDate.monthNumber(of: period)
+268 |         guard month > 1 else { return nil }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsModel.swift:279:35: warning: immutable value 'current' was never used; consider replacing with '_' or removing it [#NoUsage]
+277 |     /// 同比（月模式）：去年同月支出（独立轻量请求）；去年无数据不显示
+278 |     var yearDelta: StatDelta? {
+279 |         guard mode == .month, let current, let lastYearExpense else { return nil }
+    |                                   `- warning: immutable value 'current' was never used; consider replacing with '_' or removing it [#NoUsage]
+280 |         let month = LedgerDate.monthNumber(of: period)
+281 |         let now = monthExpenseLookup[month] ?? 0
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsModel.swift:677:20: warning: immutable value 'familyId' was never used; consider replacing with '_' or removing it [#NoUsage]
+675 |             guard request == trendsGeneration else { return }
+676 |             if (error as? APIError)?.isCancelled == true { return }
+677 |             if let familyId, let cacheKey,
+    |                    `- warning: immutable value 'familyId' was never used; consider replacing with '_' or removing it [#NoUsage]
+678 |                let cached = app.offlineCache.load([CategoryTrend].self, key: cacheKey) {
+679 |                 trends = cached.data
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:560:25: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+558 |                     (Text("最近一次成功：").foregroundColor(Theme.textSecondary)
+559 |                         + Text(heartbeatHead).foregroundColor(Theme.textHeading)
+560 |                         + Text("（断档超 26 小时会推送告警）").foregroundColor(Theme.textSecondary))
+    |                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+561 |                         .font(.footnote)
+562 |                         .fixedSize(horizontal: false, vertical: true)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:559:25: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+557 |                 } else {
+558 |                     (Text("最近一次成功：").foregroundColor(Theme.textSecondary)
+559 |                         + Text(heartbeatHead).foregroundColor(Theme.textHeading)
+    |                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+560 |                         + Text("（断档超 26 小时会推送告警）").foregroundColor(Theme.textSecondary))
+561 |                         .font(.footnote)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:583:25: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+581 |             .foregroundColor(Theme.textSecondary)
+582 |         guard let drill = model.restoreDrill else {
+583 |             return lead + Text("还没有演练记录（周日 04:35 首跑）").foregroundColor(Theme.textSecondary)
+    |                         `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+584 |         }
+585 |         if drill.status == "ok" {
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:590:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+588 |             return lead
+589 |                 + Text("上次成功（" + dateText + "，" + entriesText + " 条）").foregroundColor(Theme.income)
+590 |                 + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+591 |         }
+592 |         return lead
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:589:17: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+587 |             let entriesText = drill.entries.map { String($0) } ?? "?"
+588 |             return lead
+589 |                 + Text("上次成功（" + dateText + "，" + entriesText + " 条）").foregroundColor(Theme.income)
+    |                 `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+590 |                 + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+591 |         }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:594:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+592 |         return lead
+593 |             + Text("上次失败：" + (drill.error ?? "未知原因")).foregroundColor(Theme.danger)
+594 |             + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+595 |     }
+596 | 
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift:593:13: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+591 |         }
+592 |         return lead
+593 |             + Text("上次失败：" + (drill.error ?? "未知原因")).foregroundColor(Theme.danger)
+    |             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+594 |             + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+595 |     }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/TaggedNoteText.swift:50:37: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+48 |             let piece = Text(segment.value)
+49 |             if segment.kind == .tag {
+50 |                 combined = combined + piece.bold().foregroundColor(Theme.primary)
+   |                                     `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+51 |             } else {
+52 |                 combined = combined + piece.foregroundColor(Theme.text)
+
+
+SwiftCompile normal arm64 (in target 'FamilyBills' from project 'FamilyBills')
+    cd /Users/runner/work/FamilyBills/FamilyBills
+    
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/TaggedNoteText.swift:52:37: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+50 |                 combined = combined + piece.bold().foregroundColor(Theme.primary)
+51 |             } else {
+52 |                 combined = combined + piece.foregroundColor(Theme.text)
+   |                                     `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+53 |             }
+54 |         }
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Tags/TagsSettingsView.swift:168:29: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+166 |                         // 井号用主色，标签名用标题色，提升辨识度
+167 |                         (Text("#").foregroundColor(Theme.primary)
+168 |                             + Text(item.name).foregroundColor(Theme.textHeading))
+    |                             `- warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")` [#DeprecatedDeclaration]
+169 |                             .font(.subheadline.weight(.semibold))
+170 |                             .lineLimit(1)
+
+/Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AuthenticatedImage.swift:48:25: error: escaping closure captures non-escaping parameter 'loader'
+ 39 |     /// 缓存命中直接返回；否则并入相同 key 的在途任务，都没有才发起新的加载
+ 40 |     func deduplicatedLoad(forKey key: String,
+ 41 |                           loader: @MainActor () async -> AuthenticatedImageResult) async -> AuthenticatedImageResult {
+    |                           `- note: parameter 'loader' is implicitly non-escaping
+ 42 |         if let cached = object(forKey: key) {
+ 43 |             return .loaded(cached)
+    :
+ 46 |             return await running.value
+ 47 |         }
+ 48 |         let task = Task { await loader() }
+    |                         |       `- note: captured here
+    |                         `- error: escaping closure captures non-escaping parameter 'loader'
+ 49 |         inflight[key] = task
+ 50 |         let result = await task.value
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+Failed frontend command:
+/Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend -frontend -c -filelist /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/sources-1 -supplementary-output-file-map /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/supplementaryOutputs-1 -target arm64-apple-ios26.0 -module-can-import-version DeveloperToolsSupport 24.0.24 24.0.24 -disable-cross-import-overlay-search -swift-module-cross-import PhotosUI /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/PhotosUI.framework/Modules/PhotosUI.swiftcrossimport/SwiftUI.swiftoverlay -swift-module-cross-import PhotosUI /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/PhotosUI.framework/Modules/PhotosUI.swiftcrossimport/WidgetKit.swiftoverlay -swift-module-cross-import PhotosUI /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk/System/Library/Frameworks/PhotosUI.framework/Modules/PhotosUI.swiftcrossimport/SwiftUI.swiftoverlay -swift-module-cross-import PhotosUI /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk/System/Library/Frameworks/PhotosUI.framework/Modules/PhotosUI.swiftcrossimport/WidgetKit.swiftoverlay -swift-module-cross-import UserNotifications /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/UserNotifications.framework/Modules/UserNotifications.swiftcrossimport/AppIntents.swiftoverlay -load-resolved-plugin /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins/libFoundationMacros.dylib\#/Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server\#FoundationMacros -load-resolved-plugin /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins/libObservationMacros.dylib\#/Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server\#ObservationMacros -load-resolved-plugin /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins/libPreviewsMacros.dylib\#/Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server\#PreviewsMacros -load-resolved-plugin /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins/libSwiftMacros.dylib\#/Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server\#SwiftMacros -load-resolved-plugin /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib\#/Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server\#SwiftUIMacros -disable-implicit-swift-modules -Xcc -fno-implicit-modules -Xcc -fno-implicit-module-maps -explicit-swift-module-map-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-dependencies-1.json -Xllvm -aarch64-use-tbi -enable-objc-interop -stack-check -sdk /Applications/Xcode_27.1.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.1.sdk -I /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -F /Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos -module-cache-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -no-color-diagnostics -Xcc -fno-color-diagnostics -g -debug-info-format\=dwarf -dwarf-version\=5 -swift-version 6 -O -serialize-debugging-options -enable-experimental-feature DebugDescriptionMacro -empty-abi-descriptor -validate-clang-modules-once -clang-build-session-file /Users/runner/work/_temp/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -working-directory -Xcc /Users/runner/work/FamilyBills/FamilyBills -file-compilation-dir /Users/runner/work/FamilyBills/FamilyBills -Xcc -ivfsstatcache -Xcc /Users/runner/work/_temp/DerivedData/SDKStatCaches.noindex/iphoneos27.1-24A94232-e829b21a6f8c9b70876ba0858053c0442866d66f27be705873c55a4609c58824.sdkstatcache -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-generated-files.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-own-target-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/FamilyBills-project-headers.hmap -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Products/Release-iphoneos/include -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/arm64 -Xcc -I/Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources -no-auto-bridging-header-chaining -module-name FamilyBills -const-gather-protocols-file /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills_const_extract_protocols.json -disable-clang-spi -clang-target arm64-apple-ios27.1 -target-sdk-version 27.1 -target-sdk-name iphoneos27.1 -in-process-plugin-server-path /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/libSwiftInProcPluginServer.dylib -enable-default-cmo -num-threads 3 -output-filelist /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/outputs-1 -debug-module-path /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills.swiftmodule -index-unit-output-path-filelist /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/index-unit-outputs-1
+PruneExplicitPrecompiledModules /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+** BUILD FAILED **
+
+
+The following build commands failed:
+	SwiftCompile normal arm64 (in target 'FamilyBills' from project 'FamilyBills')
+	SwiftCompile normal arm64 Compiling\ APIClient.swift,\ APIError.swift,\ AccountFlowView.swift,\ AccountFormSheet.swift,\ AccountModels.swift,\ AccountService.swift,\ AccountsSettingsView.swift,\ AdminModels.swift,\ AdminService.swift,\ AmbientBackground.swift,\ AppLockView.swift,\ AppModel.swift,\ AppSettings.swift,\ AppSheetView.swift,\ ArithmeticEvaluator.swift,\ AsyncStateView.swift,\ AttachmentGrid.swift,\ AuthFlowView.swift,\ AuthModels.swift,\ AuthService.swift,\ AuthenticatedImage.swift,\ Avatars.swift,\ BackupService.swift,\ BaseEnums.swift,\ Beneficiary.swift,\ BeneficiaryDetailSheet.swift,\ BudgetModels.swift,\ BudgetService.swift,\ BudgetSettingsView.swift,\ BudgetYearlyCard.swift,\ CSVImportParser.swift,\ CategoryFormSheet.swift,\ CategoryIconView.swift,\ CategorySettingsView.swift,\ CategoryTrendSheet.swift,\ ChatAttachmentsView.swift,\ ChatMessageRow.swift,\ ChatModels.swift,\ ChatPreviewSheet.swift,\ ChatService.swift,\ ChatSheet.swift,\ ChatStore.swift,\ ConnectivityMonitor.swift,\ CreditBillCard.swift,\ DemoData.swift,\ DemoViews.swift,\ EditorComponents.swift,\ EntryDetailSheet.swift,\ EntryEditorModel.swift,\ EntryEditorSheet.swift,\ EntryHistoryView.swift,\ EntryModels.swift,\ EntryService.swift,\ ExportSheet.swift,\ FamilyBillsApp.swift,\ FamilySettingsView.swift,\ FeaturesStore.swift,\ FileReading.swift,\ FundFlowView.swift,\ Glass.swift,\ GoalFormSheet.swift,\ GoalSettingsView.swift,\ Hashtags.swift,\ HeatmapView.swift,\ HelpView.swift,\ ImageCompression.swift,\ ImageSources.swift,\ ImportView.swift,\ InsightModels.swift,\ JoinView.swift,\ KeyValueStore.swift,\ LedgerDate.swift,\ LedgerExtras.swift,\ LedgerFilterSheet.swift,\ LedgerModel.swift,\ LedgerRow.swift,\ LedgerView.swift,\ LoginView.swift,\ MainTabView.swift,\ Money.swift,\ MoneyText.swift,\ MonthPicker.swift,\ MultipartBody.swift,\ NetWorthView.swift,\ NotificationSettingsView.swift,\ Notifications.swift,\ OfflineCache.swift,\ OfflineQueue.swift,\ PanelCard.swift,\ Pickers.swift,\ PrimaryActions.swift,\ PrivacyRedacted.swift,\ PrivacyShield.swift,\ QuickActions.swift,\ QuickEntryStore.swift,\ QuickTags.swift,\ ReceivableDetailSheet.swift,\ ReceivableEditorSheet.swift,\ ReceivableHistorySheet.swift,\ ReceivablesView.swift,\ RecognitionController.swift,\ RecognizedItemsSheet.swift,\ ReconcileSheet.swift,\ RecoveryEditorSheet.swift,\ RecurringFormSheet.swift,\ RecurringMath.swift,\ RecurringModels.swift,\ RecurringService.swift,\ RecurringSettingsView.swift,\ RegisterView.swift,\ RepaymentPlanSheet.swift,\ ReportCardRenderer.swift,\ ReportCardView.swift,\ ReportView.swift,\ ReviewView.swift,\ RootView.swift,\ RouteDestinationView.swift,\ Router.swift,\ SavingsModels.swift,\ SavingsService.swift,\ SecuritySettingsView.swift,\ Services.swift,\ SessionStore.swift,\ SettingsHomeView.swift,\ SettlementModels.swift,\ SettlementSection.swift,\ SettlementService.swift,\ SheetCoordinator.swift,\ StatementModels.swift,\ StatementService.swift,\ StatementSheet.swift,\ StatisticsModel.swift,\ StatisticsModels.swift,\ StatisticsService.swift,\ StatisticsView.swift,\ SubscriptionsView.swift,\ SummaryCards.swift,\ SystemSettingsView.swift,\ TaggedNoteText.swift,\ TagsSettingsView.swift,\ TemplateManagerSheet.swift,\ Theme.swift,\ ToastCenter.swift,\ ToastOverlay.swift,\ TokenManagerView.swift,\ TokenService.swift,\ TransferManagerSheet.swift,\ TrashView.swift,\ TrendChartView.swift,\ UITestFixtures+Generated.swift,\ UITestSupport.swift,\ UsageTracker.swift,\ WeightModels.swift,\ WeightService.swift,\ WeightSettingsView.swift,\ GeneratedAssetSymbols.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/APIClient.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/APIError.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/NetWorth/AccountFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/AccountFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AccountModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AccountService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/AccountsSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AdminModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AdminService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/AmbientBackground.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/AppLockView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppSettings.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/AppSheetView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/ArithmeticEvaluator.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AsyncStateView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/AttachmentGrid.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/AuthFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/AuthModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/AuthService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/AuthenticatedImage.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/Avatars.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/BackupService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/BaseEnums.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Beneficiary.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/BeneficiaryDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/BudgetModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/BudgetService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Budget/BudgetYearlyCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/CSVImportParser.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Categories/CategoryFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/CategoryIconView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Categories/CategorySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/CategoryTrendSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatAttachmentsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatMessageRow.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/ChatModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatPreviewSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/ChatService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Chat/ChatStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/ConnectivityMonitor.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/CreditBillCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Demo/DemoData.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Demo/DemoViews.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EditorComponents.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/EntryDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EntryEditorModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/EntryEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/EntryHistoryView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/EntryModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/EntryService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/ExportSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/FamilyBillsApp.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Family/FamilySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/FeaturesStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/FileReading.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/FundFlowView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Glass.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Goals/GoalFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Goals/GoalSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Hashtags.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/HeatmapView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Help/HelpView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/ImageCompression.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/ImageSources.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Import/ImportView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/InsightModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/JoinView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/KeyValueStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/LedgerDate.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerExtras.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerFilterSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerRow.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/LedgerView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/LoginView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/MainTabView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/Money.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/MoneyText.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/MonthPicker.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Networking/MultipartBody.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/NetWorth/NetWorthView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Notifications/NotificationSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/Notifications.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/OfflineCache.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/OfflineQueue.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/PanelCard.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/Pickers.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/PrimaryActions.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/PrivacyRedacted.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/PrivacyShield.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/QuickActions.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/QuickEntryStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/QuickTags.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivableDetailSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/ReceivableEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivableHistorySheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Receivables/ReceivablesView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/RecognitionController.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/RecognizedItemsSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Accounts/ReconcileSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/RecoveryEditorSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringFormSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Utilities/RecurringMath.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/RecurringModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/RecurringService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RecurringSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Auth/RegisterView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Recurring/RepaymentPlanSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportCardRenderer.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportCardView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Report/ReportView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Review/ReviewView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/RootView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/RouteDestinationView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/Router.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/SavingsModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/SavingsService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Security/SecuritySettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/Services.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/SessionStore.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Settings/SettingsHomeView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/SettlementModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/SettlementSection.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/SettlementService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/SheetCoordinator.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/StatementModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/StatementService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statements/StatementSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsModel.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/StatisticsModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/StatisticsService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/StatisticsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Subscriptions/SubscriptionsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/SummaryCards.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Admin/SystemSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/TaggedNoteText.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Tags/TagsSettingsView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Editor/TemplateManagerSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Theme.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Stores/ToastCenter.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/DesignSystem/Components/ToastOverlay.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Security/TokenManagerView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/TokenService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Ledger/TransferManagerSheet.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Trash/TrashView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Statistics/TrendChartView.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/UITestFixtures+Generated.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/App/UITestSupport.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/UsageTracker.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Models/WeightModels.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Core/Services/WeightService.swift /Users/runner/work/FamilyBills/FamilyBills/FamilyBills/Features/Weights/WeightSettingsView.swift /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/DerivedSources/GeneratedAssetSymbols.swift /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreData.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreLocation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/os.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Dispatch.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation3.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/LightweightCodeRequirements.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AVFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ImageIO.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Combine.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Photos.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Foundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_StringProcessing.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Network.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/FileProvider.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AVFAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/UniformTypeIdentifiers.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreVideo.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_Builtin_float.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreText.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/SwiftUICore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Symbols.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/QuartzCore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/XPC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Metal.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/PhotosUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreTransferable.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Accessibility.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Charts.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Darwin.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreImage.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/MediaToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMIDI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CryptoKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/System.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMotion.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ExtensionFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Observation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CloudKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Swift.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_Concurrency.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation1.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/simd.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreMedia.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/OSLog.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/DataDetection.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/DeveloperToolsSupport.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_DarwinFoundation2.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreGraphics.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Distributed.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/Spatial.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/AudioToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/_PhotosUI_SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/UIKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/ObjectiveC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/VideoToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/LocalAuthentication.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_27.1.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/27.1/CoreAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/QuartzCore-EA93BZM4M35X4Y0CSVKFCLI9J.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Security-EDF4M7DYNJQH860RG8UW9TZAO.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_limits-A95TGDNZ9CQASXXZUAIE3BY3X.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_workgroup-58B5OG0KDBWAT0T3KVG6A1XKI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_float-3RQT7NJ61TE2M05GXDBYEX88J.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/LocalAuthentication-90FYWBHI9JK70RUJP4X3HAGCV.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/FileProvider-D7PT2O80VEF9XGAXJVHD3M37I.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUI-CFG5OG3DUU8J2E7BBY9C9HSJ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftShims-CCGC4GTA4MWH03B3KJ0DBSPDP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation2-1ZV0BORJ65HE1DKEW8ZTDOFGS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrauth-DDOCR32SDAHNULAOX8W71D4SL.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/sys_types-2DE5I419W1Z8KS79F7B7VDJCI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ImageIO-2FWG71IHD8DFHYQ2UOUGWS5A9.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os_object-35BRIFIC8Z0IAGS5N7ALTRZZT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreFoundation-8RCUWITJA3C0HQECJ0OVD9JUA.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdarg-6D1Q0LKBFFO91J89AIL2G4GYC.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreLocation-8A2UW0UTNHCINBTBAWT0YB91D.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdint-1LV5UUGJWSH9A3NNLIC1VBNVI.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Dispatch-C6B3X78RFMZXQPI6IJNLWRQVE.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_inttypes-BD32Y2LXMEXA9ORYV1WO3MBZ1.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/SwiftUICore-BU4EDJ6FWGEO5NUYGMRKFUSMF.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/string_h-7EU6ZZM6FYDY7REL87O7NSFYB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/XPC-82ZXA527SKFYLV6WV70DHFRZ1.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_intrinsics-6HMMCXQ2YPZJR9QSI9R5QT0U4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/PhotosUI-1EHUTOOQW6EE3NLPJJX2VNJBS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Darwin-CUI43YUI11XQPQXNTZAQQHQH3.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/IOSurface-8QG22XGC4QA22JKONVNXHF4VG.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-BY6EX9ZYNIV8WW071KAYWDNKP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MediaToolbox-2HG8M1WAP1R9863Y83YPVD3XU.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DataDetection-9SDDDE9BO9U7HALIWKQXQNLEB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreText-3QDSHTC5K6SCEW4DLH7UWJI5D.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-4YR57JVRTFL5C4UC9A42DE4LB.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Accessibility-85ZTCAVNJ54NGLARTTP9QN4NV.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AudioToolbox-47D2HETW4XU441EDRWI782FV4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreData-E1J4KM3O3SIQ1XMYXW0TYBC8I.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/os-573X4EFW810902HO53FT4IGCD.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OSLog-B86ISM6S1RCM3ES10OC57BVPZ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreTransferable-F5EHZZ8YAYOZUELJ2SJNBYZK2.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Spatial-4NZMP7HQDNDJXPECVEGN8FKJ8.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation1-DXZKC5GSI2NW7MDGWHC1BN83W.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Foundation-73T3EGMPSO8G8MTB6PE2E9ZH4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/dnssd-84UYYK67YODIJ1F4EBRXJIKMT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreVideo-99D2MGVRPAR4H9DJ5BZL8ML06.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFAudio-90UR8I7ZIWA095UTPFIDHIOX5.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ExtensionFoundation-6HQAXHPG0OVHJYPH6V1R13XL0.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreGraphics-A9Q1AYIZCV3EGGHSV4V3PQXU0.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Photos-2RQEH28I8CWJ3NKBYYX6SA9QA.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_tgmath-DF62DD284MRUFKQC49QBVT04S.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVRouting-IOCV2F11OM814FMHE18ZZOVQ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/OpenGLES-7GG9TPF3B3JN1MTO7O61ZD3T.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_AvailabilityInternal-AC45WKRAF2K7CRL0VZC51B4XF.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ObjectiveC-45HDWYJTW7ALU5ESVUQY6VHLP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMedia-7P4TQ2YQZ77ZMHEFBFNMO6EY3.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/ptrcheck-BOYQRVUOYGZUL1H529A9CAS52.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/VideoToolbox-61FWSMXL1SBCB3DSYT5M2K637.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_LocationEssentials-3S8S4V28QLFO9VLVJQBXB0NT2.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIUtilities-7EO9F8BCRRUS32QXJU3KIYKTN.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudioTypes-DZBXEJFJY6C7TXKQ46V3Z3986.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/simd-4K6TOREEJ71OEAMF4FAJFCFNP.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stddef-EB0AD6VGDTT0AJ6FT1YY5BM2A.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/AVFoundation-2H3G380J4CCH1PFZRSZCWCCYW.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CloudKit-66KAZ27ZGF5E7IS73F0FNYPPT.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdbool-9Z0YD1M9Y3BC7E41LCMSAMIII.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMotion-CMDJA4342OV7LD2SGP8EIF1XZ.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Symbols-EDU449U6JIENK5EWIJ1FHFAPC.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreMIDI-BCGVILJO4OYYSVG4PKYPMTB00.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Metal-BI9AVUUIM1B9EI3GTRNK81GNY.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UserNotifications-A855TJDMRJJ2AYMF5ZAFKCXBS.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_DarwinFoundation3-DR5O477XX2W8G5IRNJ6M9VL6O.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/UIKit-BMV599SGEIPUUNAE4H23DN78V.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreAudio-44X86NZUE1JSXGR68L0NWK7W4.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/Network-F3LHNCAW9LQ7N6GDZSMZNIEV8.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CFNetwork-9GOK3D0E92VEVYRTESMV8QU3K.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/MachO-A9JOCV0YG9MS8FVAVSJSO6CND.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/CoreImage-3DYFTP48QU60GXNULTENM47M6.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/_Builtin_stdatomic-4KZ9Y1007JTSGV3Z0HF7OTTWO.pcm /Users/runner/work/_temp/DerivedData/SDKExplicitPrecompiledModules/DeveloperToolsSupport-CLD20YC3CI7ALNMZWE2V28UBR.pcm /Users/runner/work/_temp/DerivedData/Build/Intermediates.noindex/FamilyBills.build/Release-iphoneos/FamilyBills.build/Objects-normal/arm64/FamilyBills-dependencies-1.json (in target 'FamilyBills' from project 'FamilyBills')
+	Building project FamilyBills with scheme FamilyBills and configuration Release
+(3 failures)
