@@ -34,11 +34,11 @@ final class WeightsModel {
 
     // —— 派生缓存：applyResponse 里一次性算好，body 渲染 / 按键零排序零映射 ——
     /// 关键指标摘要（按家庭成员顺序）
-    private(set) var memberSummaries: [WeightMemberSummary] = []
+    fileprivate private(set) var memberSummaries: [WeightMemberSummary] = []
     /// 全部记录去重后的升序日期（图表 x 轴）
     private(set) var dedupedDates: [String] = []
     /// 每位成员一条折线的图表系列（点值已转 Double，绘图零转换）
-    private(set) var chartSeries: [WeightSeries] = []
+    fileprivate private(set) var chartSeries: [WeightSeries] = []
     /// 明细列表（按日期降序）
     private(set) var descendingHistory: [WeightItem] = []
 

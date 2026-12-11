@@ -15,8 +15,9 @@ import UIKit
 
     init(mode: EditorMode) {
         _mode = State(initialValue: mode)
-        dateRange = (LedgerDate.parse("1900-01-01") ?? Date.distantPast)
-            ...(LedgerDate.parse(LedgerDate.today()) ?? Date())
+        let start = LedgerDate.parse("1900-01-01") ?? Date.distantPast
+        let end = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        dateRange = start ... end
     }
 
     var body: some View {
