@@ -81,8 +81,10 @@ xcodebuild -project FamilyBills.xcodeproj -scheme FamilyBills -configuration Deb
 
 1. `brew install xcodegen` → `xcodegen generate --spec project.yml`
 2. `xcodebuild … -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build`
-3. 把 `.app` 放进 `Payload/` 压成 `FamilyBills-unsigned-<提交号>.ipa`
-4. 上传为构建产物（保留 14 天）
+3. 把 `.app` 放进 `Payload/` 压成 `.ipa`
+4. 上传为构建产物（保留 14 天，在 Actions 页面该次运行底部的 Artifacts 里，需要登录才能下载）
+5. 发布到 GitHub Release：tag 为 `latest`，附件名固定 `FamilyBills.ipa`，每次 `main` 编译成功后自动更新
+   （用的是工作流自带的 `GITHUB_TOKEN`，不需要另外配置密钥）
 
 编译失败时，工作流除了输出错误摘要，还会把去重后的错误清单和完整日志提交到仓库的 `ci-log` 分支
 （`ci-errors.txt` / `ci-build.log`）——下载运行日志需要登录 GitHub，读这个分支不需要。
@@ -92,7 +94,13 @@ xcodebuild -project FamilyBills.xcodeproj -scheme FamilyBills -configuration Deb
 
 ### 安装
 
-产物是**无签名** IPA，不能直接安装，需要二选一：
+在仓库的 **Releases** 页面下载 `FamilyBills.ipa`，或者直接用固定地址（总是 `main` 最新一次编译通过的版本，不用登录）：
+
+```text
+https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ipa
+```
+
+它是**无签名** IPA，不能直接安装，需要二选一：
 
 - **自签**：用 Sideloadly / AltStore 等工具用自己的 Apple ID 重签后安装；
 - **TrollStore** 等支持安装未签名 / 自签 IPA 的环境。

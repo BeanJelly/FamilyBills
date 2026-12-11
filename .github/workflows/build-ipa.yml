@@ -14,6 +14,7 @@
 #      产物可直接用于自签工具 / TrollStore 安装
 #   5. 把 .app 打包为标准 Payload 结构的 .ipa
 #   6. 上传 .ipa 产物（Actions 页面该次运行底部的 Artifacts 里下载）
+#   7. 把 .ipa 发布到 GitHub Release（tag 为 latest，每次 main 编译成功后自动更新）
 #
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
@@ -33,8 +34,9 @@ on:
   # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
-# contents: write 仅用于编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」一步），
-# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读它来修编译错误。
+# contents: write 用于两件事：① 编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」）；
+# ② 编译成功后创建 / 更新 GitHub Release（见「Publish to GitHub Release」）。
+# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来修编译错误。
 permissions:
   contents: write
 
@@ -171,7 +173,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # ---------- 7. 顺带确认单元测试能编译（不阻塞打包）----------
+      # ---------- 7. 发布到 GitHub Release ----------
+      # Actions 的 Artifacts 要登录才能下载、14 天过期；Release 的附件不用登录、不过期，手机浏览器可以直接下。
+      # 用的是工作流自带的 GITHUB_TOKEN（上面 permissions.contents: write），不用另外配置密钥。
+      # 每次 main 编译成功都重建 tag 为 latest 的 Release（指向本次提交），附件名固定 FamilyBills.ipa，
+      # 所以固定下载地址是：<仓库地址>/releases/latest/download/FamilyBills.ipa
+      # 只在 main 分支上做：PR（尤其是 fork 来的）的 token 是只读的，别的分支的构建也不该冒充「最新」。
+      - name: Publish to GitHub Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          IPA=$(find "$GITHUB_WORKSPACE/dist" -name "*.ipa" -print -quit)
+          test -n "$IPA"
+          cp "$IPA" "$RUNNER_TEMP/FamilyBills.ipa"
+          cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
+          自动构建：每次 main 分支编译成功后更新这个 Release。
+
+          - 提交：$GITHUB_SHA（$(git log -1 --pretty=%s)）
+          - 构建时间：$(date -u +"%Y-%m-%d %H:%M:%SZ")
+          - 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
+
+          安装包 FamilyBills.ipa 是**无签名**的：要用 Sideloadly / AltStore 等工具重签后安装，或用 TrollStore 直接安装。
+          NOTES
+          # 先删旧 Release（连同 latest 这个 tag），再按本次提交重建，保证 tag 指向的提交和附件一致
+          gh release delete latest --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create latest "$RUNNER_TEMP/FamilyBills.ipa" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "最新构建（main）" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest
+
+      # ---------- 8. 顺带确认单元测试能编译（不阻塞打包）----------
       # 单元测试（FamilyBillsTests）是在没有 Xcode 的环境里写的：这里只验证它能编译，不运行。
       # 失败只会标成警告，IPA 照常上传；本地运行测试的方法见 README「单元测试」。
       - name: Compile unit tests (non-blocking)

@@ -102,6 +102,7 @@
 | 2026-12-11 | **首次编译通过**（07:30–07:36，run #9，提交 `f748c94`）：编译、打包、上传 `.ipa`、单元测试编译四步全部成功。随后收尾：删定时触发器、恢复 `concurrency`、`actions/checkout` / `actions/upload-artifact` 升到 v7、检查脚本固化 3 条新规则。 |
 | 2026-12-11 | **自己引入的一次回归（run #10 失败）**：收尾时把图片宽度属性键从「能编译的字符串键」改成了凭记忆写的 `kCGImageSourcePropertyPixelWidth`，这个名字也不存在。对照 Apple 文档确认正确的是 `kCGImagePropertyPixelWidth`（iOS 4.0 起），已改正；检查脚本现在同时拦两个错误名字。教训：开发机不能编译，凡是 SDK 名字都要先查文档再写，不要为了「更好看」去动已经编译通过的东西。 |
 | 2026-12-11 | **run #11 编译通过**（07:47–07:54，提交 `3e7419e`）：编译、打包、上传 `.ipa`、单元测试编译全部成功，GitHub 官方 action 的 Node 版本告警也已消除（升到 v7 之后）。`main` 的最新提交是可编译的。 |
+| 2026-12-11 | **IPA 发布到 Releases**（用户要求）：工作流加「Publish to GitHub Release」一步——`main` 编译成功后用自带的 `GITHUB_TOKEN` 重建 tag 为 `latest` 的 Release，附件固定叫 `FamilyBills.ipa`。开发机没有 token，没法手动建 Release，只能走这条路；Artifacts 要登录才能下载且 14 天过期，Release 附件不用登录、不过期。 |
 
 **首次编译暴露的问题（三轮共 39 条错误，按根因分类；绝大多数是静态检查脚本查不出来的）**：
 
