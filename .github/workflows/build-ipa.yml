@@ -188,10 +188,11 @@ jobs:
           IPA=$(find "$GITHUB_WORKSPACE/dist" -name "*.ipa" -print -quit)
           test -n "$IPA"
           cp "$IPA" "$RUNNER_TEMP/FamilyBills.ipa"
+          # 注意：runner 上是 bash 3.2，变量后面直接跟全角字符会被吃掉，一律写成 ${VAR}
           cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
           自动构建：每次 main 分支编译成功后更新这个 Release。
 
-          - 提交：$GITHUB_SHA（$(git log -1 --pretty=%s)）
+          - 提交：${GITHUB_SHA}（$(git log -1 --pretty=%s)）
           - 构建时间：$(date -u +"%Y-%m-%d %H:%M:%SZ")
           - 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
