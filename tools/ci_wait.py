@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""等某次提交触发的 Build IPA 运行结束，打印两个任务（装包 / 界面截图）每一步的结果。
+
+给值班的 worker 用：单次最多等 9 分钟（没结束就用退出码 3 返回，过一会儿再跑一次），
+每 3 分钟才查一次——匿名 API 每个 IP 每小时只有 60 次，查得勤会把额度用光。
+
+用法（仓库根目录）：python -I -X utf8 tools/ci_wait.py <提交前缀> [最多等几分钟，默认 9]
+退出码：0 = 运行已结束（结果看输出）；3 = 还没结束；1 = 没找到运行或查询失败。"""
+import json
+import sys
+import time
+import urllib.request
+
+REPO = "BeanJelly/FamilyBills"
+LIMIT_SECONDS = int(float(sys.argv[2]) * 60) if len(sys.argv) > 2 else 9 * 60
+INTERVAL = 180
+if hasattr(sys.stdout, "buffer"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def get(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "curl/8", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def summary(run_id):
+    try:
+        jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=20")
+        for job in jobs.get("jobs") or []:
+            say(f"任务 {job['name']}：{job.get('conclusion')}（{job.get('started_at')} → {job.get('completed_at')}）")
+            for step in job.get("steps") or []:
+                if step.get("conclusion") not in ("skipped", None) or step.get("status") == "in_progress":
+                    say(f"  {step['name']}：{step.get('status')} / {step.get('conclusion')}")
+            if not job.get("steps"):
+                say("  （没有任何步骤执行——多半是没抢到 runner，重新触发即可）")
+        annotations = get(f"https://api.github.com/repos/{REPO}/check-runs/{jobs['jobs'][0]['id']}/annotations")
+        for item in annotations:
+            say(f"注释 [{item['annotation_level']}] {item['message'][:200]}")
+    except Exception as exc:  # noqa: BLE001
+        say(f"（读取明细失败：{exc}）")
+
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+sha = sys.argv[1]
+started = time.time()
+run_id = None
+while True:
+    try:
+        runs = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=8")
+        match = next((r for r in runs.get("workflow_runs") or [] if (r.get("head_sha") or "").startswith(sha)), None)
+    except Exception as exc:  # noqa: BLE001
+        say(f"查询失败：{exc}")
+        sys.exit(1)
+    if match is not None:
+        run_id = match["id"]
+        break
+    if time.time() - started > LIMIT_SECONDS:
+        say(f"还没登记提交 {sha} 触发的运行（推送后通常几十秒内出现）")
+        sys.exit(3)
+    time.sleep(INTERVAL)
+
+say(f"运行 #{match['run_number']}（id {run_id}）：{match['html_url']}")
+while match.get("status") != "completed":
+    if time.time() - started > LIMIT_SECONDS:
+        say(f"还没结束：{match.get('status')}（已等 {int((time.time() - started) // 60)} 分钟，稍后再跑一次）")
+        sys.exit(3)
+    time.sleep(INTERVAL)
+    try:
+        match = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}")
+    except Exception as exc:  # noqa: BLE001
+        say(f"查询失败：{exc}；等 5 分钟再查")
+        time.sleep(300)
+
+say(f"最终结果：{match.get('status')} / {match.get('conclusion')}")
+summary(run_id)

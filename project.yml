@@ -112,27 +112,15 @@ targets:
         DEVELOPMENT_TEAM: ""
         PROVISIONING_PROFILE_SPECIFIER: ""
 
+    # Target Scheme 只认扁平键（testTargets / configVariants / gatherCoverageData …）；
+    # 项目级 schemes: 才支持 build/run/test/profile 嵌套子块，写在这里会被静默忽略，
+    # 生成出没有测试目标的 scheme（xcodebuild test 报 not configured for the test action）。
+    # 列出的测试目标会同时加进 build 和 test 条目；run/test/analyze 默认用 Debug、
+    # profile/archive 默认用 Release，无需再写。
     scheme:
-      configure: true
-      build:
-        targets:
-          FamilyBills: all
-          FamilyBillsTests: [test]
-          FamilyBillsUITests: [test]
-      run:
-        config: Debug
-      test:
-        config: Debug
-        gatherCoverageData: false
-        targets:
-          - FamilyBillsTests
-          - FamilyBillsUITests
-      profile:
-        config: Release
-      analyze:
-        config: Debug
-      archive:
-        config: Release
+      testTargets:
+        - FamilyBillsTests
+        - FamilyBillsUITests
 
   # 单元测试（Swift Testing）：金额 / 日期解析 / 离线写队列 / 聊天窗口这些纯逻辑。
   # 跑法：xcodebuild test -project FamilyBills.xcodeproj -scheme FamilyBills -destination 'platform=iOS Simulator,name=<模拟器名>'
