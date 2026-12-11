@@ -88,6 +88,9 @@ final class AppModel {
         await session.initialize()
         guard session.phase == .signedIn else { return }
         await didSignIn()
+        #if DEBUG
+        UITestSupport.applyLaunchState(self)
+        #endif
         lockIfNeeded()
         if isLocked {
             // 锁定后立即触发系统验证

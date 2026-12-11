@@ -78,7 +78,14 @@ final class APIClient {
         }
         self.baseURL = URL(string: text) ?? baseURL
         // .default 配置共享全局 Cookie 存储（httpShouldSetCookies 默认开启），登录会话随请求自动携带
-        self.session = URLSession(configuration: .default)
+        let configuration = URLSessionConfiguration.default
+        #if DEBUG
+        if UITestSupport.isActive {
+            // 截图模式：所有请求交给假数据，不访问网络（见 UITestSupport.swift）
+            configuration.protocolClasses = [UITestStubURLProtocol.self] + (configuration.protocolClasses ?? [])
+        }
+        #endif
+        self.session = URLSession(configuration: configuration)
     }
 
     /// 末尾多余的 "/" 会被归一化

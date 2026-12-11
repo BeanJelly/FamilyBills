@@ -16,6 +16,9 @@
 #   6. 上传 .ipa 产物（Actions 页面该次运行底部的 Artifacts 里下载）
 #   7. 把 .ipa 发布到 GitHub Release（tag 为 latest，每次 main 编译成功后自动更新）
 #
+# 另有一个「UI screenshots」任务：安装包编译成功后，在模拟器里把主要页面逐个截图，
+# 推到 ci-screens 分支（开发机没有模拟器，界面效果靠它来看）。
+#
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
 name: Build IPA
@@ -221,6 +224,110 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/DerivedDataTests" \
             CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+  # ======================================================================
+  # 界面截图：在模拟器里把主要页面逐个截下来，推到 ci-screens 分支
+  # ----------------------------------------------------------------------
+  # 开发机没有模拟器，界面效果只能靠这些截图来看。App 带 -uitest 参数启动（DEBUG 构建，
+  # 用 tools/gen_uitest_fixtures.py 生成的假数据，不连网络），由 FamilyBillsUITests 逐场景截图。
+  # 这个任务失败不影响上面的安装包和 Release。
+  # 查看：仓库的 ci-screens 分支（shots/*.png），或
+  #   https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/shots/<场景名>.png
+  # ======================================================================
+  screenshots:
+    name: UI screenshots
+    needs: build
+    if: needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      # 假数据按「今天」计算日期，每次都重新生成，截图永远落在当月
+      - name: Regenerate UI-test fixtures
+        run: python3 tools/gen_uitest_fixtures.py
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Pick a simulator
+        run: |
+          xcodebuild -version
+          UDID=$(xcrun simctl list devices available -j | python3 tools/pick_simulator.py)
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "模拟器 UDID：$UDID"
+
+      - name: Build for testing (simulator)
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project "$PROJECT_NAME.xcodeproj" \
+            -scheme "$SCHEME_NAME" \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/UI" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-build.log"
+
+      # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程
+      - name: Take screenshots
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          set -o pipefail
+          TEST_RUNNER_SCREENSHOT_DIR="$RUNNER_TEMP/shots" \
+          TEST_RUNNER_SCREENSHOT_ONLY="${{ vars.SCREENSHOT_ONLY }}" \
+          xcodebuild test-without-building \
+            -project "$PROJECT_NAME.xcodeproj" \
+            -scheme "$SCHEME_NAME" \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/UI" \
+            -only-testing:FamilyBillsUITests \
+            -resultBundlePath "$RUNNER_TEMP/shots.xcresult" 2>&1 | tee "$RUNNER_TEMP/ui-test.log"
+
+      - name: Collect screenshots and logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/publish/shots" "$RUNNER_TEMP/publish/logs"
+          if ls "$RUNNER_TEMP/shots/"*.png > /dev/null 2>&1; then
+            # 原图是 3 倍屏（约 1179×2556），缩到长边 1280 再发布
+            for file in "$RUNNER_TEMP/shots/"*.png; do
+              sips -Z 1280 "$file" --out "$RUNNER_TEMP/publish/shots/$(basename "$file")" > /dev/null
+            done
+          else
+            echo "::warning::测试没有写出截图文件，改从 xcresult 导出附件"
+            xcrun xcresulttool export attachments \
+              --path "$RUNNER_TEMP/shots.xcresult" \
+              --output-path "$RUNNER_TEMP/publish/shots" || true
+          fi
+          cp "$RUNNER_TEMP/ui-build.log" "$RUNNER_TEMP/ui-test.log" "$RUNNER_TEMP/publish/logs/" 2> /dev/null || true
+          COUNT=$(ls "$RUNNER_TEMP/publish/shots" 2> /dev/null | grep -c "\.png$")
+          echo "截图数量：$COUNT"
+          test "$COUNT" -gt 0
+
+      # 孤儿分支每次整体覆盖：仓库体积不会随截图次数累积
+      - name: Publish to ci-screens branch
+        if: always()
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "ci-screens-bot"
+          git config user.email "actions@github.com"
+          git checkout --orphan ci-screens
+          git rm -rf --cached -q .
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          mv "$RUNNER_TEMP/publish/shots" "$RUNNER_TEMP/publish/logs" .
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > SOURCE.txt
+          git add SOURCE.txt shots logs
+          git commit -q -m "界面截图（run ${GITHUB_RUN_NUMBER}，${GITHUB_SHA}）" || echo "没有可提交的内容"
+          git push -f origin ci-screens || echo "::warning::ci-screens 分支推送失败"
 
 # =============================================================================
 # 附录：正式签名扩展位（默认不启用）

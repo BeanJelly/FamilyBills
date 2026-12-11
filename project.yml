@@ -118,6 +118,7 @@ targets:
         targets:
           FamilyBills: all
           FamilyBillsTests: [test]
+          FamilyBillsUITests: [test]
       run:
         config: Debug
       test:
@@ -125,6 +126,7 @@ targets:
         gatherCoverageData: false
         targets:
           - FamilyBillsTests
+          - FamilyBillsUITests
       profile:
         config: Release
       analyze:
@@ -149,3 +151,25 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.wangmazi.familybills.tests
         GENERATE_INFOPLIST_FILE: YES
+
+  # 界面截图（XCUITest）：带 -uitest 参数启动 App（假数据、不连网络），逐个场景截图。
+  # 开发机没有模拟器，界面效果靠 CI 跑这个目标来看；不进安装包。
+  # 跑法：xcodebuild test -project FamilyBills.xcodeproj -scheme FamilyBills \
+  #         -only-testing:FamilyBillsUITests -destination 'platform=iOS Simulator,name=<模拟器名>'
+  # 截图写到当前环境变量 SCREENSHOT_DIR 指定的目录（没设则写进临时目录）。
+  FamilyBillsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+
+    sources:
+      - path: FamilyBillsUITests
+
+    dependencies:
+      - target: FamilyBills
+
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.wangmazi.familybills.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: FamilyBills
