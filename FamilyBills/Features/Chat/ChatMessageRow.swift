@@ -129,8 +129,8 @@ struct ChatBubbleShape: InsettableShape {
         path.move(to: CGPoint(x: minX + radius, y: minY))
         path.addLine(to: CGPoint(x: maxX - radius, y: minY))
         // 右上角
-        path.addArc(center: CGPoint(x: maxX - radius, y: minY + radius), radius: radius,
-                    startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        path.addRelativeArc(center: CGPoint(x: maxX - radius, y: minY + radius), radius: radius,
+                            startAngle: .degrees(-90), delta: .degrees(90))
         if showsTail && isMine {
             // 右下尾巴：右缘下行 → 外凸弧线收进尖端 → 内凹弧线回到下缘
             path.addLine(to: CGPoint(x: maxX, y: maxY - tail))
@@ -140,13 +140,13 @@ struct ChatBubbleShape: InsettableShape {
                               control: CGPoint(x: maxX - tail * 0.45, y: maxY - tail * 0.55))
             path.addLine(to: CGPoint(x: minX + radius, y: maxY))
             // 左下角
-            path.addArc(center: CGPoint(x: minX + radius, y: maxY - radius), radius: radius,
-                        startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+            path.addRelativeArc(center: CGPoint(x: minX + radius, y: maxY - radius), radius: radius,
+                                startAngle: .degrees(90), delta: .degrees(90))
         } else {
             path.addLine(to: CGPoint(x: maxX, y: maxY - radius))
             // 右下角
-            path.addArc(center: CGPoint(x: maxX - radius, y: maxY - radius), radius: radius,
-                        startAngle: 0, endAngle: .pi / 2, clockwise: true)
+            path.addRelativeArc(center: CGPoint(x: maxX - radius, y: maxY - radius), radius: radius,
+                                startAngle: .degrees(0), delta: .degrees(90))
             if showsTail {
                 // 左下尾巴（对方）：下缘向左 → 内凹弧线收进尖端 → 外凸弧线回到左缘
                 path.addLine(to: CGPoint(x: minX + tail, y: maxY))
@@ -157,14 +157,14 @@ struct ChatBubbleShape: InsettableShape {
             } else {
                 path.addLine(to: CGPoint(x: minX + radius, y: maxY))
                 // 左下角
-                path.addArc(center: CGPoint(x: minX + radius, y: maxY - radius), radius: radius,
-                            startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+                path.addRelativeArc(center: CGPoint(x: minX + radius, y: maxY - radius), radius: radius,
+                                    startAngle: .degrees(90), delta: .degrees(90))
             }
         }
         path.addLine(to: CGPoint(x: minX, y: minY + radius))
         // 左上角
-        path.addArc(center: CGPoint(x: minX + radius, y: minY + radius), radius: radius,
-                    startAngle: .pi, endAngle: .pi * 3 / 2, clockwise: true)
+        path.addRelativeArc(center: CGPoint(x: minX + radius, y: minY + radius), radius: radius,
+                            startAngle: .degrees(180), delta: .degrees(90))
         path.closeSubpath()
         return path
     }

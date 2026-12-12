@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 // 任务 B9 · 家庭聊天根级 Sheet（iMessage 风格改版）：
 // 头部（对方头像 + 昵称 + 连接状态圆点行）、错误重试条、加载 / 未配对空态、消息列表、
