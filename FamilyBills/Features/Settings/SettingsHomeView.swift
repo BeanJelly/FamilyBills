@@ -4,6 +4,12 @@ import SwiftUI
 // 方案 A：入口列表 + 用户卡原地展开改昵称；管理器全部下沉到 /settings/* 子页。
 // 分类 / 预算摘要走 SessionStore；周期账单 / 账户计数在本页各请求一次（失败保留「加载中」不报错）。
 
+/// 「我的」首页计数摘要缓存（键 settings-counts:<familyId>；仅本文件内使用）
+private struct SettingsCountsCacheFile: Codable {
+    let recurringCount: Int
+    let accountCount: Int
+}
+
 @MainActor
 @Observable
 final class SettingsHomeModel {
@@ -20,34 +26,62 @@ final class SettingsHomeModel {
     /// 上次拉计数的 revision：页面重新可见但 revision 没变时不重复两笔请求
     @ObservationIgnored private var loadedRevision: Int?
 
-    /// 初次与 app.revision 变化时刷新摘要值（task(id:) 首次出现也会执行）
-    @MainActor func load(_ app: AppModel) async {
-        guard app.session.current != nil else { return }
+    /// 从离线缓存同步预填昵称与入口计数（SWR：切到「我的」即显，不闪「加载中」）
+    @MainActor func hydrateFromCache(_ app: AppModel) {
         if nickname.isEmpty {
             nickname = app.session.user?.nickname ?? ""
         }
+        guard recurringCount == nil || accountCount == nil,
+              let familyId = app.session.family?.id else { return }
+        guard let cached = app.offlineCache.load(
+            SettingsCountsCacheFile.self,
+            key: "settings-counts:\(String(familyId))"
+        ) else { return }
+        if recurringCount == nil {
+            recurringCount = cached.data.recurringCount
+        }
+        if accountCount == nil {
+            accountCount = cached.data.accountCount
+        }
+    }
+
+    /// 初次与 app.revision 变化时刷新摘要值（task(id:) 首次出现也会执行）
+    @MainActor func load(_ app: AppModel) async {
+        guard app.session.current != nil else { return }
+        hydrateFromCache(app)
+        var categoriesTask: Task<Void, Never>?
+        var budgetTask: Task<Void, Never>?
         if !loadedOnce {
             loadedOnce = true
-            await app.session.loadCategories()
-            await app.session.loadBudget()
+            categoriesTask = Task { await app.session.loadCategories() }
+            budgetTask = Task { await app.session.loadBudget() }
         }
-        guard app.revision != loadedRevision else { return }
-        loadedRevision = app.revision
-        // 两笔请求并发：网络等待重叠，互不阻塞
-        let recurringTask = Task { try await app.services.recurring.list() }
-        let accountsTask = Task { try await app.services.accounts.list() }
-        let recurringList = try? await recurringTask.value
-        if let list = recurringList {
-            recurringCount = list.filter { $0.active }.count
+        if app.revision != loadedRevision {
+            loadedRevision = app.revision
+            // 两笔计数请求与分类/预算全并发：网络等待重叠，互不阻塞
+            let recurringTask = Task { try await app.services.recurring.list() }
+            let accountsTask = Task { try await app.services.accounts.list() }
+            let recurringList = try? await recurringTask.value
+            if let list = recurringList {
+                recurringCount = list.filter { $0.active }.count
+            }
+            let accountList = try? await accountsTask.value
+            if let list = accountList {
+                accountCount = list.filter { !$0.archived }.count
+            }
+            if let recurringCount, let accountCount, let familyId = app.session.family?.id {
+                app.offlineCache.save(
+                    SettingsCountsCacheFile(recurringCount: recurringCount, accountCount: accountCount),
+                    key: "settings-counts:\(String(familyId))"
+                )
+            }
+            if recurringList == nil || accountList == nil {
+                // 任一失败（含被取消）：放开 revision 记号，下个周期重试
+                loadedRevision = nil
+            }
         }
-        let accountList = try? await accountsTask.value
-        if let list = accountList {
-            accountCount = list.filter { !$0.archived }.count
-        }
-        if recurringList == nil || accountList == nil {
-            // 任一失败（含被取消）：放开 revision 记号，下个周期重试
-            loadedRevision = nil
-        }
+        await categoriesTask?.value
+        await budgetTask?.value
     }
 
     @MainActor func saveProfile(_ app: AppModel) async {
@@ -166,6 +200,9 @@ final class SettingsHomeModel {
                     }
                 }
             }
+        }
+        .onAppear {
+            model.hydrateFromCache(app)
         }
         .task(id: app.revision) {
             await model.load(app)

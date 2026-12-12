@@ -18,56 +18,102 @@ private struct LoadEnvelope<Payload: Decodable>: Decodable {
     let data: Payload
 }
 
-/// 离线只读缓存：将最近成功加载的账单月视图、账户余额、净资产与统计快照存 Application Support，
-/// 断网/接口失败时降级展示 + 标注缓存时间；写路径仍要求在线（或走离线写队列）。
-/// 登出时由 SessionStore.clear() 调 clearAll() 统一清除，避免共享设备残留。
+/// 内存层缓存条（同会话二次命中免读盘免 JSON 解码）
+private struct MemoryCacheEntry {
+    let savedAt: Date
+    let value: Any
+}
+
+/// 离线只读缓存：将最近成功加载的账单月视图、账户余额、净资产、体重与统计快照存 Application Support，
+/// 同时维护会话内内存层：SWR 秒出时同会话零读盘零解码，写盘走串行后台队列不卡主线程。
+/// 登出时由 SessionStore.clear() 调 clearAll() 同步清内存并物理清空磁盘，避免共享设备残留。
 @MainActor
-@Observable
 final class OfflineCache {
     /// key → savedAt 毫秒（分组淘汰用）；index.json 持久化
-    @ObservationIgnored private var index: [String: Int] = [:]
-    @ObservationIgnored private var indexLoaded = false
+    private var index: [String: Int] = [:]
+    private var indexLoaded = false
+    /// 同会话内存层缓存（key → MemoryCacheEntry）
+    private var memory: [String: MemoryCacheEntry] = [:]
+    /// 串行后台磁盘 I/O 队列（仅接收 Sendable 值，绝不触碰 MainActor，避免死锁与并发竞态）
+    private let ioQueue = DispatchQueue(label: "com.familybills.offlinecache", qos: .utility)
 
     /// 同分组前缀（如 "stats:12:"）配合 maxGroupEntries 按时间淘汰最旧条目；maxGroupEntries <= 0 不淘汰
     func save<T: Encodable>(_ value: T, key: String, group: String? = nil, maxGroupEntries: Int = 0) {
         loadIndexIfNeeded()
-        let envelope = StoreEnvelope(savedAt: Date(), data: value)
-        guard let data = try? APIJSON.encoder.encode(envelope) else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: fileURL(for: key), options: .atomic)
-        } catch {
-            // 存储不可用时静默放弃，离线降级只是增强能力
-            return
-        }
-        index[key] = milliseconds(from: Date())
-        writeIndex()
+        let savedAt = Date()
+        memory[key] = MemoryCacheEntry(savedAt: savedAt, value: value)
+        let envelope = StoreEnvelope(savedAt: savedAt, data: value)
+        guard let payloadData = try? APIJSON.encoder.encode(envelope) else { return }
+
+        index[key] = milliseconds(from: savedAt)
+        var evictedURLs: [URL] = []
         if let group, maxGroupEntries >= 1 {
-            pruneGroup(group, maxEntries: maxGroupEntries)
+            evictedURLs = pruneGroup(group, maxEntries: maxGroupEntries)
+        }
+        let dir = directory
+        let targetURL = fileURL(for: key)
+        let idxURL = indexURL
+        let idxData = try? APIJSON.encoder.encode(index)
+
+        ioQueue.async {
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try payloadData.write(to: targetURL, options: .atomic)
+                for url in evictedURLs {
+                    try? fm.removeItem(at: url)
+                }
+                if let idxData {
+                    try idxData.write(to: idxURL, options: .atomic)
+                }
+            } catch {
+                // 存储不可用时静默放弃，离线降级只是增强能力
+            }
         }
     }
 
     func load<T: Decodable>(_ type: T.Type, key: String) -> CachedEnvelope<T>? {
+        if let hit = memory[key], let typed = hit.value as? T {
+            return CachedEnvelope(savedAt: hit.savedAt, data: typed)
+        }
         guard let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
         guard let envelope = try? APIJSON.decoder.decode(LoadEnvelope<T>.self, from: data) else { return nil }
+        memory[key] = MemoryCacheEntry(savedAt: envelope.savedAt, value: envelope.data)
         return CachedEnvelope(savedAt: envelope.savedAt, data: envelope.data)
     }
 
     func clear(key: String) {
         loadIndexIfNeeded()
-        try? FileManager.default.removeItem(at: fileURL(for: key))
+        memory.removeValue(forKey: key)
         index.removeValue(forKey: key)
-        writeIndex()
+        let targetURL = fileURL(for: key)
+        let idxURL = indexURL
+        let idxData = try? APIJSON.encoder.encode(index)
+        let dir = directory
+        ioQueue.async {
+            let fm = FileManager.default
+            try? fm.removeItem(at: targetURL)
+            if let idxData {
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? idxData.write(to: idxURL, options: .atomic)
+            }
+        }
     }
 
     func clearAll() {
-        let fileManager = FileManager.default
-        if let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files {
-                try? fileManager.removeItem(at: file)
+        memory = [:]
+        index = [:]
+        indexLoaded = true
+        let dir = directory
+        // 登出 / 401 时同步等在途写盘完成并物理清空目录，确保敏感快照立即擦除
+        ioQueue.sync {
+            let fm = FileManager.default
+            if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for file in files {
+                    try? fm.removeItem(at: file)
+                }
             }
         }
-        index = [:]
     }
 
     // MARK: - 内部实现
@@ -97,26 +143,18 @@ final class OfflineCache {
         index = loaded
     }
 
-    private func writeIndex() {
-        guard let data = try? APIJSON.encoder.encode(index) else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: indexURL, options: .atomic)
-        } catch {
-            // 同上，静默放弃
-        }
-    }
-
-    /// 同分组前缀按 savedAt 降序保留前 maxEntries 条，其余删除
-    private func pruneGroup(_ group: String, maxEntries: Int) {
+    /// 同分组前缀按 savedAt 降序保留前 maxEntries 条，返回待删除文件 URL（与本次 index 合并一次写盘）
+    private func pruneGroup(_ group: String, maxEntries: Int) -> [URL] {
         let entries = index.filter { $0.key.hasPrefix(group) }
-        guard entries.count > maxEntries else { return }
+        guard entries.count > maxEntries else { return [] }
         let sorted = entries.sorted { lhs, rhs in lhs.value > rhs.value }
+        var evicted: [URL] = []
         for entry in sorted.dropFirst(maxEntries) {
-            try? FileManager.default.removeItem(at: fileURL(for: entry.key))
+            evicted.append(fileURL(for: entry.key))
             index.removeValue(forKey: entry.key)
+            memory.removeValue(forKey: entry.key)
         }
-        writeIndex()
+        return evicted
     }
 
     private func milliseconds(from date: Date) -> Int {

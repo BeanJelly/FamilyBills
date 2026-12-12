@@ -15,8 +15,14 @@ final class AccountsModel {
     private(set) var accounts: [Account] = []
     private(set) var bills: [CreditBill] = []
     private(set) var isLoading = false
+    private(set) var hasAttemptedLoad = false
+    private(set) var hasData = false
     /// 离线降级数据的时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
+
+    var isInitialPending: Bool {
+        !hasData && (isLoading || !hasAttemptedLoad)
+    }
     var successTick = 0
     var errorTick = 0
 
@@ -52,17 +58,32 @@ final class AccountsModel {
         return parts.joined(separator: " · ")
     }
 
+    /// 从离线缓存同步预填账户与账单（SWR：进页即显，后台静默刷新）
+    @MainActor func hydrateFromCache(_ app: AppModel) {
+        guard !hasData, let familyId = app.session.family?.id else { return }
+        guard let cached = app.offlineCache.load(AccountsCacheFile.self, key: "accounts:\(String(familyId))") else {
+            return
+        }
+        accounts = cached.data.accounts
+        bills = cached.data.bills
+        hasData = true
+        offlineSince = nil
+        rebuildDerived()
+    }
+
     @MainActor func load(_ app: AppModel) async {
         generation += 1
         let request = generation
+        hydrateFromCache(app)
         isLoading = true
         defer {
             if request == generation {
                 isLoading = false
+                hasAttemptedLoad = true
             }
         }
         var cacheKey: String?
-        if let familyId = app.session.family?.id { cacheKey = "accounts:\(familyId)" }
+        if let familyId = app.session.family?.id { cacheKey = "accounts:\(String(familyId))" }
         do {
             let nextAccounts = try await app.services.accounts.list()
             guard request == generation else { return }
@@ -80,6 +101,7 @@ final class AccountsModel {
             guard request == generation else { return }
             accounts = nextAccounts
             bills = nextBills
+            hasData = true
             offlineSince = nil
             rebuildDerived()
             if let cacheKey {
@@ -91,6 +113,7 @@ final class AccountsModel {
             if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
                 accounts = cached.data.accounts
                 bills = cached.data.bills
+                hasData = true
                 offlineSince = cached.savedAt
                 rebuildDerived()
             } else {
@@ -146,7 +169,7 @@ struct AccountsSettingsView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 0, trailing: 16))
             }
-            if model.isLoading && model.accounts.isEmpty {
+            if model.isInitialPending {
                 Section {
                     SkeletonListView(rows: 4)
                 }
@@ -201,6 +224,9 @@ struct AccountsSettingsView: View {
                     Label("添加", systemImage: "plus")
                 }
             }
+        }
+        .onAppear {
+            model.hydrateFromCache(app)
         }
         .task(id: app.revision) {
             await model.load(app)

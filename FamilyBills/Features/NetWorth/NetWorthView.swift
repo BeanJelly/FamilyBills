@@ -22,26 +22,45 @@ private struct NetWorthTrendPoint: Identifiable {
 final class NetWorthModel {
     private(set) var data: NetWorth?
     private(set) var isLoading = false
+    private(set) var hasAttemptedLoad = false
     private(set) var loadError = ""
     /// 离线降级数据的时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
+
+    var isInitialPending: Bool {
+        data == nil && loadError.isEmpty && (isLoading || !hasAttemptedLoad)
+    }
     /// 走势数据点（数据到达时构建一次，图表 / 表格渲染不再逐帧 map）
     fileprivate private(set) var trendPoints: [NetWorthTrendPoint] = []
 
     @ObservationIgnored private var generation = 0
 
+    /// 从离线缓存同步预填净资产（SWR：进页即显，后台静默刷新）
+    func hydrateFromCache(_ app: AppModel) {
+        guard data == nil, let familyId = app.session.family?.id else { return }
+        guard let cached = app.offlineCache.load(NetWorth.self, key: "networth:\(String(familyId))") else {
+            return
+        }
+        data = cached.data
+        offlineSince = nil
+        loadError = ""
+        rebuildTrendPoints()
+    }
+
     func load(_ app: AppModel) async {
         generation += 1
         let request = generation
+        hydrateFromCache(app)
         isLoading = true
         loadError = ""
         defer {
             if request == generation {
                 isLoading = false
+                hasAttemptedLoad = true
             }
         }
         var cacheKey: String?
-        if let familyId = app.session.family?.id { cacheKey = "networth:\(familyId)" }
+        if let familyId = app.session.family?.id { cacheKey = "networth:\(String(familyId))" }
         do {
             let result = try await app.services.accounts.netWorth()
             guard request == generation else { return }
@@ -101,7 +120,7 @@ struct NetWorthView: View {
                                 actionTitle: "重新加载",
                                 action: { Task { await model.load(app) } })
                 }
-                if model.isLoading && model.data == nil {
+                if model.isInitialPending {
                     SkeletonListView(rows: 5)
                         .cardSurface()
                 } else if !model.loadError.isEmpty && model.data == nil {
@@ -122,6 +141,9 @@ struct NetWorthView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load(app) }
         .contentMargins(.bottom, 96, for: .scrollContent)
+        .onAppear {
+            model.hydrateFromCache(app)
+        }
         .task {
             await model.load(app)
         }

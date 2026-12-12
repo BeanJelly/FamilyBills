@@ -84,21 +84,26 @@ final class AppModel {
         api.onUnauthorized = { [weak self] in
             self?.handleUnauthorized()
         }
+        // 磁盘缓存会话已同步恢复登录态时，首帧即按设置上锁，避免验证前露出一帧缓存数据
+        if session.phase == .signedIn {
+            lockIfNeeded()
+        }
     }
 
     var currentMemberID: Int? { session.user?.id }
 
     // MARK: - 启动与前后台
 
-    /// 启动：连通性监听 → 会话初始化 → 已登录则启动聊天、预载分类、重放离线队列
+    /// 启动：连通性监听 → 会话初始化 → 已登录则启动聊天、并发刷新分类/预算/离线重放/通知
     func bootstrap() async {
         connectivity.start()
-        // 通知：先读授权状态，再按开关重排每日习惯提醒（无需登录）
-        await notifications.refreshStatus()
-        await notifications.syncDailyReminders(settings: settings)
         await session.initialize()
         guard session.phase == .signedIn else {
             hasBootstrapped = true
+            Task {
+                await notifications.refreshStatus()
+                await notifications.syncDailyReminders(settings: settings)
+            }
             return
         }
         await didSignIn()
@@ -157,6 +162,7 @@ final class AppModel {
     /// 同一账号重新登录后自动恢复；这里只负责提示一次
     func handleUnauthorized() {
         let wasSignedIn = session.current != nil
+        isLocked = false
         QuickActionBridge.shared.clear()
         NotificationCoordinator.shared.clear()
         chat.stop()
@@ -170,6 +176,7 @@ final class AppModel {
 
     /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态
     func signOut() async {
+        isLocked = false
         QuickActionBridge.shared.clear()
         NotificationCoordinator.shared.clear()
         Task { await notifications.clearAllOnSignOut() }
@@ -214,13 +221,23 @@ final class AppModel {
         }
     }
 
-    /// 登录 / 注册 / 邀请加入成功、`session.setSession` 之后调用：启动聊天、预载分类、重放离线队列
+    /// 登录 / 注册 / 邀请加入成功、`session.setSession` 之后调用：启动聊天，并发刷新分类、预算、离线队列与通知
     func didSignIn() async {
         chat.start()
-        await session.loadCategories()
-        await replayPending()
-        // 登录后立即排期到期账单提醒（跳过去抖，拿到最新列表）
-        await syncNotifications(forceBills: true)
+        let categoriesTask = Task { await session.loadCategories() }
+        let budgetTask = Task { await session.loadBudget() }
+        Task { await replayPending() }
+        Task {
+            await notifications.refreshStatus()
+            await budgetTask.value
+            await syncNotifications(forceBills: true)
+        }
+        // 首次登录或 UI 测试尚无磁盘分类缓存时，等分类与预算就绪再继续；
+        // 已有缓存时后台无感更新，不阻塞解锁与首屏交互
+        if session.categories.isEmpty {
+            await categoriesTask.value
+            await budgetTask.value
+        }
     }
 
     /// 联网恢复 / 回到前台 / 启动时尝试重放离线队列（1 秒去抖由调用方保证）
@@ -337,11 +354,10 @@ final class AppModel {
 
     // MARK: - 应用锁
 
-    /// 开启了应用锁则置为锁定
+    /// 已登录且开启了应用锁则置为锁定（未登录态不锁，避免挡住登录页）
     func lockIfNeeded() {
-        if settings.biometricLockEnabled {
-            isLocked = true
-        }
+        guard session.phase == .signedIn, settings.biometricLockEnabled else { return }
+        isLocked = true
     }
 
     /// 系统生物识别 / 密码验证；成功解除锁定，失败保持锁定
