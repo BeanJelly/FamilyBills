@@ -215,11 +215,21 @@ final class WeightsModel {
         chartSeries = members.enumerated().compactMap { index, member -> WeightSeries? in
             let records = sorted.filter { $0.memberId == member.id }
             guard !records.isEmpty else { return nil }
-            let byDate = Dictionary(records.map { ($0.recordedOn, $0.weightKg) },
+            let byDate = Dictionary(records.map { ($0.recordedOn, $0) },
                                     uniquingKeysWith: { first, _ in first })
+            var previousWeight: Decimal?
             let points = dates.enumerated().compactMap { position, date -> WeightChartPoint? in
-                guard let value = byDate[date] else { return nil }
-                return WeightChartPoint(index: position, value: value.doubleValue)
+                guard let item = byDate[date] else { return nil }
+                let delta = previousWeight.map { (item.weightKg - $0).rounded(toPlaces: 1) }
+                previousWeight = item.weightKg
+                return WeightChartPoint(
+                    index: position,
+                    date: date,
+                    value: item.weightKg.doubleValue,
+                    weightKg: item.weightKg,
+                    bodyFatPct: item.bodyFatPct,
+                    deltaFromPrevious: delta
+                )
             }
             guard !points.isEmpty else { return nil }
             return WeightSeries(memberID: member.id, nickname: member.nickname,
@@ -253,10 +263,32 @@ final class WeightsModel {
     }
 }
 
-/// 趋势图的单点（x = 去重日期列表里的序号；值直接存 Double，绘图零转换）
+/// 趋势图的单点（x = 去重日期列表里的序号；同时保留当日原始数值与体脂，点选 O(1) 读取）
 private struct WeightChartPoint: Hashable {
     let index: Int
+    let date: String
     let value: Double
+    let weightKg: Decimal
+    let bodyFatPct: Decimal?
+    let deltaFromPrevious: Decimal?
+}
+
+/// 图表渲染用的预计算系列（Chart 闭包内零 if / 零过滤）
+private struct WeightDisplaySeries: Identifiable {
+    let series: WeightSeries
+    let dotPoints: [WeightChartPoint]
+
+    var id: Int { series.id }
+}
+
+/// 选中某日时的单条成员读数
+private struct WeightPointReadout: Identifiable {
+    let memberID: Int
+    let nickname: String
+    let color: Color
+    let point: WeightChartPoint
+
+    var id: Int { memberID }
 }
 
 /// 一位成员的折线
@@ -298,6 +330,14 @@ struct WeightSettingsView: View {
     @State private var deleting: WeightItem?
     /// 明细分页大小：一次只布局一页，点「加载更多」追加
     @State private var historyLimit = 20
+    /// 趋势图当前筛选成员（nil = 全部；多人家庭首次加载默认聚焦本人，避免跨成员大跨度压平曲线）
+    @State private var selectedMemberID: Int?
+    /// 是否已完成过默认成员聚焦（用户手动切到「全部」后不再覆盖）
+    @State private var memberFilterInitialized = false
+    /// 图表交互选中 X 坐标（chartXSelection）
+    @State private var selectedChartX: Double?
+    /// 抬手后保留最近一次点选的日期索引，方便从容看数值
+    @State private var pinnedDateIndex: Int?
 
     private var myID: Int {
         app.session.user?.id ?? 0
@@ -338,6 +378,7 @@ struct WeightSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)
+            syncDefaultMemberFilter()
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
@@ -494,103 +535,507 @@ struct WeightSettingsView: View {
     @ViewBuilder
     private var trendCard: some View {
         let dates = model.dedupedDates
+        let visible = visibleChartSeries
+        let hasCurve = visible.contains { $0.points.count > 1 }
+        let recordedIndices = recordedDateIndices(in: visible)
+        let activeIndex = resolveActiveIndex(recordedIndices: recordedIndices)
+        let yStats = weightRange(in: visible)
+        let yTicks = ChartStyle.niceRangeTicks(min: yStats.min, max: yStats.max, maxIntervals: 4)
+
         PanelCard(title: "趋势", caption: "单位：kg") {
-            if dates.count > 1 {
-                VStack(alignment: .leading, spacing: 12) {
-                    legend
-                    trendChart(dates: dates)
+            if dates.count > 1 && !visible.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.chartSeries.count > 1 {
+                        memberFilterBar
+                    }
+                    if hasCurve {
+                        trendHighlightHeader(
+                            dates: dates,
+                            visible: visible,
+                            activeIndex: activeIndex,
+                            yRange: yStats
+                        )
+                        trendChart(
+                            dates: dates,
+                            visible: visible,
+                            activeIndex: activeIndex,
+                            yTicks: yTicks
+                        )
+                    } else {
+                        singleDayHint(text: "当前筛选成员仅记录 1 天——再记一天，或切到「全部」查看家庭趋势。")
+                    }
                 }
+                .onChange(of: selectedChartX) { _, next in
+                    if let next, let snapped = nearestIndex(to: next, in: recordedIndices) {
+                        pinnedDateIndex = snapped
+                    }
+                }
+                .onChange(of: selectedMemberID) { _, _ in
+                    selectedChartX = nil
+                    pinnedDateIndex = nil
+                }
+                .onChange(of: model.dedupedDates) { _, _ in
+                    selectedChartX = nil
+                    pinnedDateIndex = nil
+                    syncDefaultMemberFilter()
+                }
+                .sensoryFeedback(.selection, trigger: activeIndex)
             } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.title)
-                        .foregroundStyle(Theme.primary.opacity(0.4))
-                    Text("已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
-                        .font(.caption)
-                        .foregroundStyle(Theme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+                singleDayHint(text: "已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
             }
         }
     }
 
-    private var legend: some View {
+    private func singleDayHint(text: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "chart.xyaxis.line")
+                .font(.title)
+                .foregroundStyle(Theme.primary.opacity(0.4))
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+    }
+
+    /// 多人家庭首次进入默认聚焦到当前用户（若本人有 >=2 条记录），避免跨成员 20+ kg 差距把曲线压平
+    private func syncDefaultMemberFilter() {
+        guard !memberFilterInitialized, model.chartSeries.count > 1 else { return }
+        if let mine = model.chartSeries.first(where: { $0.memberID == myID && $0.points.count > 1 }) {
+            selectedMemberID = mine.memberID
+        }
+        memberFilterInitialized = true
+    }
+
+    /// 成员切换胶囊（兼具图例与 Y 轴聚焦：多人差距大时点单人即可放大观察细节波动）
+    private var memberFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(model.chartSeries) { series in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(series.color)
-                            .frame(width: 8, height: 8)
-                        Text(series.nickname)
-                            .font(.caption2)
+                    memberFilterChip(
+                        title: series.nickname,
+                        dotColor: series.color,
+                        isSelected: selectedMemberID == series.memberID
+                    ) {
+                        withAnimation(.snappy) { selectedMemberID = series.memberID }
+                    }
+                }
+                memberFilterChip(title: "全部", dotColor: nil, isSelected: selectedMemberID == nil) {
+                    withAnimation(.snappy) { selectedMemberID = nil }
+                }
+            }
+        }
+    }
+
+    private func memberFilterChip(
+        title: String,
+        dotColor: Color?,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                }
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Theme.textHeading : Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(isSelected ? Theme.panel : Theme.insetBackground)
+                    .shadow(color: Color.black.opacity(isSelected ? 0.06 : 0), radius: 2, x: 0, y: 1)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(isSelected ? Theme.border : Color.clear, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 顶部健康风数值读数：点按/划动点位时展示该日精确体重、较前次变化与体脂
+    private func trendHighlightHeader(
+        dates: [String],
+        visible: [WeightSeries],
+        activeIndex: Int?,
+        yRange: (min: Double, max: Double)
+    ) -> some View {
+        let rangeText = "区间 \(ChartStyle.compactDecimalValue(yRange.min)) – \(ChartStyle.compactDecimalValue(yRange.max)) kg"
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if let index = activeIndex, dates.indices.contains(index) {
+                let readouts = pointReadouts(at: index, in: visible)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(dates[index])
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer(minLength: 8)
+                    Button {
+                        withAnimation(.snappy) {
+                            pinnedDateIndex = nil
+                            selectedChartX = nil
+                        }
+                    } label: {
+                        Text("重置")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if visible.count == 1, let item = readouts.first {
+                    singlePointHero(item)
+                } else {
+                    multiPointReadout(readouts)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(rangeText)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer(minLength: 8)
+                    Text("点按曲线查看数值")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textMuted)
+                }
+
+                if visible.count == 1, let series = visible.first, let latest = series.points.last {
+                    let item = WeightPointReadout(
+                        memberID: series.memberID,
+                        nickname: series.nickname,
+                        color: series.color,
+                        point: latest
+                    )
+                    singlePointHero(item, suffix: "最新 · \(String(latest.date.suffix(5)))")
+                } else {
+                    let latestReadouts = visible.compactMap { series -> WeightPointReadout? in
+                        guard let latest = series.points.last else { return nil }
+                        return WeightPointReadout(
+                            memberID: series.memberID,
+                            nickname: series.nickname,
+                            color: series.color,
+                            point: latest
+                        )
+                    }
+                    multiPointReadout(latestReadouts)
+                }
+            }
+        }
+    }
+
+    private func singlePointHero(_ item: WeightPointReadout, suffix: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Money.compact(item.point.weightKg) + " kg")
+                    .font(.title2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textHeading)
+                    .contentTransition(.numericText())
+                if let suffix {
+                    Text(suffix)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+            .privacyRedacted()
+
+            HStack(spacing: 8) {
+                if let delta = item.point.deltaFromPrevious {
+                    if delta == 0 {
+                        Text("较前次持平")
                             .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
+                    } else {
+                        let sign = delta < 0 ? "−" : "+"
+                        Text("较前次 " + sign + Money.compact(delta.absolute) + " kg")
+                            .foregroundStyle(delta < 0 ? Theme.income : Theme.danger)
+                    }
+                } else if item.point.bodyFatPct == nil {
+                    Text("首条记录")
+                        .foregroundStyle(Theme.textMuted)
+                }
+                if let fat = item.point.bodyFatPct {
+                    Text("体脂 " + Money.compact(fat) + "%")
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .privacyRedacted()
+        }
+    }
+
+    private func multiPointReadout(_ readouts: [WeightPointReadout]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(readouts) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Circle()
+                            .fill(item.color)
+                            .frame(width: 7, height: 7)
+                        Text(item.nickname)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        Text(Money.compact(item.point.weightKg) + " kg")
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textHeading)
+                        if let fat = item.point.bodyFatPct {
+                            Text(Money.compact(fat) + "%")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textMuted)
+                        }
                     }
                     .fixedSize()
                 }
             }
         }
+        .privacyRedacted()
     }
 
-    /// 配方 (b)：面积渐变 + 折线 + 数据点；缺失日直接跳过（同 Web 的 connectNulls）；每位成员一个系列，面积不堆叠
-    private func trendChart(dates: [String]) -> some View {
-        Chart {
-            ForEach(model.chartSeries) { series in
-                // 超过 40 天时隐藏数据点标记（面积 + 折线已足够），一屏内保持轻量
-                ForEach(dates.count <= 40 ? series.points : [], id: \.index) { point in
-                    // AreaMark 默认堆叠：两位成员的面积会叠在一起。按成员分成不同的系列，并且不堆叠
-                    AreaMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value),
-                             series: .value("成员", series.memberID),
-                             stacking: .unstacked)
-                        .interpolationMethod(.catmullRom)
-                        .foregroundStyle(.linearGradient(
-                            colors: [series.color.opacity(0.25), .clear],
-                            startPoint: .top, endPoint: .bottom))
-                    // 折线同样按成员分系列：否则两位成员的线首尾会硬连成一条大斜线
-                    LineMark(x: .value("x", Double(point.index)),
-                             y: .value("体重", point.value),
-                             series: .value("成员", series.memberID))
-                        .interpolationMethod(.catmullRom)
-                        .lineStyle(StrokeStyle(lineWidth: 2.5))
-                        .foregroundStyle(series.color)
-                    PointMark(x: .value("x", Double(point.index)),
-                              y: .value("体重", point.value))
-                        .foregroundStyle(series.color)
-                        .symbolSize(30)
+    /// 体重趋势图：自适应 Y 轴区间（不从 0 起步）、单人带贴底渐变面积、点按/划动标线与气泡读数
+    private func trendChart(
+        dates: [String],
+        visible: [WeightSeries],
+        activeIndex: Int?,
+        yTicks: [Double]
+    ) -> some View {
+        let yLower = yTicks.first ?? 0
+        let yUpper = Swift.max(yTicks.last ?? (yLower + 2), yLower + 0.5)
+
+        let allX = visible.flatMap { $0.points.map(\.index) }
+        let minX = allX.min() ?? 0
+        let maxX = allX.max() ?? Swift.max(dates.count - 1, 1)
+        let xLower = Double(minX) - (minX == maxX ? 0.5 : 0.35)
+        let xUpper = Double(maxX) + (minX == maxX ? 0.5 : 0.35)
+        let xTicks = xAxisTickIndices(minX: minX, maxX: maxX)
+
+        // Chart 内容闭包内禁止 if/switch：先在外部准备好选中标线、单人面积与可见点位
+        let focusMarks: [Int] = activeIndex.map { [$0] } ?? []
+        let areaPoints: [WeightChartPoint] = visible.count == 1 ? (visible.first?.points ?? []) : []
+        let areaColor = visible.first?.color ?? Theme.primary
+        let showAllDots = (maxX - minX) <= 40
+        let displaySeries: [WeightDisplaySeries] = visible.map { series in
+            let dots = showAllDots
+                ? series.points
+                : series.points.filter { $0.index == activeIndex }
+            return WeightDisplaySeries(series: series, dotPoints: dots)
+        }
+        let calloutAlignment: Alignment = {
+            guard let active = activeIndex else { return .center }
+            let span = Swift.max(maxX - minX, 1)
+            let progress = Double(active - minX) / Double(span)
+            if progress < 0.25 { return .leading }
+            if progress > 0.75 { return .trailing }
+            return .center
+        }()
+        let calloutText = activeIndex.map { pointCalloutText(at: $0, dates: dates, in: visible) } ?? ""
+
+        return Chart {
+            // 选中点位竖向标线 + 紧贴点位上方的轻量数值胶囊
+            ForEach(focusMarks, id: \.self) { selected in
+                RuleMark(x: .value("选中", Double(selected)))
+                    .foregroundStyle(Theme.chartSelectionLine)
+                    .lineStyle(ChartStyle.selectionLineStyle)
+                    .annotation(position: .top, alignment: calloutAlignment, spacing: 4) {
+                        Text(calloutText)
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.chartCapsuleForeground)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(Theme.chartCapsuleBackground)
+                            )
+                            .privacyRedacted()
+                    }
+            }
+
+            // 单人视角使用 yStart = yLower 的面积渐变（不再把 Y 轴拉回 0）；
+            // .monotone 单调三次插值：平滑且绝不越过实际极值，避免在紧凑 Y 轴下刺穿上下界
+            ForEach(areaPoints, id: \.index) { point in
+                AreaMark(
+                    x: .value("x", Double(point.index)),
+                    yStart: .value("基线", yLower),
+                    yEnd: .value("体重", point.value)
+                )
+                .interpolationMethod(.monotone)
+                .foregroundStyle(ChartStyle.areaGradient(tint: areaColor))
+            }
+
+            ForEach(displaySeries) { item in
+                ForEach(item.series.points, id: \.index) { point in
+                    LineMark(
+                        x: .value("x", Double(point.index)),
+                        y: .value("体重", point.value),
+                        series: .value("成员", item.series.memberID)
+                    )
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: ChartStyle.lineWidth, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(item.series.color)
+                }
+
+                ForEach(item.dotPoints, id: \.index) { point in
+                    let isSelected = activeIndex == point.index
+                    PointMark(
+                        x: .value("x", Double(point.index)),
+                        y: .value("体重", point.value)
+                    )
+                    .foregroundStyle(item.series.color)
+                    .symbolSize(isSelected ? 82 : 28)
                 }
             }
         }
-        // Y 轴不从 0 起步：54–90 kg 的区间才能舒展展开，趋势变化一目了然
-        .chartYScale(domain: .automatic(includesZero: false))
-        // 两侧各留 0.3 的边距，最右的数据点不贴边
-        .chartXScale(domain: -0.3...Double(max(dates.count - 1, 1)) + 0.3)
+        .chartYScale(domain: yLower...yUpper)
+        .chartXScale(domain: xLower...xUpper)
         .chartXAxis {
-            // 刻度按天数自适应：始终约 6 个标签，天数多时不挤成一团
-            AxisMarks(values: stride(from: 0, to: dates.count, by: max(1, dates.count / 6)).map { Double($0) }) { value in
+            AxisMarks(values: xTicks.map { Double($0) }) { value in
                 AxisValueLabel {
-                    if let i = value.as(Double.self), dates.indices.contains(Int(i)) {
-                        Text(dates[Int(i)].suffix(5))
+                    if let raw = value.as(Double.self) {
+                        let i = Int(raw)
+                        if dates.indices.contains(i) {
+                            Text(dates[i].suffix(5))
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(activeIndex == i ? Theme.textHeading : Theme.textMuted)
+                        }
                     }
                 }
             }
         }
         .chartYAxis {
-            // 数值标在左边；放右边会压住最右的数据点
-            AxisMarks(position: .leading) {
-                AxisGridLine().foregroundStyle(Theme.borderLight)
-                AxisValueLabel()
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textMuted)
+            AxisMarks(position: .leading, values: yTicks) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: ChartStyle.gridLineWidth))
+                    .foregroundStyle(Theme.chartGrid)
+                AxisValueLabel {
+                    if let kg = value.as(Double.self) {
+                        Text(ChartStyle.compactDecimalValue(kg))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
             }
         }
+        .chartXSelection(value: $selectedChartX)
         .chartLegend(.hidden)
-        .frame(height: 220)
+        .padding(.top, 18)
+        .frame(height: 236)
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - 趋势辅助计算
+
+    private var visibleChartSeries: [WeightSeries] {
+        guard let selectedMemberID else { return model.chartSeries }
+        let matched = model.chartSeries.filter { $0.memberID == selectedMemberID }
+        return matched.isEmpty ? model.chartSeries : matched
+    }
+
+    private func recordedDateIndices(in seriesList: [WeightSeries]) -> [Int] {
+        var set = Set<Int>()
+        for series in seriesList {
+            for point in series.points {
+                set.insert(point.index)
+            }
+        }
+        return set.sorted()
+    }
+
+    private func resolveActiveIndex(recordedIndices: [Int]) -> Int? {
+        if let selectedChartX {
+            return nearestIndex(to: selectedChartX, in: recordedIndices)
+        }
+        if let pinnedDateIndex, recordedIndices.contains(pinnedDateIndex) {
+            return pinnedDateIndex
+        }
+        return nil
+    }
+
+    private func nearestIndex(to target: Double, in sortedIndices: [Int]) -> Int? {
+        guard let first = sortedIndices.first else { return nil }
+        var best = first
+        var bestDistance = abs(Double(first) - target)
+        for candidate in sortedIndices {
+            let distance = abs(Double(candidate) - target)
+            if distance < bestDistance {
+                best = candidate
+                bestDistance = distance
+            }
+        }
+        return best
+    }
+
+    private func weightRange(in seriesList: [WeightSeries]) -> (min: Double, max: Double) {
+        var lo = Double.greatestFiniteMagnitude
+        var hi = -Double.greatestFiniteMagnitude
+        for series in seriesList {
+            for point in series.points {
+                if point.value < lo { lo = point.value }
+                if point.value > hi { hi = point.value }
+            }
+        }
+        guard lo <= hi else { return (0, 1) }
+        return (lo, hi)
+    }
+
+    private func pointReadouts(at index: Int, in seriesList: [WeightSeries]) -> [WeightPointReadout] {
+        seriesList.compactMap { series in
+            guard let point = series.points.first(where: { $0.index == index }) else { return nil }
+            return WeightPointReadout(
+                memberID: series.memberID,
+                nickname: series.nickname,
+                color: series.color,
+                point: point
+            )
+        }
+    }
+
+    private func pointCalloutText(at index: Int, dates: [String], in seriesList: [WeightSeries]) -> String {
+        let readouts = pointReadouts(at: index, in: seriesList)
+        let shortDate = dates.indices.contains(index) ? String(dates[index].suffix(5)) : ""
+        if readouts.count == 1, let only = readouts.first {
+            return "\(Money.compact(only.point.weightKg)) kg"
+        }
+        if readouts.count == 2 {
+            return readouts.map { Money.compact($0.point.weightKg) }.joined(separator: " / ") + " kg"
+        }
+        return readouts.isEmpty ? shortDate : "\(String(readouts.count)) 人 · \(shortDate)"
+    }
+
+    private func xAxisTickIndices(minX: Int, maxX: Int) -> [Int] {
+        let span = maxX - minX
+        if span <= 0 { return [minX] }
+        let step = Swift.max(1, Int(ceil(Double(span) / 4.0)))
+        var ticks: [Int] = []
+        var cursor = minX
+        while cursor <= maxX {
+            ticks.append(cursor)
+            cursor += step
+        }
+        if let last = ticks.last, last != maxX {
+            if maxX - last >= Swift.max(step / 2, 1) {
+                ticks.append(maxX)
+            } else {
+                ticks[ticks.count - 1] = maxX
+            }
+        }
+        return ticks
     }
 
     // MARK: - 明细
