@@ -6,6 +6,18 @@ import Foundation
 // 性能：热力图网格 / 色阶、排行、归属分段、结构序列等派生集合都在数据到达时重建一次
 // （缓存进存储属性），body 渲染不再逐次排序、过滤、做 Decimal 除法。
 
+/// 年模式附加面板离线缓存（两年对比 + 年预算进度）
+private struct YearExtrasCacheFile: Codable {
+    let compare: YearCompare?
+    let yearlyBudget: BudgetYearly?
+}
+
+/// 年模式视觉面板离线缓存（记账热力图 + 资金流向）
+private struct YearVisualsCacheFile: Codable {
+    let heat: HeatmapResponse?
+    let flow: FundFlowResponse?
+}
+
 /// 统计周期模式
 enum StatisticsMode: Hashable, Sendable { case month, year, custom }
 
@@ -84,6 +96,7 @@ final class StatisticsModel {
     private(set) var data: Statistics?
     private(set) var loadedKey = ""
     private(set) var isLoading = false
+    private(set) var hasAttemptedLoad = false
     private(set) var error = ""
     /// 离线降级数据时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
@@ -137,6 +150,10 @@ final class StatisticsModel {
     @ObservationIgnored private var trendsLoadedKey = ""
     @ObservationIgnored private var extrasLoadedKey = ""
     @ObservationIgnored private var visualsLoadedKey = ""
+    /// 本周期已从缓存预填过的键（与 *LoadedKey 分离：避免重复读盘解码，同时不阻断后台刷新）
+    @ObservationIgnored private var trendsHydratedKey = ""
+    @ObservationIgnored private var extrasHydratedKey = ""
+    @ObservationIgnored private var visualsHydratedKey = ""
 
     init() {
         #if DEBUG
@@ -223,7 +240,7 @@ final class StatisticsModel {
     /// loadedKey 与当前条件一致（结果可信任展示）
     var current: Statistics? { loadedKey == queryKey ? data : nil }
 
-    var pending: Bool { isLoading && current == nil }
+    var pending: Bool { current == nil && error.isEmpty && (isLoading || !hasAttemptedLoad) }
 
     /// 消费口径分类（缺失时排行回退资金流 amount，文案同步降级）
     var consumptionCategories: [ConsumptionCategory]? {
@@ -548,16 +565,105 @@ final class StatisticsModel {
 
     // MARK: - 加载
 
-    /// 页面首次出现：预算缓存 + 主统计 + 同比 + 走势 + 年面板。
-    /// 相互独立的请求并发发起（Task { } 继承主线程隔离，挂起在网络 await 上时互相让位），
-    /// 各段 @Observable 状态改动聚成更少的渲染批次。
+    /// 从本地离线缓存同步预填主统计、分类走势及年模式附加面板（SWR：秒出，后台静默刷新）
+    func hydrateFromCache(_ app: AppModel) {
+        guard let familyId = app.session.family?.id else { return }
+        hydrateMainFromCache(app, familyId: familyId)
+        hydrateTrendsFromCache(app, familyId: familyId)
+        if mode == .year {
+            hydrateYearExtrasFromCache(app, familyId: familyId)
+            hydrateVisualsFromCache(app, familyId: familyId)
+        }
+    }
+
+    /// 维度 / 周期变化时同步预填缓存；未命中则同步置 isLoading = true，消除 Task 启动前的 1 帧空态闪烁
+    func prepareForQueryChange(_ app: AppModel) {
+        queryDidChange()
+        hydrateFromCache(app)
+        if loadedKey != queryKey && !(mode == .custom && customStart > customEnd) {
+            isLoading = true
+            error = ""
+        }
+    }
+
+    private func hydrateMainFromCache(_ app: AppModel, familyId: Int) {
+        let key = queryKey
+        guard loadedKey != key else { return }
+        if mode == .custom && customStart > customEnd { return }
+        guard let cached = app.offlineCache.load(
+            Statistics.self,
+            key: "stats:\(String(familyId)):\(key)"
+        ) else { return }
+        data = cached.data
+        loadedKey = key
+        offlineSince = nil
+        error = ""
+        rebuildDerived(members: app.session.members)
+    }
+
+    private func hydrateTrendsFromCache(_ app: AppModel, familyId: Int) {
+        let key = trendScopeKey
+        guard trendsLoadedKey != key, trendsHydratedKey != key else { return }
+        trendsHydratedKey = key
+        if let cached = app.offlineCache.load(
+            [CategoryTrend].self,
+            key: "stats-trends:\(String(familyId)):\(key)"
+        ) {
+            trends = cached.data
+        } else if !trends.isEmpty {
+            // 切到未缓存年份/成员时清掉旧周期走势，避免旧年图表错配到新年标题下
+            trends = []
+        }
+        rebuildStructureSeries()
+    }
+
+    private func hydrateYearExtrasFromCache(_ app: AppModel, familyId: Int) {
+        let key = trendScopeKey
+        guard extrasLoadedKey != key, extrasHydratedKey != key else { return }
+        extrasHydratedKey = key
+        if let cached = app.offlineCache.load(
+            YearExtrasCacheFile.self,
+            key: "stats-year-extras:\(String(familyId)):\(key)"
+        ) {
+            compare = cached.data.compare
+            yearlyBudget = cached.data.yearlyBudget
+            rebuildCompareVisible()
+        } else if compare != nil || yearlyBudget != nil {
+            compare = nil
+            compareVisible = []
+            yearlyBudget = nil
+        }
+    }
+
+    private func hydrateVisualsFromCache(_ app: AppModel, familyId: Int) {
+        let key = trendScopeKey
+        guard visualsLoadedKey != key, visualsHydratedKey != key else { return }
+        visualsHydratedKey = key
+        if let cached = app.offlineCache.load(
+            YearVisualsCacheFile.self,
+            key: "stats-year-visuals:\(String(familyId)):\(key)"
+        ) {
+            heat = cached.data.heat
+            flow = cached.data.flow
+            rebuildHeatGrid()
+        } else if heat != nil || flow != nil {
+            heat = nil
+            flow = nil
+            rebuildHeatGrid()
+        }
+    }
+
+    /// 页面首次出现：同步预填缓存后并发发起预算 / 主统计 / 同比 / 走势 / 年面板，消除串行等待
     func onAppear(_ app: AppModel) async {
-        await app.session.loadBudget()
-        await load(app)
+        hydrateFromCache(app)
+        let budgetTask = Task { await app.session.loadBudget() }
+        let mainTask = Task { await load(app) }
         let yoyTask = Task { await loadYoY(app) }
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
+        await budgetTask.value
+        await mainTask.value
         await yoyTask.value
         await trendsTask.value
         await extrasTask.value
@@ -566,23 +672,25 @@ final class StatisticsModel {
 
     /// queryKey / revision 变化后的全量重载
     func reloadAll(_ app: AppModel) async {
-        let customDeltaTask = Task { await loadCustomDelta(app) }
-        await load(app)
         trendsLoadedKey = ""
         extrasLoadedKey = ""
         visualsLoadedKey = ""
+        hydrateFromCache(app)
+        let customDeltaTask = Task { await loadCustomDelta(app) }
+        let mainTask = Task { await load(app) }
         let yoyTask = Task { await loadYoY(app) }
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
         await customDeltaTask.value
+        await mainTask.value
         await yoyTask.value
         await trendsTask.value
         await extrasTask.value
         await visualsTask.value
     }
 
-    /// 主统计（离线降级：失败且有缓存 → 缓存 + offlineSince）
+    /// 主统计（SWR：先读缓存秒出，失败回退缓存并标 offlineSince）
     func load(_ app: AppModel) async {
         generation += 1
         let request = generation
@@ -590,13 +698,18 @@ final class StatisticsModel {
         if mode == .custom && customStart > customEnd {
             error = "开始日期不能晚于结束日期"
             isLoading = false
+            hasAttemptedLoad = true
             return
+        }
+        if let familyId = app.session.family?.id {
+            hydrateMainFromCache(app, familyId: familyId)
         }
         isLoading = true
         error = ""
         defer {
             if request == generation {
                 isLoading = false
+                hasAttemptedLoad = true
             }
         }
         do {
@@ -689,11 +802,15 @@ final class StatisticsModel {
         let request = trendsGeneration
         let familyId = app.session.family?.id
         let cacheKey = familyId.map { "stats-trends:\(String($0)):\(key)" }
+        if let familyId {
+            hydrateTrendsFromCache(app, familyId: familyId)
+        }
         do {
             let next = try await app.services.statistics.categoryTrends(year: trendYear, memberID: scopeMemberID)
             guard request == trendsGeneration else { return }
             trends = next
             trendsLoadedKey = key
+            trendsHydratedKey = key
             rebuildStructureSeries()
             if let familyId, let cacheKey {
                 app.offlineCache.save(next, key: cacheKey,
@@ -709,50 +826,92 @@ final class StatisticsModel {
                 trends = []
             }
             trendsLoadedKey = key
+            trendsHydratedKey = key
             rebuildStructureSeries()
         }
     }
 
-    /// 年模式附加：两年对比 + 年预算进度（yearlyBudget 失败不阻塞对比）
+    /// 年模式附加：两年对比 + 年预算进度并发拉取，支持 SWR 缓存与离线回退
     func loadYearExtras(_ app: AppModel) async {
         guard mode == .year else {
             compare = nil
             compareVisible = []
             yearlyBudget = nil
+            extrasHydratedKey = ""
             return
         }
         let key = trendScopeKey
         if key == extrasLoadedKey { return }
         extrasGeneration += 1
         let request = extrasGeneration
-        do {
-            let cmp = try await app.services.statistics.yearCompare(year: trendYear, memberID: scopeMemberID)
-            guard request == extrasGeneration else { return }
+        let familyId = app.session.family?.id
+        let cacheKey = familyId.map { "stats-year-extras:\(String($0)):\(key)" }
+        if let familyId {
+            hydrateYearExtrasFromCache(app, familyId: familyId)
+        }
+        let year = trendYear
+        let memberID = scopeMemberID
+        let compareTask = Task { () -> Result<YearCompare, any Error> in
+            do {
+                return .success(try await app.services.statistics.yearCompare(year: year, memberID: memberID))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let yearlyTask = Task { () -> Result<BudgetYearly, any Error> in
+            do {
+                return .success(try await app.services.budgets.yearly(year: year))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let compareOutcome = await compareTask.value
+        let yearlyOutcome = await yearlyTask.value
+        guard request == extrasGeneration else { return }
+
+        let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearExtrasCacheFile.self, key: $0)?.data }
+        var anySuccess = false
+
+        switch compareOutcome {
+        case let .success(cmp):
             compare = cmp
             rebuildCompareVisible()
-        } catch {
-            guard request == extrasGeneration else { return }
-            if (error as? APIError)?.isCancelled == true { return }
-            compare = nil
-            rebuildCompareVisible()
+            anySuccess = true
+        case let .failure(err):
+            if (err as? APIError)?.isCancelled != true {
+                compare = cachedFallback?.compare
+                rebuildCompareVisible()
+            }
         }
-        do {
-            let yearly = try await app.services.budgets.yearly(year: trendYear)
-            guard request == extrasGeneration else { return }
+
+        switch yearlyOutcome {
+        case let .success(yearly):
             yearlyBudget = yearly
-        } catch {
-            guard request == extrasGeneration else { return }
-            if (error as? APIError)?.isCancelled == true { return }
-            yearlyBudget = nil
+            anySuccess = true
+        case let .failure(err):
+            if (err as? APIError)?.isCancelled != true {
+                yearlyBudget = cachedFallback?.yearlyBudget
+            }
         }
+
         extrasLoadedKey = key
+        extrasHydratedKey = key
+        if anySuccess, let familyId, let cacheKey {
+            app.offlineCache.save(
+                YearExtrasCacheFile(compare: compare, yearlyBudget: yearlyBudget),
+                key: cacheKey,
+                group: "stats-year-extras:\(String(familyId)):",
+                maxGroupEntries: 2
+            )
+        }
     }
 
-    /// 年模式附加：记账热力图 + 资金流向（失败降级为空态面板）
+    /// 年模式附加：记账热力图 + 资金流向并发拉取，支持 SWR 缓存与离线回退
     func loadVisuals(_ app: AppModel) async {
         guard mode == .year else {
             heat = nil
             flow = nil
+            visualsHydratedKey = ""
             rebuildHeatGrid()
             return
         }
@@ -760,32 +919,74 @@ final class StatisticsModel {
         if key == visualsLoadedKey { return }
         visualsGeneration += 1
         let request = visualsGeneration
-        do {
-            let nextHeat = try await app.services.statistics.heatmap(year: trendYear, memberID: scopeMemberID)
-            guard request == visualsGeneration else { return }
+        let familyId = app.session.family?.id
+        let cacheKey = familyId.map { "stats-year-visuals:\(String($0)):\(key)" }
+        if let familyId {
+            hydrateVisualsFromCache(app, familyId: familyId)
+        }
+        let year = trendYear
+        let memberID = scopeMemberID
+        let heatTask = Task { () -> Result<HeatmapResponse, any Error> in
+            do {
+                return .success(try await app.services.statistics.heatmap(year: year, memberID: memberID))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let flowTask = Task { () -> Result<FundFlowResponse, any Error> in
+            do {
+                return .success(try await app.services.statistics.fundFlow(year: year, memberID: memberID))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let heatOutcome = await heatTask.value
+        let flowOutcome = await flowTask.value
+        guard request == visualsGeneration else { return }
+
+        let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearVisualsCacheFile.self, key: $0)?.data }
+        var anySuccess = false
+
+        switch heatOutcome {
+        case let .success(nextHeat):
             heat = nextHeat
             rebuildHeatGrid()
-        } catch {
-            guard request == visualsGeneration else { return }
-            if (error as? APIError)?.isCancelled == true { return }
-            heat = nil
-            rebuildHeatGrid()
+            anySuccess = true
+        case let .failure(err):
+            if (err as? APIError)?.isCancelled != true {
+                heat = cachedFallback?.heat
+                rebuildHeatGrid()
+            }
         }
-        do {
-            let nextFlow = try await app.services.statistics.fundFlow(year: trendYear, memberID: scopeMemberID)
-            guard request == visualsGeneration else { return }
+
+        switch flowOutcome {
+        case let .success(nextFlow):
             flow = nextFlow
-        } catch {
-            guard request == visualsGeneration else { return }
-            if (error as? APIError)?.isCancelled == true { return }
-            flow = nil
+            anySuccess = true
+        case let .failure(err):
+            if (err as? APIError)?.isCancelled != true {
+                flow = cachedFallback?.flow
+            }
         }
+
         visualsLoadedKey = key
+        visualsHydratedKey = key
+        if anySuccess, let familyId, let cacheKey {
+            app.offlineCache.save(
+                YearVisualsCacheFile(heat: heat, flow: flow),
+                key: cacheKey,
+                group: "stats-year-visuals:\(String(familyId)):",
+                maxGroupEntries: 2
+            )
+        }
     }
 
-    /// 刷新统计（导航栏「刷新统计」/ 下拉刷新）
+    /// 刷新统计（导航栏「刷新统计」/ 下拉刷新）：预算 + 主统计 + 走势 + 年面板并发强刷
     func refresh(_ app: AppModel) async {
-        await load(app)
+        let budgetTask = Task { await app.session.loadBudget(force: true) }
+        let reloadTask = Task { await reloadAll(app) }
+        await budgetTask.value
+        await reloadTask.value
     }
 
     // MARK: - 内部

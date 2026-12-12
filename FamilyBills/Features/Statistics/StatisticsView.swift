@@ -28,10 +28,11 @@ import SwiftUI
                     }
                 }
             }
+            .onAppear { model.hydrateFromCache(app) }
             .task { await model.onAppear(app) }
             .refreshable { await model.refresh(app) }
             .onChange(of: model.queryKey) { _, _ in
-                model.queryDidChange()
+                model.prepareForQueryChange(app)
                 Task { await model.reloadAll(app) }
             }
             .onChange(of: app.revision) { _, _ in

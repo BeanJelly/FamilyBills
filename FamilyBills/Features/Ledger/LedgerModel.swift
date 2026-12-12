@@ -77,18 +77,23 @@ final class LedgerModel {
     }
 
     // —— 列表数据 ——
-    // setter 开放 internal：仅测试可播种数据（App 内只有 load() / 离线降级写入）
+    // setter 开放 internal：仅测试可播种数据（App 内统一走 applyPage / 离线降级写入）
     var result: EntriesPage? {
-        didSet { rebuildDayGroups() }
+        didSet {
+            if !isApplyingPage { rebuildDayGroups() }
+        }
     }
     var items: [Entry] = [] {
-        didSet { rebuildDayGroups() }
+        didSet {
+            if !isApplyingPage { rebuildDayGroups() }
+        }
     }
     /// 缓存的按日分组：items / result / sort 变化即重建，滚动列表不再每次求值重算
     private(set) var dayGroups: [LedgerDayGroup] = []
     private(set) var loadedKey = ""
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
+    private(set) var hasAttemptedLoad = false
     private(set) var loadError: String?
     /// 离线降级数据的时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
@@ -123,6 +128,8 @@ final class LedgerModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var lastLoadedAt = Date.distantPast
+    /// 批量写入 items + result 期间暂缓 didSet，避免每次加载重建两次 dayGroups
+    @ObservationIgnored private var isApplyingPage = false
 
     init() {
         let current = LedgerDate.currentMonth()
@@ -260,6 +267,15 @@ final class LedgerModel {
         return net < 0 ? 0 : net
     }
 
+    /// 一次性更新 items + result，仅重建一次按日分组（避免 items / result 两个 didSet 重复分组）
+    private func applyPage(items nextItems: [Entry], result nextResult: EntriesPage) {
+        isApplyingPage = true
+        items = nextItems
+        result = nextResult
+        isApplyingPage = false
+        rebuildDayGroups()
+    }
+
     /// 按日分组（金额排序时为空，列表平铺）：随 items / result / sort 的 didSet 重建
     private func rebuildDayGroups() {
         dayGroups = Self.buildDayGroups(items, days: result?.days ?? [],
@@ -288,9 +304,14 @@ final class LedgerModel {
         }
     }
 
+    /// 尚未拿回当前条件的数据且处于加载中/首轮未完成：避免首帧闪空态，同时防止取消后卡死骨架
+    var isInitialPending: Bool {
+        current == nil && loadError == nil && (isLoading || !hasAttemptedLoad)
+    }
+
     /// 纯新账本空态（未筛选、加载完成、无记录）：仅此态附「查看使用帮助」
     @MainActor func isVirginEmpty(_ app: AppModel) -> Bool {
-        !isFiltered && !isLoading && loadError == nil && items.isEmpty && !app.demo
+        !isFiltered && !isInitialPending && loadError == nil && items.isEmpty && !app.demo
     }
 
     @MainActor func guideVisible(_ app: AppModel) -> Bool {
@@ -313,6 +334,30 @@ final class LedgerModel {
 
     // MARK: - 加载
 
+    /// 从本地离线缓存同步预填当月默认列表（SWR：冷启动与翻月立即出数，后台继续拉取最新）
+    @MainActor func hydrateFromCache(_ app: AppModel) {
+        guard app.router.ledgerFilterRequest == nil else { return }
+        let key = queryKey
+        guard loadedKey != key else { return }
+        guard !isFiltered, sort == .dateDesc, let familyId = app.session.family?.id else { return }
+        guard let cached = app.offlineCache.load(EntriesPage.self, key: "ledger:\(String(familyId)):\(month)") else {
+            return
+        }
+        applyPage(items: cached.data.items, result: cached.data)
+        loadedKey = key
+        offlineSince = nil
+        loadError = nil
+    }
+
+    /// 查询条件变化时同步预填缓存；未命中则同步置 isLoading = true，消除 Task 启动前的 1 帧空态闪烁
+    @MainActor func prepareForQueryChange(_ app: AppModel) {
+        hydrateFromCache(app)
+        if loadedKey != queryKey {
+            isLoading = true
+            loadError = nil
+        }
+    }
+
     @MainActor func load(_ app: AppModel, more: Bool = false) async {
         var page = 1
         if more {
@@ -325,6 +370,9 @@ final class LedgerModel {
         let key = queryKey
         // 条件变化（含首次）即清空批量选择集
         if key != loadedKey { selectedIDs = [] }
+        if !more {
+            hydrateFromCache(app)
+        }
         if more {
             isLoadingMore = true
         } else {
@@ -336,6 +384,7 @@ final class LedgerModel {
             if request == generation {
                 isLoading = false
                 isLoadingMore = false
+                hasAttemptedLoad = true
             }
         }
         do {
@@ -354,15 +403,16 @@ final class LedgerModel {
                 byID[entry.id] = entry
             }
             let combined = order.compactMap { byID[$0] }
-            items = combined.count > ledgerMaxLoaded ? Array(combined.prefix(ledgerMaxLoaded)) : combined
-            result = data
+            let clipped = combined.count > ledgerMaxLoaded ? Array(combined.prefix(ledgerMaxLoaded)) : combined
+            applyPage(items: clipped, result: data)
             loadedKey = key
             lastLoadedAt = Date()
             offlineSince = nil
             lastUpdatedAt = LedgerDate.clockTime(Date())
-            // 离线只读缓存：只存无筛选默认排序的当月首页快照
+            // 离线只读缓存：只存无筛选默认排序的当月首页快照（保留最近 12 个查看过的月份）
             if let familyId = app.session.family?.id, !isFiltered, sort == .dateDesc, !more {
-                app.offlineCache.save(data, key: "ledger:\(String(familyId)):\(month)")
+                app.offlineCache.save(data, key: "ledger:\(String(familyId)):\(month)",
+                                      group: "ledger:\(String(familyId)):", maxGroupEntries: 12)
             }
         } catch {
             guard request == generation else { return }
@@ -371,8 +421,7 @@ final class LedgerModel {
             // 断网降级：无筛选默认排序月视图存在缓存时替代错误态展示（仅首页）
             if let familyId = app.session.family?.id, !isFiltered, sort == .dateDesc, !more,
                let cached = app.offlineCache.load(EntriesPage.self, key: "ledger:\(String(familyId)):\(month)") {
-                items = cached.data.items
-                result = cached.data
+                applyPage(items: cached.data.items, result: cached.data)
                 loadedKey = key
                 offlineSince = cached.savedAt
                 loadError = nil
@@ -383,32 +432,43 @@ final class LedgerModel {
         }
     }
 
-    /// 刷新 = 账单重载 + 会话刷新（吞错）+ 分类强刷 + 预算强刷
+    /// 刷新 = 账单重载 + 会话刷新（吞错）+ 分类强刷 + 预算强刷 + 对账单并发执行
     @MainActor func refresh(_ app: AppModel) async {
-        await load(app)
-        do {
-            try await app.session.refresh()
-        } catch {
-            // 会话刷新失败不打断账单页
+        let entriesTask = Task { await load(app) }
+        let sessionTask = Task {
+            do {
+                try await app.session.refresh()
+            } catch {
+                // 会话刷新失败不打断账单页
+            }
         }
-        await app.session.loadCategories(force: true)
-        await app.session.loadBudget(force: true)
-        await loadStatements(app)
+        let categoriesTask = Task { await app.session.loadCategories(force: true) }
+        let budgetTask = Task { await app.session.loadBudget(force: true) }
+        let statementsTask = Task { await loadStatements(app) }
+        await entriesTask.value
+        await sessionTask.value
+        await categoriesTask.value
+        await budgetTask.value
+        await statementsTask.value
     }
 
-    /// 账单页首次出现：功能开关 + 历史 + 初始加载 + 跨页指令消费
+    /// 账单页首次出现：同步预填缓存后并发拉取账单与功能开关，不再串行阻塞首屏
     @MainActor func onAppear(_ app: AppModel) async {
         loadSearchHistory(app)
-        if let features = try? await app.features.get() {
-            statementEnabled = features.statement.read
-            statementConfirmEnabled = features.statement.confirm
-        }
         applyFilterRequest(app)
-        await consumeStatementRequest(app)
-        await load(app)
-        if statementStripVisible(app), statementRows.isEmpty {
-            await loadStatements(app)
+        hydrateFromCache(app)
+        let featuresTask = Task {
+            if let features = try? await app.features.get() {
+                statementEnabled = features.statement.read
+                statementConfirmEnabled = features.statement.confirm
+            }
+            await consumeStatementRequest(app)
+            if statementStripVisible(app), statementRows.isEmpty {
+                await loadStatements(app)
+            }
         }
+        await load(app)
+        await featuresTask.value
     }
 
     // MARK: - 日期 / 金额区间（草稿 → 校验 → 生效）

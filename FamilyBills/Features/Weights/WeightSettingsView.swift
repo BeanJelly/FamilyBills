@@ -11,7 +11,15 @@ final class WeightsModel {
     var items: [WeightItem] = []
     var profiles: [BodyProfile] = []
     var isLoading = false
+    private(set) var hasAttemptedLoad = false
+    private(set) var hasData = false
     var loadError = ""
+    /// 离线降级数据的时间；nil = 当前展示在线数据
+    private(set) var offlineSince: Date?
+
+    var isInitialPending: Bool {
+        !hasData && loadError.isEmpty && (isLoading || !hasAttemptedLoad)
+    }
 
     // —— 记录表单（默认体重 = 上次记录值；日期默认今天，可补记）——
     var weightDraft = ""
@@ -27,6 +35,8 @@ final class WeightsModel {
     /// 折叠态：首次加载时定态（已设档案收起、未设展开），用户手动切换后不再干预
     var profileOpen = true
     @ObservationIgnored var profileTouched = false
+    /// 档案表单是否已同步过（避免 SWR 后台刷新覆盖用户正在输入的身高/年龄/性别）
+    @ObservationIgnored private var hasSyncedProfileForm = false
 
     // —— 触感反馈计数（记录 / 删除 / 档案保存成功与失败）——
     var successTick = 0
@@ -50,25 +60,58 @@ final class WeightsModel {
         list.sorted { $0.recordedOn < $1.recordedOn }
     }
 
-    @MainActor func load(_ app: AppModel) async {
+    /// 从离线缓存同步预填体重记录与身体档案（SWR：进页即显，后台静默刷新）
+    @MainActor func hydrateFromCache(_ app: AppModel) {
+        guard !hasData, let familyId = app.session.family?.id else { return }
+        guard let cached = app.offlineCache.load(
+            WeightResponse.self,
+            key: "weights:\(String(familyId))"
+        ) else { return }
+        hasData = true
+        offlineSince = nil
+        loadError = ""
+        applyResponse(cached.data, userID: app.session.user?.id ?? 0,
+                      syncProfile: true, members: app.session.members)
+    }
+
+    @MainActor func load(_ app: AppModel, forceProfileSync: Bool = false) async {
         generation += 1
         let request = generation
+        hydrateFromCache(app)
         isLoading = true
         loadError = ""
         defer {
             if request == generation {
                 isLoading = false
+                hasAttemptedLoad = true
             }
         }
+        var cacheKey: String?
+        if let familyId = app.session.family?.id { cacheKey = "weights:\(String(familyId))" }
         do {
             let data = try await app.services.weights.list()
             guard request == generation else { return }
+            hasData = true
+            offlineSince = nil
             applyResponse(data, userID: app.session.user?.id ?? 0,
-                          syncProfile: true, members: app.session.members)
+                          syncProfile: forceProfileSync || !hasSyncedProfileForm,
+                          members: app.session.members)
+            if let cacheKey {
+                app.offlineCache.save(data, key: cacheKey)
+            }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
-            loadError = APIError.message(error)
+            if let cacheKey, let cached = app.offlineCache.load(WeightResponse.self, key: cacheKey) {
+                hasData = true
+                offlineSince = cached.savedAt
+                loadError = ""
+                applyResponse(cached.data, userID: app.session.user?.id ?? 0,
+                              syncProfile: !hasSyncedProfileForm, members: app.session.members)
+            } else {
+                offlineSince = nil
+                loadError = APIError.message(error)
+            }
         }
     }
 
@@ -94,8 +137,12 @@ final class WeightsModel {
                 weightKg: Money.plain(value),
                 recordedOn: dateText == today ? nil : dateText))
             let userID = app.session.user?.id ?? 0
+            offlineSince = nil
             applyResponse(data, userID: userID, syncProfile: false,
                           members: app.session.members)
+            if let familyId = app.session.family?.id {
+                app.offlineCache.save(data, key: "weights:\(String(familyId))")
+            }
             weightDraft = Money.compact(value)
             recordDate = LedgerDate.parse(today) ?? Date()
             // 每次记录后立即反馈体脂率（有档案才有）
@@ -119,8 +166,12 @@ final class WeightsModel {
         generation += 1
         do {
             let data = try await app.services.weights.delete(id: item.id)
+            offlineSince = nil
             applyResponse(data, userID: app.session.user?.id ?? 0,
                           syncProfile: false, members: app.session.members)
+            if let familyId = app.session.family?.id {
+                app.offlineCache.save(data, key: "weights:\(String(familyId))")
+            }
             app.toast.success("已删除")
             successTick += 1
         } catch {
@@ -153,7 +204,7 @@ final class WeightsModel {
                 BodyProfileRequest(heightCm: height, gender: gender, age: age))
             app.toast.success("身体档案已保存")
             successTick += 1
-            await load(app)
+            await load(app, forceProfileSync: true)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             profileError = APIError.message(error)
@@ -242,6 +293,7 @@ final class WeightsModel {
     }
 
     private func syncProfileForm(userID: Int) {
+        hasSyncedProfileForm = true
         let profile = profiles.first(where: { $0.memberId == userID })
         heightDraft = profile.map { String($0.heightCm) } ?? ""
         gender = profile?.gender ?? "MALE"
@@ -346,12 +398,21 @@ struct WeightSettingsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
-                if !model.loadError.isEmpty {
+                if let offlineSince = model.offlineSince {
+                    ErrorBanner(message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
+                                actionTitle: "重新加载",
+                                action: { Task { await model.load(app) } })
+                } else if !model.loadError.isEmpty && !model.items.isEmpty {
+                    ErrorBanner(message: model.loadError + " 当前保留上次结果。",
+                                actionTitle: "重试",
+                                action: { Task { await model.load(app) } })
+                }
+                if !model.loadError.isEmpty && model.items.isEmpty {
                     AsyncStateView(kind: .error, title: "体重记录没加载出来", message: model.loadError,
                                    actionTitle: "重新加载",
                                    action: { Task { await model.load(app) } })
                         .cardSurface()
-                } else if model.isLoading && model.items.isEmpty {
+                } else if model.isInitialPending {
                     SkeletonListView(rows: 5)
                         .cardSurface()
                 } else {
@@ -376,6 +437,12 @@ struct WeightSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.weight.title)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            model.hydrateFromCache(app)
+            if !model.chartSeries.isEmpty {
+                syncDefaultMemberFilter()
+            }
+        }
         .task {
             await model.load(app)
             syncDefaultMemberFilter()

@@ -13,6 +13,13 @@ private struct CategoriesFile: Codable {
     let categories: [Category]
 }
 
+private struct BudgetFile: Codable {
+    let familyId: Int
+    let total: Decimal
+    let carryIn: Decimal
+    let categories: [CategoryBudget]
+}
+
 /// 会话与分类仓库（移植 stores/session.ts）：
 /// 读缓存会话（立即可渲染）→ GET /auth/me；分类按家庭缓存到磁盘，预算 60 秒去重，失败保留旧值。
 @MainActor
@@ -42,10 +49,15 @@ final class SessionStore {
     @ObservationIgnored private var budgetGeneration = 0
     @ObservationIgnored private var categoryToken = 0
     @ObservationIgnored private var budgetToken = 0
+    /// 同步从磁盘恢复会话后，initialize() 仍需触发一次后台 GET /auth/me 校验会话有效性
+    @ObservationIgnored private var needsLaunchRefresh = false
+    /// 已从磁盘回填过预算缓存的家庭 ID（避免后台 refresh 重复读盘）
+    @ObservationIgnored private var budgetHydratedFamilyID: Int?
 
     init(api: APIClient, cache: OfflineCache) {
         self.api = api
         self.cache = cache
+        restoreCachedIdentityOnLaunch()
     }
 
     var phase: SessionPhase {
@@ -75,11 +87,13 @@ final class SessionStore {
 
     /// 读缓存会话（立即可渲染）→ GET /auth/me。有缓存会话时不等待网络。
     func initialize(force: Bool = false) async {
-        if initialized && !force { return }
+        let shouldRefreshLaunch = needsLaunchRefresh && !force
+        if initialized && !force && !shouldRefreshLaunch { return }
         if let pending = initInFlight {
             await pending.value
             return
         }
+        needsLaunchRefresh = false
         if current == nil && !force {
             // 校验形状：user.id 为数字、family.members 含本人（Codable 保证类型，这里查归属）
             if let stored = loadCachedSession() {
@@ -190,6 +204,12 @@ final class SessionStore {
                 self.budgetCarry = data.carryIn ?? 0
                 self.budgetCategories = data.categories ?? []
                 self.budgetAt = Date()
+                self.budgetHydratedFamilyID = familyId
+                self.write(
+                    BudgetFile(familyId: familyId, total: self.budgetTotal,
+                               carryIn: self.budgetCarry, categories: self.budgetCategories),
+                    to: self.budgetFileURL(familyId: familyId)
+                )
             } catch {
                 // 保留同一家庭上次预算，下次加载可重试
             }
@@ -203,12 +223,11 @@ final class SessionStore {
 
     /// 预算保存成功后调用：代数 +1 并清零，旧响应作废
     func invalidateBudget() {
-        budgetGeneration += 1
-        budgetTotal = 0
-        budgetCarry = 0
-        budgetCategories = []
-        budgetAt = nil
-        budgetInFlight = nil
+        let familyId = current?.family.id
+        resetBudgetMemory()
+        if let familyId {
+            try? FileManager.default.removeItem(at: budgetFileURL(familyId: familyId))
+        }
     }
 
     // MARK: - 会话写入 / 清除
@@ -216,11 +235,12 @@ final class SessionStore {
     /// 登录 / 注册 / 改昵称后写入并持久化
     func setSession(_ next: Session) {
         revision += 1
-        invalidateBudget()
+        resetBudgetMemory()
         categoryInFlight = nil
         categoriesAt = nil
         useIdentity(next)
         initialized = true
+        needsLaunchRefresh = false
         checking = false
         connectionError = ""
         persistSession()
@@ -229,19 +249,21 @@ final class SessionStore {
     /// 登出 / 401：清会话、分类、预算、离线缓存与搜索历史
     func clear() {
         revision += 1
-        invalidateBudget()
         let familyId = current?.family.id
+        resetBudgetMemory()
         categoryInFlight = nil
         categoriesAt = nil
         current = nil
         categories = []
         initialized = true
+        needsLaunchRefresh = false
         checking = false
         connectionError = ""
         // 离线快照与搜索历史含金额/备注——共享设备登出后必须一并清除
         try? FileManager.default.removeItem(at: sessionFileURL)
         if let familyId {
             try? FileManager.default.removeItem(at: categoriesFileURL(familyId: familyId))
+            try? FileManager.default.removeItem(at: budgetFileURL(familyId: familyId))
         }
         cache.clearAll()
         KeyValueStore.removeAll(withPrefix: "jz-search-history:")
@@ -268,17 +290,47 @@ final class SessionStore {
 
     // MARK: - 内部实现
 
-    /// 家庭变化 → 清分类与预算、丢弃在途请求；分类为空时读该家庭的磁盘缓存
+    /// 冷启动同步恢复磁盘缓存会话（分类与预算一并就绪），首帧直接进入主界面，消除启动屏闪烁
+    private func restoreCachedIdentityOnLaunch() {
+        #if DEBUG
+        if UITestSupport.isActive { return }
+        #endif
+        guard let stored = loadCachedSession() else { return }
+        useIdentity(stored)
+        initialized = true
+        needsLaunchRefresh = true
+    }
+
+    /// 仅清理内存中的预算状态并递增代数（家庭切换或登出用，不误删另一家庭磁盘缓存）
+    private func resetBudgetMemory() {
+        budgetGeneration += 1
+        budgetTotal = 0
+        budgetCarry = 0
+        budgetCategories = []
+        budgetAt = nil
+        budgetInFlight = nil
+        budgetHydratedFamilyID = nil
+    }
+
+    /// 家庭变化 → 清分类与预算、丢弃在途请求；分类 / 预算为空时读该家庭的磁盘缓存
     private func useIdentity(_ next: Session) {
         if current?.family.id != next.family.id {
             categories = []
             categoriesAt = nil
             categoryInFlight = nil
-            invalidateBudget()
+            resetBudgetMemory()
         }
         current = next
         if categories.isEmpty {
             categories = loadCachedCategories(familyId: next.family.id)
+        }
+        if budgetAt == nil, budgetHydratedFamilyID != next.family.id {
+            budgetHydratedFamilyID = next.family.id
+            if let cached = loadCachedBudget(familyId: next.family.id) {
+                budgetTotal = cached.total
+                budgetCarry = cached.carryIn
+                budgetCategories = cached.categories
+            }
         }
     }
 
@@ -300,6 +352,12 @@ final class SessionStore {
         return file.categories.filter { $0.familyId == nil || $0.familyId == familyId }
     }
 
+    private func loadCachedBudget(familyId: Int) -> BudgetFile? {
+        guard let file = read(BudgetFile.self, from: budgetFileURL(familyId: familyId)),
+              file.familyId == familyId else { return nil }
+        return file
+    }
+
     // MARK: - 磁盘
 
     private var sessionFileURL: URL {
@@ -307,7 +365,11 @@ final class SessionStore {
     }
 
     private func categoriesFileURL(familyId: Int) -> URL {
-        supportDirectory.appendingPathComponent("categories-\(familyId).json")
+        supportDirectory.appendingPathComponent("categories-\(String(familyId)).json")
+    }
+
+    private func budgetFileURL(familyId: Int) -> URL {
+        supportDirectory.appendingPathComponent("budget-\(String(familyId)).json")
     }
 
     private var supportDirectory: URL {

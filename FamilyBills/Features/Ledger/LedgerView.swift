@@ -46,8 +46,10 @@ import SwiftUI
                 }
             }
             .refreshable { await model.refresh(app) }
+            .onAppear { model.hydrateFromCache(app) }
             .task { await model.onAppear(app) }
             .onChange(of: model.queryKey) { _, _ in
+                model.prepareForQueryChange(app)
                 Task { await model.load(app) }
             }
             .onChange(of: app.revision) { _, _ in
@@ -159,7 +161,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 10) {
             SummaryCards(
                 totals: model.current?.totals,
-                pending: model.isLoading && model.current == nil,
+                pending: model.isInitialPending,
                 expenseLabel: model.heroLabel
             )
             if model.showsBudgetBar(app.session.budgetTotal) {
@@ -435,7 +437,7 @@ import SwiftUI
 
     @ViewBuilder
     private var detailRows: some View {
-        if model.isLoading && model.current == nil {
+        if model.isInitialPending {
             SkeletonListView()
                 .listRowSeparator(.hidden)
                 .listRowInsets(rowInsets)
