@@ -78,6 +78,61 @@ enum ChartStyle {
         return String(whole) + "." + String(frac)
     }
 
+    /// 紧凑小数刻度（体重 / 指标等非金额轴）：68.0 → "68"；68.5 → "68.5"；68.25 → "68.2"
+    static func compactDecimalValue(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        if abs(value) < 0.05 { return "0" }
+        let sign = value < 0 ? "−" : ""
+        return sign + compactDecimal(abs(value))
+    }
+
+    /// 为非零基线折线图（如体重趋势）生成紧贴实际数据区间的均匀 Y 轴刻度。
+    /// 自动按跨度挑选整洁步长（0.2 / 0.5 / 1 / 2 / 5 / 10…），并预留上下呼吸边距，
+    /// 避免曲线被 0 基线压成一条直线，也避免极值紧贴上下边缘。
+    static func niceRangeTicks(min minValue: Double, max maxValue: Double,
+                               maxIntervals: Int = 4, floorAtZero: Bool = true) -> [Double] {
+        guard minValue.isFinite, maxValue.isFinite else { return [0, 1] }
+        let lo = Swift.min(minValue, maxValue)
+        let hi = Swift.max(minValue, maxValue)
+        let span = hi - lo
+
+        // 单点或全程无波动：以该值为中心上下各留 1 单位，避免 Y 轴塌缩
+        if span < 0.01 {
+            let center = (lo * 2).rounded() / 2
+            let lower = floorAtZero ? Swift.max(center - 1, 0) : center - 1
+            return [cleanFloat(lower), cleanFloat(lower + 1), cleanFloat(lower + 2)]
+        }
+
+        let pad = Swift.max(span * 0.06, 0.25)
+        let paddedLo = floorAtZero ? Swift.max(lo - pad, 0) : lo - pad
+        let paddedHi = hi + pad
+        let limit = Swift.max(maxIntervals, 2)
+
+        let steps: [Double] = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100]
+        var chosenStep = steps[steps.count - 1]
+        var lower = floor(paddedLo / chosenStep + 1e-9) * chosenStep
+        var upper = ceil(paddedHi / chosenStep - 1e-9) * chosenStep
+
+        for step in steps {
+            let candidateLower = floor(paddedLo / step + 1e-9) * step
+            let candidateUpper = ceil(paddedHi / step - 1e-9) * step
+            let intervals = Int(((candidateUpper - candidateLower) / step).rounded())
+            if intervals >= 2 && intervals <= limit {
+                chosenStep = step
+                lower = candidateLower
+                upper = candidateUpper
+                break
+            }
+        }
+
+        let count = Swift.max(Int(((upper - lower) / chosenStep).rounded()), 2)
+        return (0...count).map { cleanFloat(lower + Double($0) * chosenStep) }
+    }
+
+    private static func cleanFloat(_ value: Double) -> Double {
+        (value * 1_000).rounded() / 1_000
+    }
+
     /// 为非负柱图 / 折线图生成均匀且易读的 Y 轴刻度（如 [0, 20000, 40000]）
     /// intervals 默认 2（3 条横线：0 / 中位 / 顶位），视觉克制不拥挤
     static func niceAxisTicks(max maxValue: Double, intervals: Int = 2) -> [Double] {

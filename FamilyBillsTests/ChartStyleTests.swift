@@ -34,4 +34,22 @@ struct ChartStyleTests {
         #expect(ChartStyle.niceAxisTicks(max: 4_800, intervals: 2) == [0, 2_500, 5_000])
         #expect(ChartStyle.niceAxisTicks(max: 12_000, intervals: 2) == [0, 10_000, 20_000])
     }
+
+    @Test("非零基线自适应刻度：紧贴体重波动区间、不从 0 起步")
+    func niceRangeTicksAdaptToWeightSpan() {
+        // 小波动（68.2–68.7 kg）：0.5 kg 步长
+        #expect(ChartStyle.niceRangeTicks(min: 68.2, max: 68.7) == [67.5, 68, 68.5, 69])
+        // 中等波动（68.1–69.4 kg）：1 kg 步长
+        #expect(ChartStyle.niceRangeTicks(min: 68.1, max: 69.4) == [67, 68, 69, 70])
+        // 较大波动（62.0–66.0 kg）：2 kg 步长
+        #expect(ChartStyle.niceRangeTicks(min: 62.0, max: 66.0) == [60, 62, 64, 66, 68])
+        // 多成员大跨度（52–78 kg）：10 kg 步长，不会从 0 开始
+        #expect(ChartStyle.niceRangeTicks(min: 52, max: 78) == [50, 60, 70, 80])
+        // 零波动（全程 65.0 kg）：上下各留 1 kg，不塌缩
+        #expect(ChartStyle.niceRangeTicks(min: 65, max: 65) == [64, 65, 66])
+        // 小数紧凑显示
+        #expect(ChartStyle.compactDecimalValue(68.0) == "68")
+        #expect(ChartStyle.compactDecimalValue(68.5) == "68.5")
+        #expect(ChartStyle.compactDecimalValue(68.2) == "68.2")
+    }
 }
