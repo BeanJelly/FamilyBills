@@ -71,3 +71,116 @@ struct ChatWindowStateTests {
         #expect(gapped == "2")
     }
 }
+
+/// iMessage 风格的分组与时间头（FamilyBills/Features/Chat/ChatMessageRow.swift 里的
+/// ChatMessageRowItem.buildRows）：首条 / 跨日 / 间隔 > 5 分钟出时间头，
+/// 同人同日 2 分钟内收成一组；SYSTEM 卡片不参与合并。
+/// 时刻文案用设备时区渲染，所以断言只比结构关系与阈值，不锁具体 HH:mm 字符串。
+@Suite("聊天消息分组与时间头")
+struct ChatMessageRowItemTests {
+    /// 上海时间 2026-01-01 10:00:00（UTC 02:00）
+    private static let base: TimeInterval = 1_767_232_800
+
+    private func message(_ seq: String, sender: Int = 1, offset: TimeInterval = 0,
+                         kind: String? = nil) -> ChatMessage {
+        ChatMessage(seq: seq, kind: kind, senderId: sender, clientMessageId: "c-" + seq,
+                    content: "你好", createdAt: Date(timeIntervalSince1970: ChatMessageRowItemTests.base + offset),
+                    attachments: nil)
+    }
+
+    @Test("空数组返回空行")
+    func emptyInput() {
+        #expect(ChatMessageRowItem.buildRows([]).isEmpty)
+    }
+
+    @Test("首条必有时间头，文案是日头 + 时刻；2 分钟内同人成组")
+    func firstRowAndGrouping() {
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", offset: 0),
+            message("2", offset: 60),
+        ])
+        #expect(rows.count == 2)
+        #expect(rows[0].showsTimeHeader)
+        #expect(rows[0].showsDayDivider)
+        #expect(rows[0].timeHeaderLabel == rows[0].dayLabel + " " + rows[0].timeLabel)
+        #expect(!rows[0].isGroupedWithPrevious)
+        #expect(rows[0].isGroupedWithNext)
+        #expect(!rows[1].showsTimeHeader)
+        #expect(rows[1].isGroupedWithPrevious)
+        #expect(!rows[1].isGroupedWithNext)
+        #expect(rows[1].timeHeaderLabel == rows[1].timeLabel)
+    }
+
+    @Test("边界值：间隔恰 120 秒成组，恰 300 秒不加时间头")
+    func exactThresholds() {
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", offset: 0),
+            message("2", offset: 120),
+            message("3", offset: 420),
+        ])
+        #expect(rows[1].isGroupedWithPrevious)
+        #expect(rows[0].isGroupedWithNext)
+        #expect(!rows[2].showsTimeHeader)
+        #expect(!rows[2].isGroupedWithPrevious)
+        #expect(!rows[1].isGroupedWithNext)
+    }
+
+    @Test("超过 2 分钟不成组；同日超过 5 分钟重新显示时间头，文案只有时刻")
+    func gapThresholds() {
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", offset: 0),
+            message("2", offset: 121),
+            message("3", offset: 422),
+        ])
+        #expect(!rows[1].isGroupedWithPrevious)
+        #expect(!rows[1].showsTimeHeader)
+        #expect(!rows[0].isGroupedWithNext)
+        #expect(!rows[2].isGroupedWithPrevious)
+        #expect(rows[2].showsTimeHeader)
+        #expect(!rows[2].showsDayDivider)
+        #expect(rows[2].timeHeaderLabel == rows[2].timeLabel)
+    }
+
+    @Test("SYSTEM 消息打断分组；按普通间隔处理，不加时间头")
+    func systemBreaksGrouping() {
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", offset: 0),
+            message("2", sender: 9, offset: 30, kind: APIConstants.chatKindSystem),
+            message("3", offset: 60),
+        ])
+        #expect(!rows[1].isGroupedWithPrevious)
+        #expect(!rows[1].isGroupedWithNext)
+        #expect(!rows[2].isGroupedWithPrevious)
+        #expect(!rows[1].showsTimeHeader)
+        #expect(!rows[2].showsTimeHeader)
+    }
+
+    @Test("跨日消息：新时间头带日头，前后不成组")
+    func dayBreak() {
+        // 上海时间 2026-01-01 23:59 与 2026-01-02 00:01（UTC 15:59 / 16:01）
+        let beforeMidnight = ChatMessage(seq: "1", kind: nil, senderId: 1, clientMessageId: "c-1",
+                                         content: "晚安", createdAt: Date(timeIntervalSince1970: 1_767_283_140),
+                                         attachments: nil)
+        let afterMidnight = ChatMessage(seq: "2", kind: nil, senderId: 1, clientMessageId: "c-2",
+                                        content: "早安", createdAt: Date(timeIntervalSince1970: 1_767_283_260),
+                                        attachments: nil)
+        let rows = ChatMessageRowItem.buildRows([beforeMidnight, afterMidnight])
+        #expect(rows[1].showsDayDivider)
+        #expect(rows[1].showsTimeHeader)
+        #expect(!rows[1].isGroupedWithPrevious)
+        #expect(!rows[0].isGroupedWithNext)
+        #expect(rows[1].timeHeaderLabel == rows[1].dayLabel + " " + rows[1].timeLabel)
+        #expect(rows[1].dayLabel != "")
+    }
+
+    @Test("不同发送者不成组（时间头仍按间隔判断）")
+    func senderBreak() {
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", sender: 1, offset: 0),
+            message("2", sender: 2, offset: 10),
+        ])
+        #expect(!rows[1].isGroupedWithPrevious)
+        #expect(!rows[0].isGroupedWithNext)
+        #expect(!rows[1].showsTimeHeader)
+    }
+}

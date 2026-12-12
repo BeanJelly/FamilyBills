@@ -14,6 +14,7 @@ private struct TrendPoint: Identifiable {
 
 @MainActor struct CategoryTrendSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var app
     let trend: CategoryTrend
     let year: Int
 
@@ -188,6 +189,7 @@ private struct TrendPoint: Identifiable {
         averageValue: Decimal,
         yTicks: [Double]
     ) -> some View {
+        let privacyOn = app.settings.privacyOn
         let accent = Theme.categoryColor(trend.color)
         let focusMarks: [Double] = activeMonth.map { [Double($0)] } ?? []
         let avgDouble = averageValue.doubleValue
@@ -257,6 +259,7 @@ private struct TrendPoint: Identifiable {
             }
         }
         .chartYAxis {
+            // 隐私模式下金额刻度打码
             AxisMarks(position: .leading, values: yTicks) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: ChartStyle.gridLineWidth))
                     .foregroundStyle(Theme.chartGrid)
@@ -266,6 +269,7 @@ private struct TrendPoint: Identifiable {
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
+                            .redacted(reason: privacyOn ? .placeholder : [])
                     }
                 }
             }

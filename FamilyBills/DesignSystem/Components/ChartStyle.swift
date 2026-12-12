@@ -237,5 +237,7 @@ enum ChartStyle {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(Theme.panel.opacity(0.9))
             )
+            // 标签内容是金额（「月均 1.2万」）：仅统计图内使用，不走 ImageRenderer，可安全打码
+            .privacyRedacted()
     }
 }

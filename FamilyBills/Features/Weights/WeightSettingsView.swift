@@ -38,6 +38,12 @@ final class WeightsModel {
     /// 档案表单是否已同步过（避免 SWR 后台刷新覆盖用户正在输入的身高/年龄/性别）
     @ObservationIgnored private var hasSyncedProfileForm = false
 
+    // —— Apple 健康联动（app.settings.healthKitSyncEnabled 开启时）——
+    /// 健康里有今日体重而账本本人还没有今日记录时的一键填入建议
+    var healthSuggestion: HealthWeightSample?
+    var isHealthSyncing = false
+    var healthError = ""
+
     // —— 触感反馈计数（记录 / 删除 / 档案保存成功与失败）——
     var successTick = 0
     var errorTick = 0
@@ -99,6 +105,7 @@ final class WeightsModel {
             if let cacheKey {
                 app.offlineCache.save(data, key: cacheKey)
             }
+            await refreshHealthSuggestion(app)
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -153,6 +160,10 @@ final class WeightsModel {
                 app.toast.success("已记录")
             }
             successTick += 1
+            // 开启自动写入时同步到 Apple 健康；失败不回滚账本成功提示
+            if app.settings.healthKitSyncEnabled && app.settings.healthKitAutoWriteEnabled {
+                await writeWeightToHealth(value: value, dateText: dateText)
+            }
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -209,6 +220,106 @@ final class WeightsModel {
             if (error as? APIError)?.isCancelled == true { return }
             profileError = APIError.message(error)
             errorTick += 1
+        }
+    }
+
+    // MARK: - Apple 健康
+
+    /// 开关「同步健康体重」：开启时请求读写授权，失败回退 false 并留下 healthError
+    @MainActor func setHealthSyncEnabled(_ enabled: Bool, app: AppModel) async {
+        if !enabled {
+            app.settings.healthKitSyncEnabled = false
+            return
+        }
+        do {
+            try await HealthWeightService.requestAuthorization()
+            app.settings.healthKitSyncEnabled = true
+            healthError = ""
+            await refreshHealthSuggestion(app)
+        } catch {
+            app.settings.healthKitSyncEnabled = false
+            healthError = HealthWeightService.errorMessage(error)
+            errorTick += 1
+        }
+    }
+
+    /// 健康今日体重建议：静默读近 7 天；本人账本里还没有今日记录时提示一键填入。失败静默忽略。
+    @MainActor private func refreshHealthSuggestion(_ app: AppModel) async {
+        guard app.settings.healthKitSyncEnabled else {
+            healthSuggestion = nil
+            return
+        }
+        do {
+            let samples = try await HealthWeightService.fetchRecentWeights(days: 7)
+            let today = LedgerDate.today()
+            let userID = app.session.user?.id ?? 0
+            let todaySample = samples.last(where: { $0.recordedOn == today })
+            let hasMineToday = items.contains {
+                $0.memberId == userID && $0.recordedOn == today
+            }
+            if let todaySample, !hasMineToday {
+                healthSuggestion = todaySample
+            } else {
+                healthSuggestion = nil
+            }
+        } catch {
+            healthSuggestion = nil
+        }
+    }
+
+    /// 「从健康同步近 30 天」：读取 → 规划 → 逐日上传（只补空缺日）→ 更新同步时间 → 重载
+    @MainActor func importFromHealth(_ app: AppModel) async {
+        guard !isHealthSyncing else { return }
+        isHealthSyncing = true
+        defer { isHealthSyncing = false }
+        do {
+            let samples = try await HealthWeightService.fetchRecentWeights(days: 30)
+            let userID = app.session.user?.id ?? 0
+            let today = LedgerDate.today()
+            let pending = HealthWeightService.planImport(samples: samples, existing: items, userID: userID)
+            var imported = 0
+            var failureMessage = ""
+            for sample in pending {
+                do {
+                    let data = try await app.services.weights.record(WeightRecordRequest(
+                        weightKg: Money.plain(sample.weightKg),
+                        recordedOn: sample.recordedOn == today ? nil : sample.recordedOn))
+                    applyResponse(data, userID: userID, syncProfile: false,
+                                  members: app.session.members)
+                    imported += 1
+                } catch {
+                    if (error as? APIError)?.isCancelled == true { return }
+                    failureMessage = APIError.message(error)
+                    break
+                }
+            }
+            if failureMessage.isEmpty {
+                app.settings.healthKitLastSyncAt = Date()
+                healthError = ""
+            } else {
+                healthError = failureMessage
+                errorTick += 1
+            }
+            if imported > 0 {
+                app.toast.success("已从健康导入 " + String(imported) + " 条记录")
+                successTick += 1
+            } else if failureMessage.isEmpty {
+                app.toast.show("近 30 天暂无新的健康体重记录")
+            }
+            await load(app)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            healthError = HealthWeightService.errorMessage(error)
+            errorTick += 1
+        }
+    }
+
+    /// 记录成功后自动写入 Apple 健康；失败只记 healthError，不打断账本成功提示
+    @MainActor private func writeWeightToHealth(value: Decimal, dateText: String) async {
+        do {
+            try await HealthWeightService.saveWeight(kg: value, recordedOn: dateText)
+        } catch {
+            healthError = HealthWeightService.errorMessage(error)
         }
     }
 
@@ -421,6 +532,7 @@ struct WeightSettingsView: View {
                     }
                     WeightRecordCard(model: model)
                     WeightProfileCard(model: model)
+                    WeightHealthSyncCard(model: model)
                     if model.items.isEmpty {
                         emptyState
                     } else {
@@ -465,10 +577,14 @@ struct WeightSettingsView: View {
             }
             Button("取消", role: .cancel) { deleting = nil }
         } message: {
+            // 系统弹窗上的 .privacyRedacted() 不生效（弹窗脱离视图环境），隐私模式下直接换脱敏文案
             if let deleting {
-                Text(deleting.recordedOn + " · " + deleting.nickname + " · "
-                     + Money.compact(deleting.weightKg) + " kg")
-                    .privacyRedacted()
+                if app.settings.privacyOn {
+                    Text("删除这条记录后将从趋势与明细中移除。")
+                } else {
+                    Text(deleting.recordedOn + " · " + deleting.nickname + " · "
+                         + Money.compact(deleting.weightKg) + " kg")
+                }
             }
         }
     }
@@ -806,6 +922,7 @@ struct WeightSettingsView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(Money.compact(item.point.weightKg) + " kg")
+                    .privacyRedacted()
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(Theme.textHeading)
@@ -817,7 +934,6 @@ struct WeightSettingsView: View {
                         .foregroundStyle(Theme.textMuted)
                 }
             }
-            .privacyRedacted()
 
             HStack(spacing: 8) {
                 if let delta = item.point.deltaFromPrevious {
@@ -827,6 +943,7 @@ struct WeightSettingsView: View {
                     } else {
                         let sign = delta < 0 ? "−" : "+"
                         Text("较前次 " + sign + Money.compact(delta.absolute) + " kg")
+                            .privacyRedacted()
                             .foregroundStyle(delta < 0 ? Theme.income : Theme.danger)
                     }
                 } else if item.point.bodyFatPct == nil {
@@ -835,12 +952,12 @@ struct WeightSettingsView: View {
                 }
                 if let fat = item.point.bodyFatPct {
                     Text("体脂 " + Money.compact(fat) + "%")
+                        .privacyRedacted()
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
             .font(.caption)
             .monospacedDigit()
-            .privacyRedacted()
         }
     }
 
@@ -856,11 +973,13 @@ struct WeightSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text(Money.compact(item.point.weightKg) + " kg")
+                            .privacyRedacted()
                             .font(.subheadline.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(Theme.textHeading)
                         if let fat = item.point.bodyFatPct {
                             Text(Money.compact(fat) + "%")
+                                .privacyRedacted()
                                 .font(.caption2)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.textMuted)
@@ -870,7 +989,6 @@ struct WeightSettingsView: View {
                 }
             }
         }
-        .privacyRedacted()
     }
 
     /// 体重趋势图：自适应 Y 轴区间（不从 0 起步）、单人带贴底渐变面积、点按/划动标线与气泡读数
@@ -880,6 +998,7 @@ struct WeightSettingsView: View {
         activeIndex: Int?,
         yTicks: [Double]
     ) -> some View {
+        let privacyOn = app.settings.privacyOn
         let yLower = yTicks.first ?? 0
         let yUpper = Swift.max(yTicks.last ?? (yLower + 2), yLower + 0.5)
 
@@ -995,6 +1114,8 @@ struct WeightSettingsView: View {
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
+                            // 隐私模式下 Y 轴体重刻度打码（按任务约定用本地 privacyOn 直控 .redacted）
+                            .redacted(reason: privacyOn ? .placeholder : [])
                     }
                 }
             }
@@ -1216,6 +1337,9 @@ private struct WeightRecordCard: View {
                     get: { model.recordDate },
                     set: { model.recordDate = $0 }
                 ), in: Self.minRecordDate ... todayDate)
+                if let suggestion = model.healthSuggestion {
+                    healthSuggestionPill(suggestion)
+                }
                 Button {
                     Task { await model.record(app) }
                 } label: {
@@ -1239,6 +1363,29 @@ private struct WeightRecordCard: View {
                     .foregroundStyle(Theme.textMuted)
             }
         }
+    }
+
+    /// 健康今日体重一键填入胶囊（体重数值随隐私模式打码）
+    private func healthSuggestionPill(_ suggestion: HealthWeightSample) -> some View {
+        Button {
+            model.weightDraft = Money.compact(suggestion.weightKg)
+            model.healthSuggestion = nil
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "heart.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.primary)
+                Text("Apple 健康今日 " + Money.compact(suggestion.weightKg) + " kg · 填入")
+                    .privacyRedacted()
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Theme.primarySoft))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1404,5 +1551,80 @@ private struct WeightProfileCard: View {
         .buttonStyle(.glassProminent)
         .tint(Theme.primary)
         .disabled(model.isProfileSaving)
+    }
+}
+
+// MARK: - Apple 健康同步卡（独立子视图：开关与导入按键只重算自己）
+
+@MainActor
+private struct WeightHealthSyncCard: View {
+    @Bindable var model: WeightsModel
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        PanelCard(title: "Apple 健康", caption: "与「健康」App 互通体重", systemImage: "heart") {
+            VStack(alignment: .leading, spacing: 10) {
+                if HealthWeightService.isAvailable() {
+                    Toggle("同步「健康」体重", isOn: Binding(
+                        get: { app.settings.healthKitSyncEnabled },
+                        set: { enabled in
+                            Task { await model.setHealthSyncEnabled(enabled, app: app) }
+                        }
+                    ))
+                    if app.settings.healthKitSyncEnabled {
+                        Toggle("记体重时自动写入「健康」", isOn: $settings.healthKitAutoWriteEnabled)
+                        syncButton
+                        footerNotes
+                    }
+                } else {
+                    Text("此设备无法使用 Apple 健康。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                }
+                if !model.healthError.isEmpty {
+                    Text(model.healthError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var syncButton: some View {
+        Button {
+            Task { await model.importFromHealth(app) }
+        } label: {
+            HStack(spacing: 8) {
+                if model.isHealthSyncing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Theme.onPrimary)
+                }
+                Text("从「健康」同步近 30 天")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onPrimary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Theme.primary)
+        .disabled(model.isHealthSyncing)
+    }
+
+    private var footerNotes: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let last = app.settings.healthKitLastSyncAt {
+                Text("上次同步：" + LedgerDate.shortStamp(last))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Text("Apple 健康不向第三方公开读取授权状态；若未读到数据，请在「健康」App → 共享 → 小家账本 中开启读取权限。")
+                .font(.caption2)
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

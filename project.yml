@@ -107,10 +107,12 @@ targets:
         # ---- 签名（默认：不签名）----
         # GitHub Actions 的云端打包在命令行追加 CODE_SIGNING_ALLOWED=NO，
         # 这里保持空的身份与 Manual 风格，保证本地 `xcodebuild` 不会被自动签名打断。
+        # HealthKit 能力（Apple 健康读写体重）；无签名构建会跳过签名阶段，不受影响。
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: ""
         DEVELOPMENT_TEAM: ""
         PROVISIONING_PROFILE_SPECIFIER: ""
+        CODE_SIGN_ENTITLEMENTS: FamilyBills/Support/FamilyBills.entitlements
 
     # Target Scheme 只认扁平键（testTargets / configVariants / gatherCoverageData …）；
     # 项目级 schemes: 才支持 build/run/test/profile 嵌套子块，写在这里会被静默忽略，

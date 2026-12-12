@@ -42,6 +42,9 @@ final class AppSettings {
     static let billDueReminderEnabledKey = "settings.billDueReminderEnabled"
     static let budgetAlertEnabledKey = "settings.budgetAlertEnabled"
     static let chatNotificationEnabledKey = "settings.chatNotificationEnabled"
+    static let healthKitSyncEnabledKey = "settings.healthKitSyncEnabled"
+    static let healthKitAutoWriteEnabledKey = "settings.healthKitAutoWriteEnabled"
+    static let healthKitLastSyncAtKey = "settings.healthKitLastSyncAt"
 
     var serverURLString: String {
         didSet { defaults.set(serverURLString, forKey: Self.serverURLKey) }
@@ -91,6 +94,27 @@ final class AppSettings {
         didSet { defaults.set(chatNotificationEnabled, forKey: Self.chatNotificationEnabledKey) }
     }
 
+    // ---- Apple 健康（HealthKit 体重同步）----
+
+    /// 与「健康」App 联动总开关（默认关闭；开启时请求体重读写授权）
+    var healthKitSyncEnabled: Bool {
+        didSet { defaults.set(healthKitSyncEnabled, forKey: Self.healthKitSyncEnabledKey) }
+    }
+    /// 记体重成功后自动写入「健康」（默认开启；需先开总开关才生效）
+    var healthKitAutoWriteEnabled: Bool {
+        didSet { defaults.set(healthKitAutoWriteEnabled, forKey: Self.healthKitAutoWriteEnabledKey) }
+    }
+    /// 最近一次从「健康」导入的时间（Unix 时间戳存取；置 nil 时清空 key）
+    var healthKitLastSyncAt: Date? {
+        didSet {
+            if let last = healthKitLastSyncAt {
+                defaults.set(last.timeIntervalSince1970, forKey: Self.healthKitLastSyncAtKey)
+            } else {
+                defaults.removeObject(forKey: Self.healthKitLastSyncAtKey)
+            }
+        }
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
 
     init() {
@@ -111,6 +135,10 @@ final class AppSettings {
         self.billDueReminderEnabled = defaults.object(forKey: Self.billDueReminderEnabledKey) as? Bool ?? true
         self.budgetAlertEnabled = defaults.object(forKey: Self.budgetAlertEnabledKey) as? Bool ?? true
         self.chatNotificationEnabled = defaults.object(forKey: Self.chatNotificationEnabledKey) as? Bool ?? true
+        self.healthKitSyncEnabled = defaults.bool(forKey: Self.healthKitSyncEnabledKey)
+        self.healthKitAutoWriteEnabled = defaults.object(forKey: Self.healthKitAutoWriteEnabledKey) as? Bool ?? true
+        self.healthKitLastSyncAt = (defaults.object(forKey: Self.healthKitLastSyncAtKey) as? Double)
+            .map { Date(timeIntervalSince1970: $0) }
     }
 
     /// 解析失败返回 nil

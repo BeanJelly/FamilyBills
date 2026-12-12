@@ -21,6 +21,7 @@ private struct SegmentValue: Identifiable {
     /// 月模式下默认聚焦当前查看月（0 = 年模式总览）
     let highlightMonth: Int
     @Binding var selectedMonth: Double?
+    @Environment(AppModel.self) private var app
 
     /// 抬手后保持上次点选的月份，方便从容读数；换年或换月时自动清除
     @State private var pinnedMonth: Int?
@@ -29,10 +30,11 @@ private struct SegmentValue: Identifiable {
         let active = activeMonth
         let avg = averageExpense
         let ticks = yAxisTicks
+        let privacyOn = app.settings.privacyOn
         return VStack(alignment: .leading, spacing: 10) {
             highlightHeader(activeMonth: active, averageExpense: avg)
             legendRow(hasAverage: avg > 0)
-            chart(activeMonth: active, averageExpense: avg, yTicks: ticks)
+            chart(activeMonth: active, averageExpense: avg, yTicks: ticks, privacyOn: privacyOn)
         }
         .onChange(of: selectedMonth) { _, next in
             if let next {
@@ -138,7 +140,7 @@ private struct SegmentValue: Identifiable {
 
     // MARK: - 双柱图（Chart 闭包内零 if / switch）
 
-    private func chart(activeMonth: Int?, averageExpense: Decimal, yTicks: [Double]) -> some View {
+    private func chart(activeMonth: Int?, averageExpense: Decimal, yTicks: [Double], privacyOn: Bool) -> some View {
         let focusMarks: [Double] = activeMonth.map { [Double($0)] } ?? []
         let avgDouble = averageExpense.doubleValue
         let avgMarks: [Double] = avgDouble > 0 ? [avgDouble] : []
@@ -204,7 +206,7 @@ private struct SegmentValue: Identifiable {
             }
         }
         .chartYAxis {
-            // 仅保留极浅横向细线 + 紧凑中文刻度，去掉竖向网格噪点
+            // 仅保留极浅横向细线 + 紧凑中文刻度，去掉竖向网格噪点；隐私模式下金额刻度打码
             AxisMarks(position: .leading, values: yTicks) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: ChartStyle.gridLineWidth))
                     .foregroundStyle(Theme.chartGrid)
@@ -214,6 +216,7 @@ private struct SegmentValue: Identifiable {
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
+                            .redacted(reason: privacyOn ? .placeholder : [])
                     }
                 }
             }
@@ -269,6 +272,7 @@ private struct SegmentValue: Identifiable {
     let year: Int
     /// 月模式下默认聚焦当前查看月（0 = 年模式总览）
     let highlightMonth: Int
+    @Environment(AppModel.self) private var app
 
     @State private var selectedMonthNumber: Int?
 
@@ -395,8 +399,9 @@ private struct SegmentValue: Identifiable {
     // MARK: - 堆叠柱主体（左 Y 轴 + 极浅横线 + 12 根柱 + 月份胶囊）
 
     private func plotArea(focusMonth: Int?, yTicks: [Double], ceiling: Double) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            // 左侧紧凑 Y 轴刻度（自顶向下排布）
+        let privacyOn = app.settings.privacyOn
+        return HStack(alignment: .top, spacing: 6) {
+            // 左侧紧凑 Y 轴刻度（自顶向下排布）；刻度是纯金额，隐私模式下打码（分类名在图例与明细卡，不受影响）
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(Array(yTicks.reversed().enumerated()), id: \.offset) { index, tick in
                     if index > 0 {
@@ -406,6 +411,7 @@ private struct SegmentValue: Identifiable {
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
+                        .redacted(reason: privacyOn ? .placeholder : [])
                 }
             }
             .frame(width: 32, height: chartHeight, alignment: .trailing)

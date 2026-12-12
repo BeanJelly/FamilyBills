@@ -176,11 +176,12 @@ struct NetWorthView: View {
                     Text("资产")
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
-                    // 行级不重复加：下方 HStack 的容器级 .privacyRedacted() 覆盖全部后代文本
+                    // 打码只落在金额上：文字标签保持可读（容器级会把「资产」一起遮住）
                     Text("¥" + Money.format(data.assets))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.income)
+                        .privacyRedacted()
                 }
                 VStack(spacing: 2) {
                     Text("信用卡负债")
@@ -190,9 +191,9 @@ struct NetWorthView: View {
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.danger)
+                        .privacyRedacted()
                 }
             }
-            .privacyRedacted()
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -270,7 +271,8 @@ struct NetWorthView: View {
 
     /// 三条线：净资产 = 主色 + 面积；资产 / 负债 = 虚线（图例在卡片上方自绘）
     private func trendChart(_ points: [NetWorthTrendPoint]) -> some View {
-        Chart {
+        let privacyOn = app.settings.privacyOn
+        return Chart {
             ForEach(points) { point in
                 AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.net.doubleValue))
                     .interpolationMethod(.catmullRom)
@@ -310,12 +312,19 @@ struct NetWorthView: View {
             }
         }
         .chartYAxis {
-            // 数值标在左边；放右边会压住最右的数据点
-            AxisMarks(position: .leading) {
+            // 数值标在左边；放右边会压住最右的数据点。
+            // 刻度显式用 compactAxisAmount 渲染成 Text，隐私模式下对金额刻度打码（AxisValueLabel 本体是 ChartContent，挂不了 .redacted）
+            AxisMarks(position: .leading) { value in
                 AxisGridLine().foregroundStyle(Theme.borderLight)
-                AxisValueLabel()
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textMuted)
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text(ChartStyle.compactAxisAmount(amount))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                            .redacted(reason: privacyOn ? .placeholder : [])
+                    }
+                }
             }
         }
         .frame(height: 220)
@@ -365,15 +374,16 @@ struct NetWorthView: View {
                 }
             }
             Spacer(minLength: 8)
+            // 打码只落在余额单元格：账户名与「信用卡」标签保持可读
             accountBalanceText(account)
+                .privacyRedacted()
         }
         .padding(.vertical, 6)
-        .privacyRedacted()
         .accessibilityElement(children: .combine)
     }
 
     /// 欠款 = 危险色「欠款 ¥…」；信用卡正余额标注「（有溢存）」。
-    /// 金额文本不加行级 privacyRedacted：调用方 accountRow 已有容器级遮蔽
+    /// 金额单元格整体打码：accountRow 不再做容器级遮蔽（会连账户名一起遮）
     private func accountBalanceText(_ account: NetWorthAccount) -> some View {
         Group {
             if account.balance < 0 {
@@ -414,7 +424,7 @@ private struct NetWorthHistoryTable: View {
             .font(.caption)
             .monospacedDigit()
             .padding(.top, 8)
-            .privacyRedacted()
+            // 不做容器级遮蔽：月份列是日期，须保持可读；打码落在 row 的三个金额格上
         }
         .font(.subheadline)
         .foregroundColor(Theme.textSecondary)
@@ -430,7 +440,7 @@ private struct NetWorthHistoryTable: View {
         .foregroundColor(Theme.textMuted)
     }
 
-    /// 单元格不加行级 privacyRedacted：外层容器级已覆盖全部后代文本
+    /// 打码只落在三个金额格：月份列保持可读
     private func row(_ point: NetWorthTrendPoint) -> some View {
         HStack(spacing: 8) {
             Text(point.month).frame(width: 64, alignment: .leading)
@@ -439,14 +449,17 @@ private struct NetWorthHistoryTable: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .privacyRedacted()
             Text("¥" + Money.format(point.liabilities))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .privacyRedacted()
             Text("¥" + Money.format(point.net))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .privacyRedacted()
         }
         .foregroundColor(Theme.textSecondary)
     }

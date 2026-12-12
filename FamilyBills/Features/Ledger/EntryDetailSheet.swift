@@ -387,7 +387,12 @@ final class EntryDetailModel {
             }
             Button("保留账目", role: .cancel) {}
         } message: {
-            Text("\(model.entry.categoryName) ¥\(Money.format(model.entry.amount))，删除后不再计入收支统计。").privacyRedacted()
+            // 系统弹窗不吃 .privacyRedacted()：隐私模式下不回显金额，只提示后果
+            if app.settings.privacyOn {
+                Text("删除后不再计入收支统计。")
+            } else {
+                Text("\(model.entry.categoryName) ¥\(Money.format(model.entry.amount))，删除后不再计入收支统计。")
+            }
         }
     }
 

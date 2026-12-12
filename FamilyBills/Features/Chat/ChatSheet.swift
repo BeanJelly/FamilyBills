@@ -1,9 +1,10 @@
 import SwiftUI
 
-// 任务 B9 · 家庭聊天根级 Sheet（移植 ChatPanel.vue）：
-// 头部（对方头像 + 昵称 + 连接状态行）、错误重试条、加载 / 未配对空态、消息列表（倒着读：
-// 顶部「查看更早的消息」、日期分隔、「以下为新消息」、气泡、待确认气泡、底部「继续阅读新消息」）、
-// 「查看未读消息」浮动按钮、输入区（待发送附件 + 输入框 + 附件选择 + 发送）。
+// 任务 B9 · 家庭聊天根级 Sheet（iMessage 风格改版）：
+// 头部（对方头像 + 昵称 + 连接状态圆点行）、错误重试条、加载 / 未配对空态、消息列表、
+// 圆形液态玻璃回底/未读按钮（右下角，带 99+ 角标）、输入区（+ 菜单 + 胶囊输入框内嵌发送钮 + 横向附件草稿条）。
+// 列表交互：onScrollGeometryChange 实时追底（距底 ≤ 60pt 视为贴底）、左滑露出消息时刻（松手回弹）、
+// 回执只标两条（对方读到的最后一条自己消息 =「已读」，自己最后一条入库消息 =「已送达」，列表外 O(N) 算一次）。
 // 滚动定位：打开时停到首条未读（无未读则到底部）；随后按 followingLatest 近似 Web 端 atBottom 追底。
 // 性能账本：拆出 ChatMessageListView / ChatComposerView——打字与上传进度只失效输入区，
 // 300 行消息列表（读 messageRows / pending）不再跟着每个字符重算。
@@ -65,10 +66,15 @@ import SwiftUI
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.text)
                     .lineLimit(1)
-                Text(statusLine)
-                    .font(.caption2)
-                    .foregroundColor(Theme.textMuted)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(connectionColor)
+                        .frame(width: 6, height: 6)
+                    Text(statusLine)
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -91,6 +97,18 @@ import SwiftUI
             return "正在连接…"
         case .offline:
             return "实时连接中断，正在重连"
+        }
+    }
+
+    /// 连接状态圆点：连接 = 主色，重连中 = 警示色，离线 = 危险色
+    private var connectionColor: Color {
+        switch app.chat.connection {
+        case .connected:
+            return Theme.primary
+        case .connecting:
+            return Theme.warning
+        case .offline:
+            return Theme.danger
         }
     }
 
@@ -155,14 +173,31 @@ import SwiftUI
     }
 }
 
+/// 上下文菜单「分享」的产物：消息附件已落盘，就绪后弹系统分享（多个附件各给一个 ShareLink）
+private struct ChatShareTarget: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+}
+
 /// 消息列表：只读 store 的消息 / 分页 / 未读状态，绝不读 draft / attachmentDrafts——
-/// 打字与上传进度不再让几百条消息行重算（日期分隔与时刻已由 store 预计算进 messageRows）。
+/// 打字与上传进度不再让几百条消息行重算（分组 / 时间头已由 store 预计算进 messageRows）。
 @MainActor private struct ChatMessageListView: View {
     @Environment(AppModel.self) private var app
     let chat: ChatStore
     @State private var previewing: ChatAttachment?
+    @State private var shareTarget: ChatShareTarget?
+    /// 当前是否贴底（距底 ≤ 60pt），由 onScrollGeometryChange 实时维护
+    @State private var isNearBottom = true
+    /// 左滑露出的时刻宽度（0…56pt），行内只读
+    @State private var timeRevealOffset: CGFloat = 0
 
     var body: some View {
+        // 回执锚点：O(N) 一次，行内只做 seq 相等判断
+        let receipts = Self.receiptAnchors(
+            rows: chat.messageRows,
+            userId: chat.userId,
+            peerLastReadSeq: chat.state?.peerLastReadSeq ?? ChatSeq.zero)
+        let nextSeqs = Self.nextSeqMap(rows: chat.messageRows)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -171,18 +206,26 @@ import SwiftUI
                         emptyStart
                     }
                     ForEach(chat.messageRows) { item in
+                        let mine = item.message.senderId == chat.userId
+                        let breaksNext = chat.firstUnread.map { nextSeqs[item.message.seq] == $0 } ?? false
                         ChatMessageRow(
                             item: item,
-                            isMine: item.message.senderId == chat.userId,
-                            isReadByPeer: ChatSeq.compare(chat.state?.peerLastReadSeq ?? ChatSeq.zero,
-                                                          item.message.seq) >= 0,
+                            isMine: mine,
+                            isPeerReadReceipt: mine && item.message.seq == receipts.read,
+                            isDelivered: mine && item.message.seq == receipts.delivered,
                             isFirstUnread: chat.firstUnread == item.message.seq,
-                            isMineBubble: item.message.senderId == chat.userId,
+                            timeRevealOffset: timeRevealOffset,
+                            groupedWithPrevious: item.isGroupedWithPrevious
+                                && item.message.seq != chat.firstUnread,
+                            groupedWithNext: item.isGroupedWithNext && !breaksNext,
                             onAcknowledge: {
                                 chat.acknowledge(cursor: item.message.seq)
                             },
                             onPreview: { attachment in
                                 previewing = attachment
+                            },
+                            onShare: {
+                                Task { await share(item.message) }
                             })
                     }
                     ForEach(chat.pending) { item in
@@ -193,20 +236,35 @@ import SwiftUI
                             },
                             onEdit: {
                                 chat.editFailed(item)
+                            },
+                            onDiscard: {
+                                chat.discardFailed(item)
                             })
                     }
                     loadNewerButton(proxy)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
-                // 底部留足避让：有未读时「↓ 查看未读消息」悬浮胶囊不再压住图片消息卡片
+                // 底部留足避让：有未读时右下角的回底按钮不再压住图片消息卡片
                 .padding(.bottom, chat.unread > 0 ? 60 : 18)
             }
-            .overlay(alignment: .bottom) {
-                jumpToUnreadButton(proxy)
+            .overlay(alignment: .bottomTrailing) {
+                jumpToLatestButton(proxy)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
             }
             // 下滑收起键盘：聊天输入是单手高频操作，不把手伸到角落找收起键
             .scrollDismissesKeyboard(.interactively)
+            // 左滑露出消息时刻：只接管横向为主的拖动，不影响纵向滚动与返回手势
+            .simultaneousGesture(timeRevealGesture)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let distanceFromBottom = geometry.contentSize.height + geometry.contentInsets.bottom
+                    - geometry.contentOffset.y - geometry.containerSize.height
+                return distanceFromBottom <= 60
+            } action: { _, nearBottom in
+                isNearBottom = nearBottom
+                chat.followingLatest = nearBottom
+            }
             .onChange(of: chat.initialized, initial: true) { _, value in
                 if value {
                     position(proxy)
@@ -232,6 +290,9 @@ import SwiftUI
                     // 预览关闭后用「已看到」的 seq 重算已读游标
                     chat.reacknowledgeLast()
                 }
+        }
+        .sheet(item: $shareTarget) { target in
+            shareSheet(target)
         }
     }
 
@@ -287,33 +348,140 @@ import SwiftUI
         }
     }
 
-    /// 「查看未读消息」浮动按钮：有未读且（没有更新的待拉取或首条未读已不在窗口内）
+    /// 右下角圆形回底按钮：不在底部或还有未读时出现，有未读叠加角标胶囊
     @ViewBuilder
-    private func jumpToUnreadButton(_ proxy: ScrollViewProxy) -> some View {
-        if chat.unread > 0 && (!chat.hasNewer || unreadOutsideWindow) && !chat.isLoading {
+    private func jumpToLatestButton(_ proxy: ScrollViewProxy) -> some View {
+        if !isNearBottom || chat.unread > 0 {
             Button {
-                jumpToUnread(proxy)
+                jumpToLatest(proxy)
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("查看未读消息")
-                        .font(.footnote)
-                }
-                .foregroundColor(Theme.primary)
-                .glassCapsule()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular, in: .circle)
+                    .overlay(alignment: .topTrailing) {
+                        if chat.unread > 0 {
+                            Text(chat.unread > 99 ? "99+" : String(chat.unread))
+                                .font(.system(size: 10, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Theme.danger))
+                                .offset(x: 6, y: -4)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 12)
+            .accessibilityLabel(chat.unread > 0 ? "查看未读消息" : "回到最新消息")
         }
     }
 
-    /// 首条未读比窗口首条还早（窗口没拉到未读起点）
-    private var unreadOutsideWindow: Bool {
-        guard let firstUnread = chat.state?.firstUnreadSeq, let first = chat.messages.first else {
-            return false
+    // MARK: - 手势
+
+    /// 左滑露出时刻：横向为主的拖动才接管（0…56pt），松手弹簧回零
+    private var timeRevealGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                let leftward = -value.translation.width
+                guard leftward > 0, leftward > abs(value.translation.height) else { return }
+                timeRevealOffset = min(56, leftward)
+            }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    timeRevealOffset = 0
+                }
+            }
+    }
+
+    // MARK: - 回执与分组辅助（列表外 O(N) 一次）
+
+    /// 对方已读到的最后一条自己消息（「已读」）+ 自己最后一条入库消息（未读完时「已送达」）
+    private static func receiptAnchors(rows: [ChatMessageRowItem], userId: Int?,
+                                       peerLastReadSeq: String) -> (read: String?, delivered: String?) {
+        var latestMine: String?
+        var latestReadMine: String?
+        for row in rows {
+            let message = row.message
+            guard !message.isSystem, message.senderId == userId else { continue }
+            latestMine = message.seq
+            if ChatSeq.compare(peerLastReadSeq, message.seq) >= 0 {
+                latestReadMine = message.seq
+            }
         }
-        return ChatSeq.compare(firstUnread, first.seq) < 0
+        if latestReadMine == latestMine {
+            // 自己的消息全部已读：只显示「已读」
+            return (latestReadMine, nil)
+        }
+        return (latestReadMine, latestMine)
+    }
+
+    /// 每条消息的下一条 seq（把「以下为新消息」隔断处的 isGroupedWithNext 强制断开用）
+    private static func nextSeqMap(rows: [ChatMessageRowItem]) -> [String: String] {
+        var next: [String: String] = [:]
+        guard rows.count > 1 else { return next }
+        for index in 0..<(rows.count - 1) {
+            next[rows[index].message.seq] = rows[index + 1].message.seq
+        }
+        return next
+    }
+
+    // MARK: - 分享
+
+    /// 长按菜单「分享」：把消息附件逐个下载落盘（写临时目录在后台），就绪后弹系统分享
+    private func share(_ message: ChatMessage) async {
+        guard let files = message.attachments, !files.isEmpty, let user = chat.userId else { return }
+        guard shareTarget == nil else { return }
+        var urls: [URL] = []
+        for file in files {
+            do {
+                let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
+                urls.append(try await Self.writeInBackground(downloadedFile))
+            } catch {
+                if (error as? APIError)?.isCancelled != true {
+                    chat.error = APIError.message(error)
+                }
+                return
+            }
+        }
+        shareTarget = ChatShareTarget(urls: urls)
+    }
+
+    /// 落盘写临时目录移出主线程（可能几 MB，Rule 12）
+    nonisolated private static func writeInBackground(_ file: DownloadedFile) async throws -> URL {
+        try file.writeToTemporaryDirectory()
+    }
+
+    private func shareSheet(_ target: ChatShareTarget) -> some View {
+        VStack(spacing: 14) {
+            Text("附件已就绪")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(Theme.textHeading)
+            VStack(spacing: 8) {
+                ForEach(target.urls, id: \.self) { url in
+                    ShareLink(item: url) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 13))
+                            Text(url.lastPathComponent)
+                                .font(.footnote)
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(Theme.primary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(RoundedRectangle(cornerRadius: 11).fill(Theme.insetBackground))
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+        }
+        .padding(.vertical, 22)
+        .frame(maxWidth: .infinity)
+        .background(Theme.pageBackground)
+        .presentationDetents([.medium])
     }
 
     // MARK: - 滚动定位
@@ -357,58 +525,65 @@ import SwiftUI
         chat.followingLatest = true
     }
 
-    private func jumpToUnread(_ proxy: ScrollViewProxy) {
-        guard let target = chat.firstUnread else { return }
-        if chat.messages.contains(where: { $0.seq == target }) {
-            proxy.scrollTo(target, anchor: .top)
-            chat.followingLatest = false
+    /// 回底按钮：有未读先跳首条未读（不在窗口内则重新定位窗口），否则拉新 / 贴底
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        if chat.unread > 0, let target = chat.firstUnread {
+            if chat.messages.contains(where: { $0.seq == target }) {
+                proxy.scrollTo(target, anchor: .top)
+                chat.followingLatest = false
+            } else {
+                Task { await chat.loadInitial(app) }
+            }
+            return
+        }
+        if chat.hasNewer {
+            Task { await loadNewer(proxy) }
         } else {
-            Task { await chat.loadInitial(app) }
+            scrollToBottom(proxy)
         }
     }
 }
 
-/// 输入区：只读 draft / attachmentDrafts / canSend——打字与上传进度只失效这一小块。
-/// 输入框 + 待发送附件 + 附件选择 + 发送整合为单行主栏，字数计数只在有草稿时出现，减少底栏占高。
+/// 输入区：+ 菜单（照片图库 / 选择文件 / 查询本月账单）+ 胶囊输入框（内嵌发送钮）+ 横向附件草稿条。
+/// 只读 draft / attachmentDrafts / canSend——打字与上传进度只失效这一小块。
 @MainActor private struct ChatComposerView: View {
     @Environment(AppModel.self) private var app
     let chat: ChatStore
     /// 发送轻触觉（本地计数；ChatStore 无发送信号）
     @State private var sendTick = 0
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
 
     var body: some View {
         @Bindable var chat = chat
         VStack(spacing: 9) {
             if !chat.attachmentDrafts.isEmpty {
-                uploadList
+                draftStrip
             }
             HStack(alignment: .bottom, spacing: 8) {
-                ChatAttachmentPicker(
-                    disabled: !canPickAttachments,
-                    onError: { message in
-                        chat.error = message
-                    },
-                    onFiles: { files in
-                        Task { await chat.addAttachments(app, files: files) }
-                    })
-                TextField("和对方说点什么…", text: $chat.draft, axis: .vertical)
-                    .lineLimit(1...4)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        sendDraft()
-                    }
-                    .disabled(chat.state?.available != true)
-                    .font(.subheadline)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.insetBackground))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(Theme.border, lineWidth: 1)
-                    )
-                sendButton
+                plusMenu
+                HStack(alignment: .bottom, spacing: 6) {
+                    TextField("信息", text: $chat.draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .disabled(chat.state?.available != true)
+                        .font(.subheadline)
+                        .padding(.leading, 14)
+                        .padding(.vertical, 10)
+                    sendButton
+                        .padding(.trailing, 5)
+                        .padding(.bottom, 4)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 21, style: .continuous)
+                        .fill(Theme.insetBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 21, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
             }
-            if chat.draft.count > 0 {
+            if chat.draft.count > 1600 {
                 counter
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -422,20 +597,69 @@ import SwiftUI
                 .frame(height: 1)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems,
+                      maxSelectionCount: 5, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            handlePhotosChange(items)
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
+            handleFileImport(result)
+        }
     }
 
-    private var uploadList: some View {
-        VStack(spacing: 5) {
-            ForEach(chat.attachmentDrafts) { draft in
-                ChatUploadDraftRow(
-                    draft: draft,
-                    onRetry: {
-                        Task { await chat.retryUpload(app, id: draft.uploadID) }
-                    },
-                    onRemove: {
-                        chat.removeAttachment(id: draft.uploadID)
-                    })
+    // MARK: - + 菜单
+
+    private var plusMenu: some View {
+        Menu {
+            Button {
+                showPhotos = true
+            } label: {
+                Label("照片图库", systemImage: "photo")
             }
+            .disabled(!canPickAttachments)
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("选择文件", systemImage: "folder")
+            }
+            .disabled(!canPickAttachments)
+            Button {
+                chat.draft = "/本月"
+            } label: {
+                Label("查询本月账单（/本月）", systemImage: "ellipsis.bubble")
+            }
+            .disabled(chat.state?.available != true)
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular, in: .circle)
+                // 视觉 34pt 圆钮，命中区扩到 44pt
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("添加附件或快捷指令")
+    }
+
+    // MARK: - 附件草稿条
+
+    private var draftStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .center, spacing: 10) {
+                ForEach(chat.attachmentDrafts) { draft in
+                    ChatAttachmentDraftCard(
+                        draft: draft,
+                        onRetry: {
+                            Task { await chat.retryUpload(app, id: draft.uploadID) }
+                        },
+                        onRemove: {
+                            chat.removeAttachment(id: draft.uploadID)
+                        })
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
         }
     }
 
@@ -443,7 +667,7 @@ import SwiftUI
         chat.state?.available == true && chat.attachmentsEnabled && chat.attachmentDrafts.count < 5
     }
 
-    /// 右下角计数：n/2000，超长变红（只在有草稿时显示）
+    /// 右下角计数：n/2000，只在草稿超过 1600 字时出现（超长变红）
     private var counter: some View {
         let length = chat.draft.count
         return Text("\(String(length))/\(String(chat.maxDraftLength))")
@@ -452,23 +676,52 @@ import SwiftUI
             .foregroundColor(length > chat.maxDraftLength ? Theme.danger : Theme.textMuted)
     }
 
-    /// 圆形发送钮：38pt 视觉装进 44pt 命中区，多行输入时不再占一整条横排
+    /// 内嵌圆形发送钮：32pt 视觉（命中区外扩 6pt），canSend 点亮、否则柔和收起
     private var sendButton: some View {
         Button {
             sendDraft()
         } label: {
             Image(systemName: "arrow.up")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.onPrimary)
-                .frame(width: 38, height: 38)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(chat.canSend ? Theme.primary : Theme.borderStrong))
+                .scaleEffect(chat.canSend ? 1 : 0.92)
+                .contentShape(Circle().inset(by: -6))
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .clipShape(Circle())
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
         .disabled(!chat.canSend)
+        .animation(.snappy, value: chat.canSend)
         .accessibilityLabel("发送消息")
+    }
+
+    // MARK: - 附件读取
+
+    private func handlePhotosChange(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        photoItems = []
+        Task {
+            let files = await ChatAttachmentImport.loadPhotos(items) { message in
+                chat.error = message
+            }
+            guard !files.isEmpty else { return }
+            await chat.addAttachments(app, files: files)
+        }
+    }
+
+    private func handleFileImport(_ result: Result<URL, any Error>) {
+        switch result {
+        case .success(let url):
+            Task {
+                let files = await ChatAttachmentImport.importFile(url) { message in
+                    chat.error = message
+                }
+                guard !files.isEmpty else { return }
+                await chat.addAttachments(app, files: files)
+            }
+        case .failure:
+            chat.error = ChatAttachmentImport.readFailure
+        }
     }
 
     private func sendDraft() {

@@ -1,10 +1,16 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import ImageIO
+import UIKit
 
-// 任务 B9 · 聊天附件（移植 ChatAttachmentList.vue + ChatPanel.vue 的上传列表）：
-// 消息内附件（图片缩略图失败回退原图再降级文件行 / 视频 = 文件行 + 下载 / 其它文件下载后系统分享）、
-// 输入区待发送附件（文件名 / 大小 / 状态 / 进度 / 重试 / 移除）、附件选择（相册图片 + 任意文件）。
+// 任务 B9 · 聊天附件（iMessage 风格改版）：
+// 消息内附件分两种形态——纯图片消息（无文字）直接铺 18pt 圆角缩略图（单张最大 230×180、
+// 多张纵向 4pt 间距、0.5pt 描边），不再垫文字气泡的底色与内边距；常规消息文字 + 附件留在气泡里
+// （图片缩略图失败回退原图再降级文件行 / 视频 = 文件行 + 下载 / 其它文件下载后系统分享）。
+// 输入区待发送附件改为横向紧凑卡：图片 = 64pt 本地缩略图 + 进度蒙层 / 失败重试蒙层，
+// 其它文件 = 图标 + 状态胶囊卡，右上角统一移除钮。附件读取辅助（相册批量 + 任意文件）独立成
+// ChatAttachmentImport，供输入区 + 菜单共用。
 
 /// 附件字节数展示（移植 lib/chatApi.ts 的 fileSize）
 private func chatFileSize(_ bytes: Int) -> String {
@@ -17,10 +23,12 @@ private func chatFileSize(_ bytes: Int) -> String {
     return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
 }
 
-/// 消息气泡内的附件列表：图片（缩略图，点开全屏预览）/ 视频 / 其它文件（下载 → 分享）
+/// 消息气泡内的附件列表：纯图片模式（瘦身缩略图）/ 常规模式（图片缩略图 / 视频 / 其它文件）
 @MainActor struct ChatAttachmentsView: View {
     @Environment(AppModel.self) private var app
     let files: [ChatAttachment]
+    /// 纯图片消息：直接 18pt 圆角缩略图，全部加载失败才回退文件行
+    let pureImage: Bool
     /// 放在主色气泡上时文字 / 图标用 onPrimary
     let onPrimarySurface: Bool
     let onPreview: (ChatAttachment) -> Void
@@ -32,18 +40,24 @@ private func chatFileSize(_ bytes: Int) -> String {
     @State private var failedImageIDs: Set<String> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(files) { file in
-                row(file)
-            }
-            if !downloadError.isEmpty {
-                Text(downloadError)
-                    .font(.caption2)
-                    .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: pureImage ? 4 : 8) {
+            if pureImage {
+                ForEach(files) { file in
+                    pureImageThumb(file)
+                }
+            } else {
+                ForEach(files) { file in
+                    row(file)
+                }
+                if !downloadError.isEmpty {
+                    Text(downloadError)
+                        .font(.caption2)
+                        .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
-        .frame(maxWidth: 240, alignment: .leading)
+        .frame(maxWidth: pureImage ? 230 : 240, alignment: .leading)
     }
 
     private var isPrimarySurface: Bool { onPrimarySurface }
@@ -55,6 +69,38 @@ private func chatFileSize(_ bytes: Int) -> String {
     private var softTint: Color {
         onPrimarySurface ? Theme.onPrimary.opacity(0.75) : Theme.textSecondary
     }
+
+    // MARK: - 纯图片模式
+
+    /// 纯图片消息的一张缩略图：18pt 圆角 + 0.5pt 描边，点击开全屏预览；
+    /// 只有缩略图与原图都加载失败时才回退文件行（出现「查看」）
+    private func pureImageThumb(_ file: ChatAttachment) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                onPreview(file)
+            } label: {
+                ChatImageThumbnail(
+                    attachment: file,
+                    user: app.chat.userId ?? 0,
+                    onFailed: {
+                        failedImageIDs.insert(file.id)
+                    })
+                    .frame(width: 230, height: 180)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Theme.borderLight, lineWidth: 0.5)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看图片" + file.fileName)
+            if failedImageIDs.contains(file.id) {
+                fileRow(file, isVideo: file.contentType.hasPrefix("video/"), isImageFallback: true)
+            }
+        }
+    }
+
+    // MARK: - 常规模式
 
     @ViewBuilder
     private func row(_ file: ChatAttachment) -> some View {
@@ -177,7 +223,8 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 }
 
-/// 缩略图内存缓存：NSCache 自动响应内存告警；解码已走后台，取用限定主线程
+/// 缩略图内存缓存：NSCache 自动响应内存告警；解码已走后台，取用限定主线程。
+/// 同时服务网络缩略图（按附件 id 键）与本地草稿缩略图（按 draft-上传ID 键）。
 @MainActor private enum ChatThumbnailCache {
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -272,68 +319,180 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 }
 
-/// 输入区的一条待发送附件：文件名 / 大小 / 状态（上传中 n% · 正在保存… / 上传完成 / 上传失败）/ 进度条 / 重试 / 移除
-@MainActor struct ChatUploadDraftRow: View {
+/// 本地草稿缩略图：fileData 直接出 128px 小图（ImageIO 后台解码 + 内存缓存），失败显示占位图标
+@MainActor struct ChatDraftThumbnail: View {
+    let uploadID: String
+    let fileData: Data
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Theme.insetBackground
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 16))
+                    .foregroundColor(Theme.textFaint)
+            }
+        }
+        .task(id: uploadID) {
+            await load()
+        }
+    }
+
+    private func load() async {
+        let key = "draft-" + uploadID
+        if let cached = ChatThumbnailCache.image(key) {
+            image = cached
+            return
+        }
+        image = nil
+        guard let decoded = await Self.thumbnailInBackground(fileData) else { return }
+        ChatThumbnailCache.store(decoded, key: key)
+        image = decoded
+    }
+
+    /// 小尺寸缩略图用 ImageIO 直接出图（几 MB 的原图不全量解码，Rule 12）
+    nonisolated private static func thumbnailInBackground(_ data: Data) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: 128,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
+}
+
+/// 输入区的一条待发送附件（紧凑卡）：图片 = 64pt 本地缩略图 + 上传进度蒙层 / 失败重试蒙层，
+/// 其它文件 = 图标 + 文件名胶囊卡（失败点整卡重试）；右上角统一移除钮
+@MainActor struct ChatAttachmentDraftCard: View {
     let draft: AttachmentDraft
     let onRetry: () -> Void
     let onRemove: () -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 6) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(draft.fileName)
-                        .font(.caption)
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                    Text(statusLine)
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textMuted)
-                    if draft.error?.isEmpty == false {
-                        Text(draft.error ?? "")
-                            .font(.caption2)
-                            .foregroundColor(Theme.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 8)
-                if draft.status == .failed {
-                    Button(action: onRetry) {
-                        Text("重试")
-                            .font(.caption2)
-                            .frame(minHeight: 36)
-                            .contentShape(Rectangle())
-                            .foregroundColor(Theme.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("重试上传" + draft.fileName)
-                }
-                Button(action: onRemove) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Theme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // 视觉保持 28pt，命中区扩到 44pt
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityLabel("移除附件" + draft.fileName)
-            }
-            if draft.status == .uploading {
-                ProgressBar(progress: draft.progress, tint: Theme.primary, height: 3)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.panel))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.borderLight, lineWidth: 1))
+    private var isImage: Bool {
+        draft.mimeType.hasPrefix("image/")
     }
 
-    private var statusLine: String {
-        chatFileSize(draft.size) + " · " + statusText
+    var body: some View {
+        Group {
+            if isImage {
+                imageCard
+            } else {
+                fileCard
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            removeButton
+        }
+    }
+
+    private var imageCard: some View {
+        ZStack {
+            ChatDraftThumbnail(uploadID: draft.uploadID, fileData: draft.fileData)
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            statusOverlay
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .accessibilityLabel(draft.fileName)
+        .accessibilityHint(statusText)
+    }
+
+    @ViewBuilder
+    private var statusOverlay: some View {
+        if draft.status == .failed {
+            ZStack {
+                Color.black.opacity(0.45)
+                Button {
+                    onRetry()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重试上传" + draft.fileName)
+            }
+        } else if draft.status == .uploading {
+            ZStack {
+                Color.black.opacity(0.35)
+                VStack(spacing: 2) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white)
+                    Text(draft.progress >= 0.99 ? "正在保存…" : "\(String(Int(draft.progress * 100)))%")
+                        .font(.system(size: 9))
+                        .monospacedDigit()
+                        .foregroundColor(Color.white)
+                }
+            }
+        }
+    }
+
+    private var fileCard: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "doc")
+                .font(.system(size: 14))
+                .foregroundColor(Theme.textSecondary)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(draft.fileName)
+                    .font(.caption2)
+                    .foregroundColor(Theme.text)
+                    .lineLimit(1)
+                Text(statusText)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(draft.status == .failed ? Theme.danger : Theme.textMuted)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 64, alignment: .center)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.panel))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(draft.status == .failed ? Theme.danger.opacity(0.4) : Theme.borderLight,
+                              lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if draft.status == .failed {
+                onRetry()
+            }
+        }
+    }
+
+    private var removeButton: some View {
+        Button(action: onRemove) {
+            ZStack {
+                Circle()
+                    .fill(Theme.panel)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(Theme.textSecondary)
+            }
+            .frame(width: 20, height: 20)
+            .overlay(
+                Circle().strokeBorder(Theme.borderLight, lineWidth: 0.5)
+            )
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(x: 8, y: -8)
+        .accessibilityLabel("移除附件" + draft.fileName)
     }
 
     private var statusText: String {
@@ -348,75 +507,43 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 }
 
-/// 添加附件：相册图片（PhotosPicker）+ 任意文件（fileImporter），结果统一成 (data, fileName, mimeType)
-@MainActor struct ChatAttachmentPicker: View {
-    let disabled: Bool
-    /// 附件读取失败时回给宿主展示（Web 端 chat.error = '未能读取所选文件，请重新选择'）
-    let onError: (String) -> Void
-    let onFiles: ([(data: Data, fileName: String, mimeType: String)]) -> Void
+/// 附件读取辅助（输入区 + 菜单的相册 / 文件入口共用）：
+/// 相册图片（PhotosPickerItem 批量）与任意文件（安全作用域 URL）统一成 (data, fileName, mimeType)
+@MainActor enum ChatAttachmentImport {
+    /// 读取失败文案（Web 端 chat.error = '未能读取所选文件，请重新选择'）
+    static let readFailure = "未能读取所选文件，请重新选择"
 
-    @State private var photoItem: PhotosPickerItem?
-    @State private var showFileImporter = false
-
-    var body: some View {
-        HStack(spacing: 2) {
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                Image(systemName: "photo.badge.plus")
-                    .font(.system(size: 17))
-                    .foregroundColor(Theme.primary)
-                    .frame(minWidth: 40, minHeight: 40)
-                    .contentShape(Rectangle())
-            }
-            .disabled(disabled)
-            .accessibilityLabel("选择图片附件")
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                photoItem = nil
-                Task {
-                    await loadPhoto(item)
+    /// 相册图片批量读取；单张失败跳过，全部失败时回调 onError
+    static func loadPhotos(_ items: [PhotosPickerItem],
+                           onError: (String) -> Void)
+        async -> [(data: Data, fileName: String, mimeType: String)] {
+        var files: [(data: Data, fileName: String, mimeType: String)] = []
+        var failures = 0
+        for item in items {
+            let type = item.supportedContentTypes.first
+            let mime = type?.preferredMIMEType ?? "image/jpeg"
+            let ext = type?.preferredFilenameExtension ?? "jpg"
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    failures += 1
+                    continue
                 }
-            }
-            Button {
-                showFileImporter = true
-            } label: {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 17))
-                    .foregroundColor(Theme.primary)
-                    .frame(minWidth: 40, minHeight: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(disabled)
-            .accessibilityLabel("选择文件附件")
-        }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
-            switch result {
-            case .success(let url):
-                Task { await importFile(url) }
-            case .failure:
-                onError("未能读取所选文件，请重新选择")
+                let name = "photo-" + String(ChatStore.newRequestID().prefix(8)) + "." + ext
+                files.append((data: data, fileName: name, mimeType: mime))
+            } catch {
+                failures += 1
             }
         }
+        if files.isEmpty && failures > 0 {
+            onError(readFailure)
+        }
+        return files
     }
 
-    private func loadPhoto(_ item: PhotosPickerItem) async {
-        let type = item.supportedContentTypes.first
-        let mime = type?.preferredMIMEType ?? "image/jpeg"
-        let ext = type?.preferredFilenameExtension ?? "jpg"
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
-                onError("未能读取所选文件，请重新选择")
-                return
-            }
-            let name = "photo-" + String(ChatStore.newRequestID().prefix(8)) + "." + ext
-            onFiles([(data: data, fileName: name, mimeType: mime)])
-        } catch {
-            onError("未能读取所选文件，请重新选择")
-        }
-    }
-
-    /// 附件最大 20MB，读取放到后台；安全作用域在读完之前一直持有
-    private func importFile(_ url: URL) async {
+    /// 任意文件读取：附件最大 20MB，读取放到后台；安全作用域在读完之前一直持有
+    static func importFile(_ url: URL,
+                           onError: (String) -> Void)
+        async -> [(data: Data, fileName: String, mimeType: String)] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
             if scoped {
@@ -427,9 +554,10 @@ private func chatFileSize(_ bytes: Int) -> String {
             let data = try await FileReading.readInBackground(url)
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
                 ?? "application/octet-stream"
-            onFiles([(data: data, fileName: url.lastPathComponent, mimeType: mime)])
+            return [(data: data, fileName: url.lastPathComponent, mimeType: mime)]
         } catch {
-            onError("未能读取所选文件，请重新选择")
+            onError(readFailure)
+            return []
         }
     }
 }

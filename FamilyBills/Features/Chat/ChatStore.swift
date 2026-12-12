@@ -714,6 +714,12 @@ final class ChatStore {
             : "文字已放回输入框，请重新选择附件后发送"
     }
 
+    /// 清除一条发送失败的待确认消息（气泡长按菜单「删除草稿」）：仅失败状态可清
+    func discardFailed(_ item: PendingMessage) {
+        guard item.status == .failed else { return }
+        pending.removeAll { $0.clientMessageId == item.clientMessageId }
+    }
+
     private func pendingIndex(of clientMessageId: String) -> Int? {
         pending.firstIndex { $0.clientMessageId == clientMessageId }
     }

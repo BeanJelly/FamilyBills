@@ -45,6 +45,11 @@
 	<!-- 可选的「面容 ID 解锁」应用锁 -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于以面容 ID 快速解锁账本，保护家庭财务隐私。</string>
+	<!-- Apple 健康（HealthKit）：读取 / 写入体重 -->
+	<key>NSHealthShareUsageDescription</key>
+	<string>用于从 Apple 健康读取你的体重记录，减少手动重复录入。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>用于在记录体重时同步写入 Apple 健康，保持健康数据一致。</string>
 
 	<key>UIApplicationSceneManifest</key>
 	<dict>

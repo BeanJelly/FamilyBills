@@ -64,6 +64,13 @@ import SwiftUI
                 break
             }
         }
+        // 隐私模式开关即时联动：已排期的本地通知按新口径重建（金额 / 预览显隐）
+        .onChange(of: app.settings.privacyOn) { _, _ in
+            Task {
+                await app.notifications.syncDailyReminders(settings: app.settings)
+                await app.syncNotifications(forceBills: true)
+            }
+        }
         .onChange(of: app.session.scope, initial: false) { oldScope, newScope in
             app.identityChanged(from: oldScope, to: newScope)
         }
@@ -116,12 +123,13 @@ import SwiftUI
     }
 
     /// 顶层遮罩窗口该显示什么：
-    /// 上锁 → 应用锁；没上锁但即将离开前台（inactive）且开了应用锁 → 纯色遮罩（进后台前系统会抓快照）；其余不遮
+    /// 上锁 → 应用锁；没上锁但即将离开前台（inactive）且开了应用锁或隐私模式 → 纯色遮罩
+    /// （进后台前系统会抓快照，多任务切换器里不露金额）；其余不遮
     private var shieldMode: PrivacyShield.Mode {
         if app.isLocked {
             return .lock
         }
-        if scenePhase != .active && app.settings.biometricLockEnabled {
+        if scenePhase != .active && (app.settings.biometricLockEnabled || app.settings.privacyOn) {
             return .cover
         }
         return .hidden
