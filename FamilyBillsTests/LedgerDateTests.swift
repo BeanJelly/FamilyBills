@@ -71,7 +71,7 @@ struct LedgerDateTests {
     func clockTimeIsAlwaysHourColonMinute() {
         // 与 clockTime 同用当前日历构造，断言不受设备时区 / 12 小时制设置影响
         let calendar = Calendar.current
-        var components = calendar.dateComponents([.year, .month, .day], from: LedgerDate.today())
+        var components = calendar.dateComponents([.year, .month, .day], from: Date())
         components.hour = 14
         components.minute = 5
         let afternoon = calendar.date(from: components)

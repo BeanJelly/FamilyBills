@@ -38,7 +38,10 @@ private final class ImageCache {
 
     /// 清空缓存与在途任务（登出 / 换服务器 / 切身份时调用，避免跨身份串图）
     func removeAll() {
-        cache.removeAll()
+        cache.removeAllObjects()
+        for task in inflight.values {
+            task.cancel()
+        }
         inflight.removeAll()
     }
 
@@ -174,6 +177,7 @@ private final class ImageCache {
             guard let decoded = await ImageCompression.decodeInBackground(data) else {
                 return .failed
             }
+            guard !Task.isCancelled else { return .cancelled }
             ImageCache.shared.setImage(decoded, forKey: key)
             return .loaded(decoded)
         } catch {

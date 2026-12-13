@@ -175,7 +175,7 @@ struct ChatBubbleShape: InsettableShape {
     /// 当前露出宽度（0…56pt）
     var offset: CGFloat = 0
     /// 拖动宽度收边：只允许向左露出（右拖平滑收回，不做负值位移）
-    static let maxReveal: CGFloat = 56
+    nonisolated static let maxReveal: CGFloat = 56
 
     nonisolated static func clampedOffset(_ translationWidth: CGFloat) -> CGFloat {
         max(0, min(ChatTimeRevealState.maxReveal, -translationWidth))
