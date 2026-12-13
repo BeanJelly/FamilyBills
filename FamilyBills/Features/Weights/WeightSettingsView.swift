@@ -1348,9 +1348,12 @@ private struct WeightRecordCard: View {
     /// 记录日期下限 1900-01-01：只解析一次
     private static let minRecordDate = LedgerDate.parse("1900-01-01") ?? Date.distantPast
 
-    /// 今天 00:00（Asia/Shanghai 口径）：静态只解析一次，敲键盘不再逐键跑 DateFormatter；
-    /// 跨天提交时 record() 里仍会按当天日期校验兜底
-    private static let todayDate = LedgerDate.parse(LedgerDate.today()) ?? Date()
+    /// 记录日期可选范围：1900-01-01 … 今天（每次渲染动态解析今天，
+    /// 跨午夜驻留页面后仍能选到当天；max 保证时钟漂移时 lower <= upper 不崩溃）
+    private var recordDateRange: ClosedRange<Date> {
+        let today = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        return Self.minRecordDate ... max(Self.minRecordDate, today)
+    }
 
     var body: some View {
         PanelCard {
@@ -1362,7 +1365,7 @@ private struct WeightRecordCard: View {
                 DateField("记录日期", date: Binding(
                     get: { model.recordDate },
                     set: { model.recordDate = $0 }
-                ), in: Self.minRecordDate ... Self.todayDate)
+                ), in: recordDateRange)
                 if let suggestion = model.healthSuggestion {
                     healthSuggestionPill(suggestion)
                 }

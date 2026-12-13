@@ -572,10 +572,12 @@ final class StatisticsModel {
         period = next
     }
 
-    /// 当前年 - 10 … 当前年；选中的年不在范围内时追加（保证 Picker 能显示当前选择）
+    /// 当前年 - 10 … 当前年（下界不早于 1900，避免极端时钟下越界崩溃）；
+    /// 选中的年不在范围内时追加（保证 Picker 能显示当前选择）
     var yearOptions: [Int] {
         let current = LedgerDate.currentYear()
-        var years = Array((current - 10)...current)
+        let bottom = max(current - 10, MonthPickerMath.lowerYear)
+        var years = Array(bottom...max(bottom, current))
         let selected = trendYear
         if !years.contains(selected) {
             years.append(selected)

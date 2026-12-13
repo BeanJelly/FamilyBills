@@ -95,21 +95,23 @@ import SwiftUI
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 32)
                 .glassPill()
+                .layoutPriority(1)
         }
     }
 
     private var yearNavigator: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Button {
                 model.shift(-1)
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(model.canShift(-1) ? Theme.text : Theme.textFaint)
+                    .frame(width: 28, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -123,28 +125,33 @@ import SwiftUI
                     }
                 }
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Text("\(String(model.trendYear)) 年")
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundColor(Theme.text)
+                        .foregroundStyle(Theme.text)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textSecondary)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
                 }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
+            .layoutPriority(1)
             .accessibilityLabel("选择年份")
 
             Button {
                 model.shift(1)
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(model.canShift(1) ? Theme.text : Theme.textFaint)
+                    .frame(width: 28, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -187,7 +194,7 @@ import SwiftUI
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.text)
-                .frame(width: 40, height: 36)
+                .frame(width: 32, height: 36)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")
@@ -255,7 +262,8 @@ import SwiftUI
     private var customStartRange: ClosedRange<Date>? {
         guard let lower = LedgerDate.parse("1900-01-01"),
               let upper = LedgerDate.parse(model.customEnd) else { return nil }
-        return lower...upper
+        // max 防止结束日在下界之前（极端时钟 / 未来日期账目）时 ClosedRange 崩溃
+        return lower...max(lower, upper)
     }
 
     private var customEndRange: ClosedRange<Date>? {

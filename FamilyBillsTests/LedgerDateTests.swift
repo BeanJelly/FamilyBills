@@ -96,3 +96,112 @@ struct LedgerDateTests {
         }
     }
 }
+
+/// 月份选择器的年/月边界、未来月拦截与年份列表排序（MonthPicker.swift 里的 MonthPickerMath）
+@Suite("月份选择器逻辑")
+struct MonthPickerMathTests {
+    @Test("不允许未来月时，未来年份与未来月份一律拦截并收敛到当前月")
+    func blocksFutureYearAndMonth() {
+        #expect(!MonthPickerMath.isAllowed(year: 2026, monthNumber: 5, allowFuture: false, currentMonth: "2026-04"))
+        #expect(!MonthPickerMath.isAllowed(year: 2027, monthNumber: 1, allowFuture: false, currentMonth: "2026-04"))
+        #expect(MonthPickerMath.isAllowed(year: 2026, monthNumber: 4, allowFuture: false, currentMonth: "2026-04"))
+        #expect(MonthPickerMath.isAllowed(year: 2025, monthNumber: 12, allowFuture: false, currentMonth: "2026-04"))
+
+        #expect(MonthPickerMath.clamp(year: 2026, monthNumber: 12, allowFuture: false, currentMonth: "2026-04") == "2026-04")
+        #expect(MonthPickerMath.clamp(year: 2028, monthNumber: 2, allowFuture: false, currentMonth: "2026-04") == "2026-04")
+        #expect(MonthPickerMath.step("2026-04", by: 1, allowFuture: false, currentMonth: "2026-04") == "2026-04")
+    }
+
+    @Test("允许未来月时可跨年步进且受 1900-01 / 9999-12 上下界约束")
+    func allowsFutureAndRespectsBounds() {
+        #expect(MonthPickerMath.isAllowed(year: 2027, monthNumber: 6, allowFuture: true, currentMonth: "2026-12"))
+        #expect(MonthPickerMath.step("2026-12", by: 1, allowFuture: true, currentMonth: "2026-12") == "2027-01")
+        #expect(MonthPickerMath.step("1900-01", by: -1, allowFuture: true, currentMonth: "2026-12") == "1900-01")
+        #expect(MonthPickerMath.step("9999-12", by: 1, allowFuture: true, currentMonth: "2026-12") == "9999-12")
+    }
+
+    @Test("年份列表降序排列且包含已选年份")
+    func yearOptionsDescending() {
+        let noFuture = MonthPickerMath.yearOptions(selectedYear: 2026, allowFuture: false, currentYear: 2026)
+        #expect(noFuture.first == 2026)
+        #expect(noFuture.last == 2016)
+
+        let withFuture = MonthPickerMath.yearOptions(selectedYear: 2026, allowFuture: true, currentYear: 2026)
+        #expect(withFuture.first == 2027)
+        #expect(withFuture.contains(2026))
+
+        let older = MonthPickerMath.yearOptions(selectedYear: 2010, allowFuture: false, currentYear: 2026)
+        #expect(older.last == 2010)
+    }
+}
+
+/// 预算范围校验（BudgetModel.isValidScope）：空串 = 默认预算，越界年月拦截
+@Suite("预算范围校验")
+struct BudgetScopeTests {
+    @Test("空串代表默认预算；边界年月 1900-01 / 9999-12 合法，越界拦截")
+    func validatesScope() {
+        #expect(BudgetModel.isValidScope(""))
+        #expect(BudgetModel.isValidScope("2026-12"))
+        #expect(BudgetModel.isValidScope("1900-01"))
+        #expect(BudgetModel.isValidScope("9999-12"))
+        #expect(!BudgetModel.isValidScope("1899-12"))
+        #expect(!BudgetModel.isValidScope("10000-01"))
+        #expect(!BudgetModel.isValidScope("2026-13"))
+    }
+}
+
+/// 财务日历翻月（SubscriptionsModel）：放开未来月 + 1900-01 / 9999-12 边界约束
+@Suite("财务日历翻月")
+struct FinanceCalendarShiftTests {
+    @Test("允许从当月向未来月翻页，且受 1900-01 / 9999-12 约束")
+    func canShiftIntoFutureMonths() {
+        #expect(SubscriptionsModel.canShiftCalendar("2026-12", by: 1))
+        #expect(SubscriptionsModel.canShiftCalendar("2026-12", by: 36))
+        #expect(SubscriptionsModel.canShiftCalendar("9999-11", by: 1))
+        #expect(!SubscriptionsModel.canShiftCalendar("1900-01", by: -1))
+        #expect(!SubscriptionsModel.canShiftCalendar("9999-12", by: 1))
+        #expect(!SubscriptionsModel.canShiftCalendar("bad-month", by: 1))
+    }
+
+    @Test("MonthPickerMath 以 allowFuture 放开未来方向步进与收敛")
+    func mathStepsIntoFuture() {
+        #expect(MonthPickerMath.step("2026-12", by: 1, allowFuture: true, currentMonth: "2026-12") == "2027-01")
+        #expect(MonthPickerMath.step("2030-06", by: -1, allowFuture: true, currentMonth: "2026-12") == "2030-05")
+        #expect(MonthPickerMath.clamp(year: 2030, monthNumber: 6, allowFuture: true, currentMonth: "2026-12") == "2030-06")
+        #expect(MonthPickerMath.clamp(year: 1899, monthNumber: 6, allowFuture: true, currentMonth: "2026-12") == "1900-01")
+        #expect(MonthPickerMath.isAllowed(year: 2030, monthNumber: 6, allowFuture: true, currentMonth: "2026-12"))
+    }
+
+    @Test("clampedCalendarMonth 把越界年月收敛回 1900-01 … 9999-12")
+    func clampsCalendarMonth() {
+        #expect(SubscriptionsModel.clampedCalendarMonth("1899-12") == "1900-01")
+        #expect(SubscriptionsModel.clampedCalendarMonth("10000-01") == "9999-12")
+        #expect(SubscriptionsModel.clampedCalendarMonth("2026-08") == "2026-08")
+    }
+}
+
+/// 周期账单起止日期（RecurringFormModel 的两个纯辅助）
+@Suite("周期账单起止日期")
+struct RecurringFormDateTests {
+    @Test("编辑已过期规则时保留原截止日期作下界，其余一律取今天")
+    func endDateLowerBound() {
+        #expect(RecurringFormModel.endDateLowerBound(today: "2026-12-13",
+                                                     originalEndDate: "2026-01-01") == "2026-01-01")
+        #expect(RecurringFormModel.endDateLowerBound(today: "2026-12-13",
+                                                     originalEndDate: "2026-12-31") == "2026-12-13")
+        #expect(RecurringFormModel.endDateLowerBound(today: "2026-12-13", originalEndDate: nil) == "2026-12-13")
+        #expect(RecurringFormModel.endDateLowerBound(today: "2026-12-13",
+                                                     originalEndDate: "bad-date") == "2026-12-13")
+    }
+
+    @Test("起始日期在未来时默认截止日期取起始日期，不产生 start > end 倒挂")
+    func defaultEndDate() {
+        #expect(RecurringFormModel.defaultEndDate(today: "2026-12-13",
+                                                  startDate: "2027-03-01") == "2027-03-01")
+        #expect(RecurringFormModel.defaultEndDate(today: "2026-12-13",
+                                                  startDate: "2026-12-01") == "2026-12-13")
+        #expect(RecurringFormModel.defaultEndDate(today: "2026-12-13", startDate: nil) == "2026-12-13")
+        #expect(RecurringFormModel.defaultEndDate(today: "2026-12-13",
+                                                  startDate: "bad-date") == "2026-12-13")
+    }
+}

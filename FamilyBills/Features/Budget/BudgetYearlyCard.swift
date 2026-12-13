@@ -13,13 +13,12 @@ final class BudgetYearlyModel {
     var successTick = 0
     var errorTick = 0
 
-    @ObservationIgnored private let year = LedgerDate.currentYear()
-
-    var yearValue: Int { year }
+    /// 动态取当前年：跨年驻留页面后 load / save 都落到新年份，不再冻结启动时的年份
+    var yearValue: Int { LedgerDate.currentYear() }
 
     /// 请求失败静默（预算页其余部分不受影响）
     @MainActor func load(_ app: AppModel) async {
-        data = try? await app.services.budgets.yearly(year: year)
+        data = try? await app.services.budgets.yearly(year: yearValue)
     }
 
     func startEdit() {
@@ -69,7 +68,7 @@ final class BudgetYearlyModel {
         defer { isBusy = false }
         do {
             data = try await app.services.budgets.saveYearly(
-                year: year,
+                year: yearValue,
                 BudgetYearlySaveRequest(total: clean.isEmpty ? nil : clean)
             )
             isEditing = false

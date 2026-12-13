@@ -198,9 +198,8 @@ struct RecurringSettingsView: View {
                     editingRule = nil
                     showForm = true
                 } label: {
+                    // iOS 26 导航栏自带玻璃圆钮控制尺寸（同 AccountsSettingsView），不再自加 44×44
                     Label("添加", systemImage: "plus")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
                 }
             }
         }

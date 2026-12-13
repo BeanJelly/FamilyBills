@@ -9,7 +9,8 @@ import SwiftUI
 final class BudgetModel {
     /// "" = 默认预算；"YYYY-MM" = 单月覆盖层
     var scope = ""
-    let currentMonth = LedgerDate.currentMonth()
+    /// 动态取当前月（跨月 / 跨年驻留页面时不再拿着启动时的旧月份）
+    var currentMonth: String { LedgerDate.currentMonth() }
     var total = ""
     var categoryBudgets: [CategoryBudgetInput] = []
     private(set) var carryIn: Decimal = 0
@@ -24,6 +25,15 @@ final class BudgetModel {
     var errorTick = 0
 
     @ObservationIgnored private var baseline = ""
+
+    /// 范围合法性："" = 默认预算；否则必须是 1900-01 … 9999-12 的年月。
+    /// 纯函数（nonisolated static），供视图层 requestScope 与单元测试直接调用
+    nonisolated static func isValidScope(_ scope: String) -> Bool {
+        scope.isEmpty
+            || (LedgerDate.isValidMonth(scope)
+                && scope >= MonthPickerMath.lowerBound
+                && scope <= MonthPickerMath.upperBoundAll)
+    }
 
     /// 未保存修改（baseline 与 encodeEdits 比较；编码含「添加分类预算」草稿行）
     var isDirty: Bool {
@@ -210,11 +220,13 @@ final class BudgetModel {
 struct BudgetSettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = BudgetModel()
     @State private var pendingScope: String?
     @State private var showScopeConfirm = false
     @State private var showLeaveConfirm = false
     @State private var showClearConfirm = false
+    @State private var showMonthPopover = false
 
     var body: some View {
         @Bindable var model = model
@@ -325,43 +337,104 @@ struct BudgetSettingsView: View {
 
     // MARK: - 范围切换
 
+    @ViewBuilder
     private var scopeSwitcher: some View {
-        HStack(spacing: 10) {
-            scopeChip("默认预算", active: model.scope.isEmpty) {
-                requestScope("")
+        // 无障碍大字号：一行放不下「默认预算 + 月份步进」，改纵向两行不再互相挤压
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                scopeChip("默认预算", active: model.scope.isEmpty) {
+                    requestScope("")
+                }
+                monthSwitcher
             }
-            Spacer(minLength: 8)
+        } else {
+            HStack(spacing: 10) {
+                scopeChip("默认预算", active: model.scope.isEmpty) {
+                    requestScope("")
+                }
+                Spacer(minLength: 8)
+                monthSwitcher
+            }
+        }
+    }
+
+    /// 右侧月度切换：默认预算层显示「按月设置」入口；按月层显示紧凑 ‹ [yyyy-MM ▾] › 步进，
+    /// 点中间胶囊弹出年月浮层（仍走 requestScope，未保存修改的确认拦截完整保留）
+    @ViewBuilder
+    private var monthSwitcher: some View {
+        if model.scope.isEmpty {
+            scopeChip("按月设置", active: false) {
+                requestScope(model.currentMonth)
+            }
+        } else {
             HStack(spacing: 4) {
                 Button {
                     requestScope(model.shiftedScope(-1))
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.footnote.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(monthPrevDisabled ? Theme.textFaint : Theme.text)
+                        .frame(width: 30, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Theme.textSecondary)
+                .disabled(monthPrevDisabled)
                 .accessibilityLabel("上一个月")
-                // 默认预算层没有「上/下一个月」可切：禁用并弱化，消除误导
-                .opacity(model.scope.isEmpty ? 0.35 : 1)
-                .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
-                scopeChip(model.scope.isEmpty ? "按月设置" : model.scope, active: !model.scope.isEmpty) {
-                    requestScope(model.currentMonth)
+
+                Button {
+                    showMonthPopover = true
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(model.scope)
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(Theme.text)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .accessibilityLabel("选择预算月份")
+                .accessibilityValue(model.scope)
+                .popover(isPresented: $showMonthPopover, arrowEdge: .top) {
+                    MonthPickerPopover(selectedMonth: model.scope, allowFuture: true) { picked in
+                        showMonthPopover = false
+                        requestScope(picked)
+                    }
+                    .presentationCompactAdaptation(.popover)
+                }
+
                 Button {
                     requestScope(model.shiftedScope(1))
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(monthNextDisabled ? Theme.textFaint : Theme.text)
+                        .frame(width: 30, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Theme.textSecondary)
+                .disabled(monthNextDisabled)
                 .accessibilityLabel("下一个月")
-                .opacity(model.scope.isEmpty ? 0.35 : 1)
-                .disabled(model.isSaving || model.isLoading || model.scope.isEmpty)
             }
         }
+    }
+
+    private var monthPrevDisabled: Bool {
+        model.isSaving || model.isLoading || model.scope.isEmpty
+            || model.scope <= MonthPickerMath.lowerBound
+    }
+
+    private var monthNextDisabled: Bool {
+        model.isSaving || model.isLoading || model.scope.isEmpty
+            || model.scope >= MonthPickerMath.upperBoundAll
     }
 
     private func scopeChip(_ text: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -370,6 +443,7 @@ struct BudgetSettingsView: View {
                 .font(.footnote.weight(active ? .semibold : .regular))
                 .monospacedDigit()
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(Capsule().fill(active ? Theme.primarySoft : Theme.subtleBackground))
@@ -387,7 +461,9 @@ struct BudgetSettingsView: View {
 
     private func requestScope(_ next: String) {
         guard next != model.scope, !model.isSaving else { return }
-        guard next >= "1900-01", next <= "9999-12" else { return }
+        // ""（默认预算）也是合法范围：之前用 `next >= "1900-01"` 校验会把空串拦下，
+        // 导致永远无法切回默认预算（P0）
+        guard BudgetModel.isValidScope(next) else { return }
         if model.isDirty {
             pendingScope = next
             showScopeConfirm = true

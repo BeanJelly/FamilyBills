@@ -22,6 +22,8 @@ final class RecurringFormModel {
     var intervalDaysText = "3"
     var startDate: String?
     var endDate: String?
+    /// 编辑已有规则时的原截止日期：DatePicker 下界用它兜底，过期规则的截止日不被强行顶掉
+    let originalEndDate: String?
     var note = ""
     var isSaving = false
     var formError = ""
@@ -33,6 +35,7 @@ final class RecurringFormModel {
 
     init(rule: Recurring?) {
         editing = rule
+        originalEndDate = rule?.endDate
         guard let rule else { return }
         type = rule.type
         amount = Money.plain(rule.amount)
@@ -49,6 +52,22 @@ final class RecurringFormModel {
     }
 
     var isEditing: Bool { editing != nil }
+
+    /// 截止日期可选下界：默认今天；编辑已有过期规则时保留原截止日期不被 DatePicker 强行顶掉
+    nonisolated static func endDateLowerBound(today: String, originalEndDate: String?) -> String {
+        if let originalEndDate, LedgerDate.isValidDate(originalEndDate), originalEndDate < today {
+            return originalEndDate
+        }
+        return today
+    }
+
+    /// 点击「设置截止日期」时的默认日期：取今天与已选起始日期较晚者，避免立刻产生 startDate > endDate
+    nonisolated static func defaultEndDate(today: String, startDate: String?) -> String {
+        if let startDate, LedgerDate.isValidDate(startDate), startDate > today {
+            return startDate
+        }
+        return today
+    }
 
     /// 金额标题随频率（同 Web 端 label）
     var amountTitle: String {
@@ -367,6 +386,13 @@ struct RecurringFormSheet: View {
         )
     }
 
+    /// 起始日期可选范围：1900-01-01 … 9999-12-31（可补记历史、也可约定远期生效）
+    private var startDateBounds: ClosedRange<Date> {
+        let lower = LedgerDate.parse("1900-01-01") ?? Date.distantPast
+        let upper = LedgerDate.parse("9999-12-31") ?? Date.distantFuture
+        return lower...upper
+    }
+
     private var endBinding: Binding<Date> {
         Binding(
             get: { model.endDate.flatMap { LedgerDate.parse($0) } ?? Date() },
@@ -374,10 +400,15 @@ struct RecurringFormSheet: View {
         )
     }
 
-    /// 截止日期不早于今天（同 Web 端 min=today）
+    /// 截止日期下界：今天（编辑过期规则时保留原截止日期），上界 9999-12-31；max 保证 lower <= upper
     private var endDateRange: ClosedRange<Date> {
-        let todayDate = LedgerDate.parse(LedgerDate.today()) ?? Date()
-        return todayDate...Date.distantFuture
+        let lowerText = RecurringFormModel.endDateLowerBound(
+            today: LedgerDate.today(),
+            originalEndDate: model.originalEndDate
+        )
+        let lower = LedgerDate.parse(lowerText) ?? Date.distantPast
+        let upper = LedgerDate.parse("9999-12-31") ?? Date.distantFuture
+        return lower...max(lower, upper)
     }
 
     private var startDateRow: some View {
@@ -386,7 +417,8 @@ struct RecurringFormSheet: View {
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 12)
             if model.startDate != nil {
-                DatePicker("起始日期", selection: startBinding, displayedComponents: .date)
+                DatePicker("起始日期", selection: startBinding, in: startDateBounds,
+                           displayedComponents: .date)
                     .labelsHidden()
                 Button {
                     model.startDate = nil
@@ -430,7 +462,11 @@ struct RecurringFormSheet: View {
                 .foregroundStyle(Theme.primary)
             } else {
                 Button {
-                    model.endDate = LedgerDate.today()
+                    // 默认取今天与起始日期较晚者：起始日在未来时不立刻产生 start > end 倒挂
+                    model.endDate = RecurringFormModel.defaultEndDate(
+                        today: LedgerDate.today(),
+                        startDate: model.startDate
+                    )
                 } label: {
                     Text("设置截止日期")
                         .font(.footnote)

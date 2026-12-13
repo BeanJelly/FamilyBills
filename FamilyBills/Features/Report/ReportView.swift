@@ -116,8 +116,10 @@ final class ReportModel {
     private(set) var yearStatementCells: [ReportStatementCell] = []
 
     init(year: Int) {
-        // 年份合法范围 2000…2100，否则回退当前年（同 Web 端 year computed）
-        self.year = (2000...2100).contains(year) ? year : LedgerDate.currentYear()
+        // 年份合法范围 2000…当前年：未来年不进年度报告（副标题会错标「全年记录」），
+        // 越界一律收敛到上界（同 Web 端 year computed 的收敛思路）
+        let upper = max(2000, LedgerDate.currentYear())
+        self.year = (2000...upper).contains(year) ? year : upper
     }
 
     func load(_ app: AppModel) async {
@@ -298,11 +300,13 @@ struct ReportView: View {
                 } else {
                     Image(systemName: "square.and.arrow.up")
                 }
-                Text(model.isSharing ? "生成中…" : "分享年度账单")
+                // 短文案「分享」：375pt 屏不再挤压 navigationTitle（完整语义进无障碍标签）
+                Text(model.isSharing ? "生成中…" : "分享")
             }
             .font(.footnote.weight(.semibold))
         }
         .disabled(model.isSharing || model.data == nil)
+        .accessibilityLabel("分享年度账单")
     }
 
     // MARK: - Hero 与对比条

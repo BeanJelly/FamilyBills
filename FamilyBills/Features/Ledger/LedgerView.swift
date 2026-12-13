@@ -752,26 +752,32 @@ import SwiftUI
     }
 
     private var managePrincipal: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Text("已选 \(String(model.selectedIDs.count)) 笔")
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             Button("全选本页") {
                 model.selectAllPage()
             }
             .font(.footnote)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
     private var manageTrailing: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
             Button {
                 showBatchCategorySheet = true
             } label: {
                 Text("改分类")
                     .font(.footnote)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 36)
                     .contentShape(Rectangle())
             }
             .disabled(model.selectedIDs.isEmpty || model.isBatchBusy)
@@ -780,7 +786,9 @@ import SwiftUI
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 15, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
+                    // iOS 26 导航栏按钮自带外层玻璃胶囊，内部保持紧凑，
+                    // 不再用 44×44 挤爆中间「已选 N 笔 / 全选本页」
+                    .frame(width: 34, height: 36)
                     .contentShape(Rectangle())
             }
             .disabled(model.selectedIDs.isEmpty || model.isBatchBusy)
@@ -797,10 +805,14 @@ import SwiftUI
                         .font(.footnote)
                         .foregroundColor(Theme.primary)
                     Text("全部日期")
-                        .font(.subheadline)
+                        .font(.subheadline.weight(.medium))
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
+                .padding(.horizontal, 8)
+                .frame(minHeight: 34)
+                .layoutPriority(1)
                 .glassPill()
             } else {
                 MonthPicker(month: monthBinding, allowFuture: true)
@@ -822,8 +834,8 @@ import SwiftUI
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(model.filterCount > 0 ? Theme.primary : Theme.text)
-                // 44pt 命中区：角标落在按钮右上角，不再探出压到相邻按钮
-                .frame(width: 44, height: 44)
+                // iOS 26 导航栏自带外层玻璃圆钮，内部保持 36×36 给中间月份胶囊留出宽度
+                .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if model.filterCount > 0 {
@@ -885,7 +897,7 @@ import SwiftUI
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.text)
-                .frame(width: 44, height: 44)
+                .frame(width: 32, height: 36)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")

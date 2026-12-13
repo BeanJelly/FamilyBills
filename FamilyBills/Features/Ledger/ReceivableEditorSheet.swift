@@ -74,12 +74,12 @@ final class ReceivableEditorModel {
         return "本次最多可登记 ¥" + Money.format(outstanding)
     }
 
-    /// 到账日期范围：原支出发生日 … 今天
+    /// 到账日期范围：原支出发生日 … 今天（max 防止原支出日在未来时 ClosedRange 崩溃）
     var receiptDateRange: ClosedRange<Date> {
         let lower = context.receivable.map { LedgerDate.parse($0.source.occurredOn) ?? Date.distantPast }
             ?? Date.distantPast
         let upper = LedgerDate.parse(LedgerDate.today()) ?? Date()
-        return lower...upper
+        return lower...max(lower, upper)
     }
 
     var submitTitle: String {

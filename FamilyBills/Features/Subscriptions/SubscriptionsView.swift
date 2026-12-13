@@ -2,7 +2,8 @@ import SwiftUI
 
 // 任务 B8 · 订阅与财务日历（移植 views/SubscriptionsView.vue，Route.subscriptions 目的地）。
 // 上半页 = 周期规则聚合（固定成本总览 / 即将扣款，后端实时算）；
-// 下半页 = 财务日历（周一起始；周期扣款 / 信用卡账单日与还款日 / 储蓄目标日；不可翻到未来月）。
+// 下半页 = 财务日历（周一起始；周期扣款 / 信用卡账单日与还款日 / 储蓄目标日；
+// 扣款日只列严格晚于今天的未来日期，日历本身可翻到未来月查看 upcoming 周期）。
 
 // MARK: - 日历事件（纯数据）
 
@@ -129,7 +130,8 @@ final class SubscriptionsModel {
     private(set) var goals: [GoalBrief] = []
     private(set) var isLoading = false
     private(set) var error = ""
-    /// 财务日历当前月份（yyyy-MM，不可晚于当月）
+    /// 财务日历当前月份（yyyy-MM；允许翻到未来月查看周期扣款 / 账单还款日 / 目标日，
+    /// 受 1900-01 … 9999-12 约束）
     var calendarMonth = LedgerDate.currentMonth()
     /// 即将扣款：daysUntil >= 0 的前 8 条（服务端已按倒计时排序）；overview 更新时缓存
     private(set) var upcoming: [SubscriptionItem] = []
@@ -181,13 +183,49 @@ final class SubscriptionsModel {
         }
     }
 
-    /// 月份切换；不可早于 1900-01、不可晚于当月
+    /// 财务日历翻页校验（纯函数）：目标月须是合法年月且落在 1900-01 … 9999-12。
+    /// 财务日历用于查看未来周期扣款 / 账单还款日 / 储蓄目标日，允许翻到未来月
+    nonisolated static func canShiftCalendar(_ month: String, by offset: Int) -> Bool {
+        guard LedgerDate.isValidMonth(month) else { return false }
+        let total = LedgerDate.year(of: month) * 12 + (LedgerDate.monthNumber(of: month) - 1) + offset
+        let minTotal = MonthPickerMath.lowerYear * 12
+        let maxTotal = MonthPickerMath.upperYear * 12 + 11
+        return total >= minTotal && total <= maxTotal
+    }
+
+    /// 把年月收敛到 1900-01 … 9999-12（纯函数）；按整数年份比较，避免 5 位年份字符串字典序误判
+    nonisolated static func clampedCalendarMonth(_ month: String) -> String {
+        let parts = month.split(separator: "-")
+        guard parts.count == 2,
+              let year = Int(parts[0]),
+              let number = Int(parts[1]),
+              (1...12).contains(number) else {
+            return LedgerDate.currentMonth()
+        }
+        return MonthPickerMath.clamp(year: year, monthNumber: number,
+                                     allowFuture: true,
+                                     currentMonth: LedgerDate.currentMonth())
+    }
+
+    /// 月份切换：允许翻到未来月（查看未来周期的扣款 / 账单 / 目标日），受 1900-01 … 9999-12 约束
     @MainActor func shiftCalendar(_ offset: Int) {
-        let next = LedgerDate.shiftMonth(calendarMonth, offset)
-        if next >= "1900-01" && next <= LedgerDate.currentMonth() {
+        guard SubscriptionsModel.canShiftCalendar(calendarMonth, by: offset) else { return }
+        let next = MonthPickerMath.step(calendarMonth, by: offset,
+                                        allowFuture: true,
+                                        currentMonth: LedgerDate.currentMonth())
+        if next != calendarMonth {
             calendarMonth = next
             rebuildSnapshot()
         }
+    }
+
+    /// 年月浮层点选目标月：须是合法年月且落在 1900-01 … 9999-12；变更时重建快照
+    @MainActor func selectCalendarMonth(_ next: String) {
+        guard LedgerDate.isValidMonth(next),
+              next >= MonthPickerMath.lowerBound, next <= MonthPickerMath.upperBoundAll,
+              next != calendarMonth else { return }
+        calendarMonth = Self.clampedCalendarMonth(next)
+        rebuildSnapshot()
     }
 
     // MARK: - 日历快照
@@ -450,15 +488,29 @@ final class SubscriptionsModel {
 @MainActor
 private struct FinanceCalendar: View {
     let model: SubscriptionsModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showMonthPopover = false
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
     }
 
     var body: some View {
+        // 无障碍大字号：标题行放不下切换器，改为独立一行放到卡片内容最上方
+        if dynamicTypeSize.isAccessibilitySize {
+            calendarCard(action: nil)
+        } else {
+            calendarCard(action: switcher)
+        }
+    }
+
+    private func calendarCard(action: (any View)?) -> some View {
         PanelCard(title: "财务日历", caption: "扣款 · 账单/还款 · 目标日",
-                  systemImage: "calendar", action: switcher) {
+                  systemImage: "calendar", action: action) {
             VStack(alignment: .leading, spacing: 8) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    switcher
+                }
                 weekHeader
                 grid
                 legend
@@ -469,6 +521,17 @@ private struct FinanceCalendar: View {
 
     // MARK: - 月份切换
 
+    private var prevDisabled: Bool {
+        model.calendarMonth <= MonthPickerMath.lowerBound
+    }
+
+    private var nextDisabled: Bool {
+        model.calendarMonth >= MonthPickerMath.upperBoundAll
+    }
+
+    /// ‹ [yyyy-MM ▾] ›：点中间胶囊弹出年月浮层（快速选年 / 选月 / 一键回到本月）。
+    /// 箭头收紧为 28×36，不再用两个 44×44 挤爆 PanelCard 标题栏；
+    /// 禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
     private var switcher: some View {
         HStack(alignment: .center, spacing: 2) {
             Button {
@@ -476,30 +539,58 @@ private struct FinanceCalendar: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(prevDisabled ? Theme.textFaint : Theme.textSecondary)
+                    .frame(width: 28, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundColor(Theme.textSecondary)
+            .disabled(prevDisabled)
             .accessibilityLabel("上个月")
-            Text(model.calendarMonth)
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(Theme.textHeading)
-                .frame(minWidth: 64)
+
+            Button {
+                showMonthPopover = true
+            } label: {
+                HStack(spacing: 2) {
+                    Text(model.calendarMonth)
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(Theme.textHeading)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
+            .accessibilityLabel("选择年月")
+            .accessibilityValue(model.calendarMonth)
+            .popover(isPresented: $showMonthPopover, arrowEdge: .top) {
+                MonthPickerPopover(selectedMonth: model.calendarMonth, allowFuture: true) { picked in
+                    showMonthPopover = false
+                    model.selectCalendarMonth(picked)
+                }
+                .presentationCompactAdaptation(.popover)
+            }
+
             Button {
                 model.shiftCalendar(1)
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(nextDisabled ? Theme.textFaint : Theme.textSecondary)
+                    .frame(width: 28, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundColor(Theme.textSecondary)
-            .disabled(model.calendarMonth >= LedgerDate.currentMonth())
+            .disabled(nextDisabled)
             .accessibilityLabel("下个月")
         }
+        .layoutPriority(1)
     }
 
     // MARK: - 网格

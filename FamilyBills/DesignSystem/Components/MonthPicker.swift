@@ -1,19 +1,283 @@
 import SwiftUI
 
 // 任务 A4 · 月份切换胶囊（docs/02-DESIGN-SYSTEM.md §6.9）
-// ‹ [12月 ▾] ›：胶囊内用 Menu + 两个 Picker（年 / 月）直接跳转。
-// 放在导航栏中间（principal，和 ReviewView 一样）：左上角位置只有 80 多 pt，放不下整个胶囊；
-// 当年只显示「N月」，其它年份显示「yyyy年N月」。
+// ‹ [12月 ▾] ›：点击中间标签弹出「年份切换 + 4×3 月份网格 + 回到本月」紧凑浮层，
+// 切年份不关闭浮层也不提前触发请求，点选具体月份后一次性确认生效。
+// 放在导航栏中间（principal）；当年只显示「N月」，其它年份显示「yyyy年N月」。
+// 浮层本体抽成 MonthPickerPopover，供预算设置（BudgetSettingsView）、
+// 财务日历（SubscriptionsView）等卡片内场景复用。
 
+/// 月份选择器的纯边界与跳转计算（纯函数，与 UI 解耦、便于单元测试）
+enum MonthPickerMath {
+    static let lowerYear = 1900
+    static let upperYear = 9999
+    static let lowerBound = "1900-01"
+    static let upperBoundAll = "9999-12"
+
+    /// 组合成标准 "yyyy-MM"
+    static func compose(year: Int, monthNumber: Int) -> String {
+        let clampedYear = min(max(year, lowerYear), upperYear)
+        let clampedMonth = min(max(monthNumber, 1), 12)
+        let monthText = clampedMonth < 10 ? "0" + String(clampedMonth) : String(clampedMonth)
+        return String(clampedYear) + "-" + monthText
+    }
+
+    /// 校验某个年月是否允许被选中（!allowFuture 时不能超过 currentMonth）
+    static func isAllowed(year: Int, monthNumber: Int,
+                          allowFuture: Bool, currentMonth: String) -> Bool {
+        guard year >= lowerYear, year <= upperYear,
+              monthNumber >= 1, monthNumber <= 12 else { return false }
+        if allowFuture { return true }
+        return compose(year: year, monthNumber: monthNumber) <= currentMonth
+    }
+
+    /// 将目标年月收敛到合法区间（!allowFuture 时大于 currentMonth 的年份或月份一律收敛至 currentMonth）
+    static func clamp(year: Int, monthNumber: Int,
+                      allowFuture: Bool, currentMonth: String) -> String {
+        if year < lowerYear { return lowerBound }
+        if year > upperYear { return allowFuture ? upperBoundAll : currentMonth }
+        let candidate = compose(year: year, monthNumber: monthNumber)
+        if candidate < lowerBound { return lowerBound }
+        let upper = allowFuture ? upperBoundAll : currentMonth
+        if candidate > upper { return upper }
+        return candidate
+    }
+
+    /// 左右步进翻月（带上下界收敛；纯整数算年月，避免 9999-12 + 1 变成 8 字节字符串解析失效）
+    static func step(_ month: String, by offset: Int,
+                     allowFuture: Bool, currentMonth: String) -> String {
+        let base = LedgerDate.isValidMonth(month) ? month : currentMonth
+        let total = LedgerDate.year(of: base) * 12 + (LedgerDate.monthNumber(of: base) - 1) + offset
+        let minTotal = lowerYear * 12
+        let maxTotal = upperYear * 12 + 11
+        if total < minTotal { return lowerBound }
+        if total > maxTotal { return allowFuture ? upperBoundAll : currentMonth }
+        let year = total / 12
+        let number = total % 12 + 1
+        return clamp(year: year, monthNumber: number,
+                     allowFuture: allowFuture, currentMonth: currentMonth)
+    }
+
+    /// 弹窗内允许翻到的最大年份
+    static func maxYear(allowFuture: Bool, currentYear: Int) -> Int {
+        allowFuture ? upperYear : min(max(currentYear, lowerYear), upperYear)
+    }
+
+    /// 年份快捷菜单列表（降序，最近年份在最前面，方便单手点选）
+    static func yearOptions(selectedYear: Int, allowFuture: Bool, currentYear: Int) -> [Int] {
+        let top = allowFuture ? min(currentYear + 1, upperYear) : currentYear
+        let bottom = max(currentYear - 10, lowerYear)
+        var years = Array((bottom...max(bottom, top)).reversed())
+        if selectedYear >= lowerYear, selectedYear <= maxYear(allowFuture: allowFuture, currentYear: currentYear),
+           !years.contains(selectedYear) {
+            years.append(selectedYear)
+            years.sort(by: >)
+        }
+        return years
+    }
+}
+
+/// 可复用的年月选择浮层：顶部年份切换条 + 4×3 月份网格 + 「回到本月」。
+/// 浮层不持有开合状态：点选月份 / 回到本月都经 onSelect 交回调用方，
+/// 由调用方决定关闭浮层与落库（预算范围切换还要先过未保存修改确认）。
+@MainActor struct MonthPickerPopover: View {
+    private let selectedMonth: String
+    private let allowFuture: Bool
+    private let onSelect: (String) -> Void
+
+    /// 浮层内当前浏览的年份：仅切换年份不立即确认，点选月份才真正生效
+    @State private var draftYear: Int
+
+    init(selectedMonth: String, allowFuture: Bool, onSelect: @escaping (String) -> Void) {
+        self.selectedMonth = selectedMonth
+        self.allowFuture = allowFuture
+        self.onSelect = onSelect
+        let currentYear = LedgerDate.currentYear()
+        let maxBrowse = MonthPickerMath.maxYear(allowFuture: allowFuture, currentYear: currentYear)
+        if LedgerDate.isValidMonth(selectedMonth) {
+            let selectedYear = LedgerDate.year(of: selectedMonth)
+            _draftYear = State(initialValue: min(max(selectedYear, MonthPickerMath.lowerYear), maxBrowse))
+        } else {
+            _draftYear = State(initialValue: currentYear)
+        }
+    }
+
+    var body: some View {
+        let currentYear = LedgerDate.currentYear()
+        let currentMonth = LedgerDate.currentMonth()
+        let currentMonthNum = LedgerDate.monthNumber(of: currentMonth)
+        let selectedYear = LedgerDate.year(of: selectedMonth)
+        let selectedMonthNum = LedgerDate.monthNumber(of: selectedMonth)
+        let maxBrowseYear = MonthPickerMath.maxYear(allowFuture: allowFuture, currentYear: currentYear)
+        let years = MonthPickerMath.yearOptions(selectedYear: draftYear,
+                                                allowFuture: allowFuture,
+                                                currentYear: currentYear)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+
+        return VStack(spacing: 14) {
+            // 顶部年份切换条（翻年不关闭浮层、不发多余请求）
+            HStack(spacing: 4) {
+                Button {
+                    if draftYear > MonthPickerMath.lowerYear {
+                        draftYear -= 1
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(draftYear <= MonthPickerMath.lowerYear ? Theme.textFaint : Theme.text)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(draftYear <= MonthPickerMath.lowerYear)
+                .accessibilityLabel("上一年")
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach(years, id: \.self) { year in
+                        Button {
+                            draftYear = year
+                        } label: {
+                            if year == draftYear {
+                                Label("\(String(year)) 年", systemImage: "checkmark")
+                            } else {
+                                Text("\(String(year)) 年")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(String(draftYear)) 年")
+                            .font(.headline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textHeading)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换年份")
+                .accessibilityValue("\(String(draftYear)) 年")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if draftYear < maxBrowseYear {
+                        draftYear += 1
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(draftYear >= maxBrowseYear ? Theme.textFaint : Theme.text)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(draftYear >= maxBrowseYear)
+                .accessibilityLabel("下一年")
+            }
+
+            // 4 × 3 月份网格：点选即确认生效并关闭浮层
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(1...12, id: \.self) { number in
+                    let allowed = MonthPickerMath.isAllowed(
+                        year: draftYear,
+                        monthNumber: number,
+                        allowFuture: allowFuture,
+                        currentMonth: currentMonth
+                    )
+                    let isSelected = draftYear == selectedYear && number == selectedMonthNum
+                    let isCurrentMonth = draftYear == currentYear && number == currentMonthNum
+                    monthCell(
+                        number: number,
+                        allowed: allowed,
+                        isSelected: isSelected,
+                        isCurrentMonth: isCurrentMonth
+                    )
+                }
+            }
+
+            // 不在本月（含浏览到历史年份）时提供「回到本月」一键跳转
+            if selectedMonth != currentMonth || draftYear != currentYear {
+                Button {
+                    onSelect(currentMonth)
+                } label: {
+                    Text("回到本月")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
+                                .fill(Theme.primarySoft)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .frame(width: 280)
+        .sensoryFeedback(.selection, trigger: draftYear)
+    }
+
+    private func monthCell(number: Int, allowed: Bool,
+                           isSelected: Bool, isCurrentMonth: Bool) -> some View {
+        let foreground: Color
+        if !allowed {
+            foreground = Theme.textFaint
+        } else if isSelected {
+            foreground = Theme.onPrimary
+        } else if isCurrentMonth {
+            foreground = Theme.primary
+        } else {
+            foreground = Theme.text
+        }
+
+        let background: Color
+        if isSelected {
+            background = Theme.primary
+        } else if isCurrentMonth {
+            background = Theme.primarySoft
+        } else {
+            background = Theme.subtleBackground
+        }
+
+        return Button {
+            onSelect(MonthPickerMath.clamp(
+                year: draftYear,
+                monthNumber: number,
+                allowFuture: allowFuture,
+                currentMonth: LedgerDate.currentMonth()
+            ))
+        } label: {
+            Text("\(String(number))月")
+                .font(.subheadline.weight(isSelected || isCurrentMonth ? .semibold : .regular))
+                .monospacedDigit()
+                .foregroundStyle(foreground)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
+                        .fill(background)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!allowed)
+        .accessibilityLabel("\(String(draftYear))年\(String(number))月")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
 
 @MainActor struct MonthPicker: View {
     @Binding private var month: String
     private let allowFuture: Bool
 
-    /// 下界 1900-01；上界 9999-12（不允许未来月时为当前月）
-    private let lowerBound = "1900-01"
-    private let upperBoundAll = "9999-12"
-    private let currentMonth = LedgerDate.currentMonth()
+    @State private var showPicker = false
 
     init(month: Binding<String>, allowFuture: Bool = false) {
         self._month = month
@@ -21,140 +285,92 @@ import SwiftUI
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            stepButton("chevron.left", label: "上个月") {
-                month = LedgerDate.shiftMonth(month, -1)
+        HStack(spacing: 0) {
+            stepButton("chevron.left", label: "上个月", disabled: prevDisabled) {
+                month = MonthPickerMath.step(month, by: -1,
+                                             allowFuture: allowFuture,
+                                             currentMonth: currentMonth)
             }
-            .disabled(month <= lowerBound)
 
-            Menu {
-                Picker("年", selection: yearBinding) {
-                    ForEach(availableYears, id: \.self) { year in
-                        Text("\(String(year)) 年").tag(year)
-                    }
-                }
-                Picker("月", selection: monthNumberBinding) {
-                    ForEach(availableMonthNumbers, id: \.self) { number in
-                        Text("\(String(number)) 月").tag(number)
-                    }
-                }
+            Button {
+                showPicker = true
             } label: {
-                // 标签放文字 + 一个小下箭头（提示胶囊能点开年 / 月选择）。
-                // 导航栏里显示空白不是写法问题，是位置太窄被压缩
-                //（UI-03 对照实验：同一个控件放页面里、右上角都正常）
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Text(labelText)
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(Theme.text)
                     Image(systemName: "chevron.down")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textSecondary)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
                 }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
             }
-            // 用按钮样式渲染标签并去掉默认强调色，保持胶囊内的中性文字色
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .accessibilityLabel("选择月份")
+            .layoutPriority(1)
+            .accessibilityLabel("选择年月")
             .accessibilityValue(labelText)
-
-            stepButton("chevron.right", label: "下个月") {
-                month = LedgerDate.shiftMonth(month, 1)
+            .popover(isPresented: $showPicker, arrowEdge: .top) {
+                pickerPopover
+                    .presentationCompactAdaptation(.popover)
             }
-            .disabled(nextDisabled)
+
+            stepButton("chevron.right", label: "下个月", disabled: nextDisabled) {
+                month = MonthPickerMath.step(month, by: 1,
+                                             allowFuture: allowFuture,
+                                             currentMonth: currentMonth)
+            }
         }
         .glassPill()
         .sensoryFeedback(.selection, trigger: month)
     }
 
-    private func stepButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+    /// 紧凑箭头钮：在导航栏有限宽度内留足中间日期显示空间，不再把「12月」挤成「1...」。
+    /// 禁用态必须显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化禁用外观）
+    private func stepButton(_ systemImage: String, label: String, disabled: Bool,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.text)
-                // HIG 最小触控目标 44×44
-                .frame(minWidth: 44, minHeight: 44)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(disabled ? Theme.textFaint : Theme.text)
+                .frame(width: 28, height: 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .accessibilityLabel(label)
     }
 
-    // MARK: - 文案
+    // MARK: - 动作与文案
 
-    /// 当年只显示「N月」，其它年份显示「yyyy年N月」
+    private var pickerPopover: some View {
+        MonthPickerPopover(selectedMonth: month, allowFuture: allowFuture) { picked in
+            month = picked
+            showPicker = false
+        }
+    }
+
+    private var currentMonth: String {
+        LedgerDate.currentMonth()
+    }
+
+    /// 当年显示「N月」，跨年显示「yyyy年N月」
     private var labelText: String {
         let number = String(LedgerDate.monthNumber(of: month)) + "月"
         let year = LedgerDate.year(of: month)
         return year == LedgerDate.currentYear() ? number : String(year) + "年" + number
     }
 
-    // MARK: - 边界
+    private var prevDisabled: Bool {
+        month <= MonthPickerMath.lowerBound
+    }
 
     private var nextDisabled: Bool {
-        if allowFuture { return month >= upperBoundAll }
+        if allowFuture { return month >= MonthPickerMath.upperBoundAll }
         return month >= currentMonth
-    }
-
-    /// 当前月的月序号（不允许未来月时，当年只能选到这一月）
-    private var currentMonthNumber: Int {
-        LedgerDate.monthNumber(of: currentMonth)
-    }
-
-    /// Menu 里的月选项：不允许未来月时，当前年过滤成 1…当前月
-    private var availableMonthNumbers: [Int] {
-        if allowFuture { return Array(1...12) }
-        guard LedgerDate.year(of: month) == LedgerDate.currentYear() else {
-            return Array(1...12)
-        }
-        return Array(1...max(currentMonthNumber, 1))
-    }
-
-    /// 不允许未来月时，当年选月不能超过当前月（› 已禁用时 Menu 也不能绕过）
-    private func clampedMonthNumber(_ number: Int, year: Int) -> Int {
-        if allowFuture { return number }
-        guard year == LedgerDate.currentYear() else { return number }
-        return min(max(number, 1), currentMonthNumber)
-    }
-
-    // MARK: - 年 / 月绑定（"yyyy-MM" ↔ Int）
-
-    private var yearBinding: Binding<Int> {
-        Binding(
-            get: { LedgerDate.year(of: month) },
-            set: { year in
-                let number = clampedMonthNumber(LedgerDate.monthNumber(of: month), year: year)
-                month = compose(year: year, monthNumber: number)
-            }
-        )
-    }
-
-    private var monthNumberBinding: Binding<Int> {
-        Binding(
-            get: { LedgerDate.monthNumber(of: month) },
-            set: { number in
-                let year = LedgerDate.year(of: month)
-                month = compose(year: year, monthNumber: clampedMonthNumber(number, year: year))
-            }
-        )
-    }
-
-    private func compose(year: Int, monthNumber: Int) -> String {
-        let numberText = monthNumber < 10 ? "0" + String(monthNumber) : String(monthNumber)
-        return String(year) + "-" + numberText
-    }
-
-    /// 当前年 - 10 … 当前年（允许未来月时到当前年 + 1，跨年前后都能翻）；
-    /// 选中的年不在范围内时追加，保证 Picker 能显示当前选择
-    private var availableYears: [Int] {
-        let current = LedgerDate.currentYear()
-        var years = Array((current - 10)...(allowFuture ? current + 1 : current))
-        let selected = LedgerDate.year(of: month)
-        if !years.contains(selected) {
-            years.append(selected)
-            years.sort()
-        }
-        return years
     }
 }
