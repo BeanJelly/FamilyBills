@@ -167,6 +167,29 @@ eq("字符串外面的括号不算", interp("f(year, count)\n"), [])
 eq("插值里带括号的表达式", len(interp('Text("\\(model.importableRows.count - 50) 条")\n')), 1)
 eq("多行字符串里的也算", len(interp('Text("""\n共 \\(total) 条\n""")\n')), 1)
 
+# ---- check_swift.check_string_literal_newlines（单行字符串字面量含插值不能跨行：
+#      SwiftDriver 解析阶段直接报 Unterminated string literal，2026-12-13 云端编译栽的坑）----
+
+
+def snewline(src):
+    return sw.check_string_literal_newlines("t.swift", src)
+
+
+eq("单行字符串跨行 → 报错", len(snewline('let a = "hello\nworld"\n')), 1)
+eq("插值内部跨行 → 报错（ReceivablesView 栽的坑）", len(snewline(
+    'Text("\\(Text("约定 ¥" + expected\n        + " · 待收 ").foregroundColor(c))")\n')), 1)
+eq("插值内部转义续行 → 也报", len(snewline('let a = "abc\\\ndef"\n')), 1)
+eq("同一字面量只报一次", len(snewline('let a = "\\(x +\n y +\n z)"\n')), 1)
+eq("合法单行插值 → 不报", snewline(
+    'Text("\\(Text("约定 ¥" + expected + " · 待收 ").foregroundColor(c))")\n'), [])
+eq("代码里的普通换行 → 不报", snewline('let x = "a" + expected\n    + "b"\n'), [])
+eq("调用实参间的换行 → 不报", snewline('foo("a",\n  "b",\n  "\\(c)")\n'), [])
+eq("多行字符串 \"\"\" → 不报", snewline('let s = """\n共 \\(total) 条\n更多 \\(name)\n"""\n'), [])
+eq("多行字符串里的多行插值 → 不报", snewline('let s = """\n共 \\(a +\n b) 条\n"""\n'), [])
+eq("注释里的引号与换行 → 不报", snewline('// "未闭合的字符串\nlet b = 1 /* " 还是注释\n*/ let c = "x"\n'), [])
+eq("转义引号 / \\n 转义 → 不报", snewline('let a = "他说：\\"你好\\"\\n再见"\n'), [])
+eq("嵌套插值都合法 → 不报", snewline('let a = "x \\(f("y \\(z) w") ) v"\n'), [])
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

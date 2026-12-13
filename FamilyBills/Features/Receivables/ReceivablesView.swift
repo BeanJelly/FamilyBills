@@ -440,9 +440,14 @@ final class ReceivablesModel {
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）
-                Text("\(Text("约定 ¥" + expectedText
-                        + " · 已收 ¥" + receivedText + " · 待收 ").foregroundColor(Theme.textMuted))\(Text("¥" + outstandingText).font(.caption.weight(.semibold)).foregroundColor(Theme.textHeading))")
+                // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）。
+                // 单行字符串字面量（含插值）不能跨行：先拆 let 局部变量再合成
+                let prefixText = "约定 ¥" + expectedText + " · 已收 ¥" + receivedText + " · 待收 "
+                let lead = Text(prefixText).foregroundColor(Theme.textMuted)
+                let tail = Text("¥" + outstandingText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.textHeading)
+                Text("\(lead)\(tail)")
                     .privacyRedacted()
                     .font(.caption)
                     .monospacedDigit()

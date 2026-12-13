@@ -5,6 +5,7 @@ FamilyBills（小家账本 iOS）Swift 源码自检 —— 开发机上没有 Xc
 
 检查项：
   1. 括号配对（忽略字符串与注释；支持 Swift 字符串插值 \\(...) 与多行字符串）
+  1b. 单行字符串字面量（含其 \\(…) 插值）不能跨行 —— Swift 在解析阶段直接中断，后面的检查全白做
   2. 禁用 / 劝阻写法（WKWebView、try!、as!、TODO、fatalError、Timer、DispatchQueue.main、
      Task.detached、actor、@unchecked Sendable、伪玻璃 Material、iOS 27 起弃用的 MagnificationGesture 等）；
      Chart 内容闭包里不许有 if / switch（iOS 27 SDK + 部署目标 26 有崩溃风险）
@@ -148,6 +149,125 @@ def check_brackets(rel: str, code: str) -> list[str]:
                     )
     for open_ch, open_line in stack:
         errors.append(f"{rel}:{open_line}: '{open_ch}' 没有闭合")
+    return errors
+
+
+def check_string_literal_newlines(rel: str, src: str) -> list[str]:
+    """普通单行字符串字面量（"…"）不能包含原始换行符 —— 含它的 \\(… ) 插值内部：
+    SwiftDriver 在解析阶段直接报 Unterminated string literal / Cannot find ')' to match '('，
+    后面的类型检查全部中断（2026-12-13 云端编译 ReceivablesView 就栽在这）。
+    多行字符串 \"\"\"…\"\"\" 里随便换行；注释里的引号不算字符串。"""
+    errors: list[str] = []
+    reported: set[int] = set()
+
+    def report(start_line: int) -> None:
+        if start_line in reported:
+            return
+        reported.add(start_line)
+        errors.append(
+            f"{rel}:{start_line}: [ERROR] 单行字符串字面量（含插值）不能跨行：Swift 解析阶段直接报错"
+            f"（把表达式拆成 let 局部变量，或改用三引号多行字符串）"
+        )
+
+    i, n = 0, len(src)
+    line = 1
+    in_string = None          # None（代码）/ '"' / '"""'
+    saved_strings = []        # 每进入一层插值，记录所在字符串的定界符
+    lit_starts = []           # 与 saved_strings 平行：所在字面量的起始行
+    interp = []               # 每层插值进入时的括号深度
+    depth = 0
+    escaped = False
+    lit_start = 0             # 当前所在字面量的起始行
+    while i < n:
+        c = src[i]
+        if in_string is None:
+            if src.startswith("//", i):
+                j = src.find("\n", i)
+                j = n if j < 0 else j
+                line += src.count("\n", i, j)
+                i = j
+                continue
+            if src.startswith("/*", i):
+                cd, j = 1, i + 2
+                while j < n and cd > 0:
+                    if src.startswith("/*", j):
+                        cd += 1
+                        j += 2
+                    elif src.startswith("*/", j):
+                        cd -= 1
+                        j += 2
+                    else:
+                        if src[j] == "\n":
+                            line += 1
+                        j += 1
+                i = j
+                continue
+            if src.startswith('"""', i):
+                in_string = '"""'
+                lit_start = line
+                i += 3
+                continue
+            if c == '"':
+                in_string = '"'
+                lit_start = line
+                i += 1
+                continue
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if c == ")" and interp and depth == interp[-1]:
+                    # 字符串插值 \( … ) 结束，回到字符串内部
+                    interp.pop()
+                    in_string = saved_strings.pop()
+                    lit_start = lit_starts.pop()
+                    i += 1
+                    continue
+            if c == "\n":
+                # 在某个单行字面量的插值内部遇到换行：这个字面量要跨行了
+                if interp and saved_strings[-1] == '"':
+                    report(lit_starts[-1])
+                line += 1
+            i += 1
+            continue
+        # —— 字符串内 ——
+        if escaped:
+            escaped = False
+            if c == "\n":
+                # \ 后面跟真实换行：单行字符串里没有这种合法转义，同样算跨行
+                # （多行字符串里 \ 结尾是合法的续行，不报）
+                if in_string == '"':
+                    report(lit_start)
+                line += 1
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n and src[i + 1] == "(":
+                saved_strings.append(in_string)
+                lit_starts.append(lit_start)
+                interp.append(depth)
+                depth += 1
+                in_string = None
+                i += 2
+                continue
+            escaped = True
+            i += 1
+            continue
+        if in_string == '"""' and src.startswith('"""', i):
+            in_string = None
+            i += 3
+            continue
+        if in_string == '"' and c == '"':
+            in_string = None
+            i += 1
+            continue
+        if c == "\n":
+            if in_string == '"':
+                report(lit_start)
+            line += 1
+            i += 1
+            continue
+        i += 1
     return errors
 
 
@@ -436,6 +556,7 @@ def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]
         problems.append(f"{rel}: [ERROR] 文件里疑似混入了 Markdown")
     code = blank_code(raw)
     problems.extend(check_brackets(rel, code))
+    problems.extend(check_string_literal_newlines(rel, raw))
     problems.extend(check_isolation(code, rel, isolated_types))
     problems.extend(check_chart_content(code, rel))
     problems.extend(check_int_interp(rel, raw))

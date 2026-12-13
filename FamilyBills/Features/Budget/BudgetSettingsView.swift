@@ -400,9 +400,20 @@ struct BudgetSettingsView: View {
 
     private var carryBanner: some View {
         // iOS 26 起弃用 Text + Text 拼接：整句合成单条 Text 插值；
-        // 内层显式 .font 的段落不受外层 .font(.footnote) 影响
+        // 内层显式 .font 的段落不受外层 .font(.footnote) 影响。
+        // 插值段落先拆 let 局部变量再合成：单行字面量（含插值）不能跨行，
+        // 也不给编译器留长表达式类型推断的坑
         let available = model.carryIn + (Money.parse(model.total) ?? 0)
-        return Text("\(Text("上月结转 ").foregroundColor(Theme.textSecondary))\(Text("+¥" + Money.format(model.carryIn)).font(.footnote.weight(.semibold)).foregroundColor(Theme.primary))\(Text("，本月可用 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(available)).font(.footnote.weight(.semibold)).foregroundColor(Theme.primary))\(Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))")
+        let carryLabel = Text("上月结转 ").foregroundColor(Theme.textSecondary)
+        let carryAmount = Text("+¥" + Money.format(model.carryIn))
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(Theme.primary)
+        let availableLabel = Text("，本月可用 ").foregroundColor(Theme.textSecondary)
+        let availableAmount = Text("¥" + Money.format(available))
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(Theme.primary)
+        let note = Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary)
+        return Text("\(carryLabel)\(carryAmount)\(availableLabel)\(availableAmount)\(note)")
             .privacyRedacted()
             .font(.footnote)
             .monospacedDigit()

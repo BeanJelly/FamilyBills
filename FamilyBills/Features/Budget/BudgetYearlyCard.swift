@@ -180,8 +180,16 @@ struct BudgetYearlyCard: View {
         let pct = model.pct
         let over = (pct ?? 0) >= 100
         let ratioText = pct.map { "（" + String($0) + "%）" } ?? ""
+        // 插值段落先拆 let 局部变量再合成：单行字面量（含插值）不能跨行，
+        // 也不给编译器留长表达式类型推断的坑
+        let budgetLabel = Text("年预算 ").foregroundColor(Theme.textSecondary)
+        let budgetAmount = Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
+        let spentLabel = Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
+        let spentAmount = Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+            .foregroundColor(over ? Theme.danger : Theme.textHeading)
+        let ratioLabel = Text(ratioText).foregroundColor(Theme.textSecondary)
         return VStack(alignment: .leading, spacing: 8) {
-            Text("\(Text("年预算 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading))\(Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(model.data?.spentYtd ?? 0)).foregroundColor(over ? Theme.danger : Theme.textHeading))\(Text(ratioText).foregroundColor(Theme.textSecondary))")
+            Text("\(budgetLabel)\(budgetAmount)\(spentLabel)\(spentAmount)\(ratioLabel)")
                 .font(.footnote)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
