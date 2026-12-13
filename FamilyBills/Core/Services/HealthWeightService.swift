@@ -18,16 +18,59 @@ struct HealthWeightSample: Hashable, Sendable {
     let isFromSelf: Bool
 }
 
+/// 健康错误分类（供 UI 决定是否展示「前往系统设置」快捷入口）
+enum HealthWeightErrorKind: Equatable, Sendable {
+    /// 安装包缺少 com.apple.developer.healthkit 签名权限（无签名包或免费 Apple ID 重签）
+    case missingEntitlement
+    /// 权限被拒绝或未开启（可引导用户前往系统设置开启）
+    case permissionDenied
+    /// 尚未完成授权
+    case notDetermined
+    /// 设备锁屏导致健康数据库不可访问
+    case databaseInaccessible
+    /// 设备不支持或受限
+    case unavailable
+    /// 其它错误
+    case other
+}
+
+/// 结构化健康错误结果（分类 + 可直接展示的中文提示）
+struct HealthWeightFailure: Equatable, Sendable {
+    let kind: HealthWeightErrorKind
+    let message: String
+}
+
 /// 健康授权 / 可用性错误（中文说明，供界面直接展示）
 enum HealthWeightAuthError: LocalizedError, Sendable {
     /// 设备不支持 Apple 健康（健康数据不可用）
     case unavailable
+    /// 安装包缺少 com.apple.developer.healthkit 签名权限
+    case missingEntitlement(String)
+    /// 权限被拒绝或未开启
+    case permissionDenied(String)
     case failed(String)
+
+    var kind: HealthWeightErrorKind {
+        switch self {
+        case .unavailable:
+            return .unavailable
+        case .missingEntitlement:
+            return .missingEntitlement
+        case .permissionDenied:
+            return .permissionDenied
+        case .failed:
+            return .other
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case .unavailable:
             return "此设备无法使用 Apple 健康（健康数据不可用）。"
+        case .missingEntitlement(let message):
+            return message
+        case .permissionDenied(let message):
+            return message
         case .failed(let message):
             return message
         }
@@ -60,7 +103,17 @@ enum HealthWeightService {
         do {
             try await store.requestAuthorization(toShare: [bodyMass], read: [bodyMass])
         } catch {
-            throw HealthWeightAuthError.failed(authMessage(error))
+            let failure = diagnose(error)
+            switch failure.kind {
+            case .missingEntitlement:
+                throw HealthWeightAuthError.missingEntitlement(failure.message)
+            case .permissionDenied:
+                throw HealthWeightAuthError.permissionDenied(failure.message)
+            case .unavailable:
+                throw HealthWeightAuthError.unavailable
+            case .notDetermined, .databaseInaccessible, .other:
+                throw HealthWeightAuthError.failed(failure.message)
+            }
         }
     }
 
@@ -110,7 +163,9 @@ enum HealthWeightService {
         }
         let store = HKHealthStore()
         guard store.authorizationStatus(for: bodyMass) == .sharingAuthorized else {
-            throw HealthWeightAuthError.failed("尚未获得写入权限：请先开启「同步健康体重」并允许写入体重。")
+            throw HealthWeightAuthError.permissionDenied(
+                "尚未获得「健康」写入权限：请在 iOS「设置」→「隐私与安全性」→「健康」→「小家账本」中允许写入体重。"
+            )
         }
         let date: Date
         if recordedOn == LedgerDate.today() {
@@ -153,29 +208,73 @@ enum HealthWeightService {
             .sorted { $0.recordedOn < $1.recordedOn }
     }
 
-    // MARK: - 错误提示
+    // MARK: - 错误分类与提示
 
-    /// 把健康相关错误转成可直接展示的中文说明
-    nonisolated static func errorMessage(_ error: Error) -> String {
-        if let authError = error as? HealthWeightAuthError, let message = authError.errorDescription {
-            return message
+    /// 按 HealthKit 错误码与底层描述分类（纯函数，便于单元测试）
+    nonisolated static func classify(hkErrorCode: HKError.Code?, description: String) -> HealthWeightFailure {
+        let lowered = description.lowercased()
+        if lowered.contains("entitlement") || lowered.contains("com.apple.developer.healthkit") {
+            return HealthWeightFailure(
+                kind: .missingEntitlement,
+                message: "当前安装包缺少 Apple 健康签名权限（com.apple.developer.healthkit）。无签名包或免费 Apple ID 重签无法使用「健康」，请使用支持 HealthKit 的付费开发者证书或 TrollStore 重签安装。"
+            )
         }
-        return authMessage(error)
-    }
-
-    /// 授权 / 权限类错误 → 友好中文（特别提示缺少签名 entitlement 与被拒绝两种情形）
-    private nonisolated static func authMessage(_ error: Error) -> String {
-        if let hkError = error as? HKError {
-            switch hkError.code {
+        if let code = hkErrorCode {
+            switch code {
             case .errorAuthorizationDenied:
-                return "健康权限已被拒绝：请在 iOS「设置」→「隐私与安全性」→「健康」里重新允许小家账本读写体重。"
+                return HealthWeightFailure(
+                    kind: .permissionDenied,
+                    message: "健康权限已被拒绝：请在 iOS「设置」→「隐私与安全性」→「健康」→「小家账本」里允许读写体重。"
+                )
             case .errorAuthorizationNotDetermined:
-                return "尚未完成健康授权，请重新开启同步。"
+                return HealthWeightFailure(
+                    kind: .notDetermined,
+                    message: "尚未完成健康授权，请重新开启同步。"
+                )
+            case .errorDatabaseInaccessible:
+                return HealthWeightFailure(
+                    kind: .databaseInaccessible,
+                    message: "设备锁屏时无法访问 Apple 健康数据，请解锁屏幕后重试。"
+                )
+            case .errorHealthDataUnavailable, .errorHealthDataRestricted:
+                return HealthWeightFailure(
+                    kind: .unavailable,
+                    message: "此设备无法使用 Apple 健康或已被系统限制。"
+                )
             default:
                 break
             }
         }
-        return "无法连接 Apple 健康：请确认 App 带有 com.apple.developer.healthkit 签名权限，且设备支持健康数据。"
+        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let detail = trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
+            return HealthWeightFailure(
+                kind: .other,
+                message: "无法连接 Apple 健康（\(detail)）。请确认安装包带有 HealthKit 签名权限，且设备支持健康数据。"
+            )
+        }
+        return HealthWeightFailure(
+            kind: .other,
+            message: "无法连接 Apple 健康：请确认安装包带有 HealthKit 签名权限，且设备支持健康数据。"
+        )
+    }
+
+    /// 把健康相关错误转为结构化分类与可直接展示的中文说明
+    nonisolated static func diagnose(_ error: Error) -> HealthWeightFailure {
+        if let authError = error as? HealthWeightAuthError {
+            return HealthWeightFailure(
+                kind: authError.kind,
+                message: authError.errorDescription ?? "无法连接 Apple 健康。"
+            )
+        }
+        let hkCode = (error as? HKError)?.code
+        let desc = (error as NSError).localizedDescription
+        return classify(hkErrorCode: hkCode, description: desc)
+    }
+
+    /// 把健康相关错误转成可直接展示的中文说明
+    nonisolated static func errorMessage(_ error: Error) -> String {
+        diagnose(error).message
     }
 
     private nonisolated static func makeBodyMassType() -> HKQuantityType? {

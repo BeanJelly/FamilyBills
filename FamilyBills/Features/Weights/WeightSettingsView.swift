@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import UIKit
 
 // 任务 B7 · 体重记录（移植 Web 端 components/WeightManager.vue）
 // 家庭共享、每人每天一条（同日重记覆盖）、趋势双线（配方 b：x = 去重日期序号）。
@@ -43,6 +44,8 @@ final class WeightsModel {
     var healthSuggestion: HealthWeightSample?
     var isHealthSyncing = false
     var healthError = ""
+    var healthErrorKind: HealthWeightErrorKind?
+    private(set) var isRequestingHealthAuth = false
 
     // —— 触感反馈计数（记录 / 删除 / 档案保存成功与失败）——
     var successTick = 0
@@ -237,30 +240,74 @@ final class WeightsModel {
 
     // MARK: - Apple 健康
 
-    /// 开关「同步健康体重」：开启时请求读写授权，失败回退 false 并留下 healthError；
-    /// 授权后复核「体重」写入权限——被拒时关闭自动写入并引导用户去系统设置
+    /// 开关「同步健康体重」：开启时请求读写授权，失败回退 false 并留下结构化错误；
+    /// 授权后无论是否有写入权限都刷新今日建议，再复核写入权限——被拒时关闭自动写入并引导用户前往系统设置
     @MainActor func setHealthSyncEnabled(_ enabled: Bool, app: AppModel) async {
         if !enabled {
             app.settings.healthKitSyncEnabled = false
+            healthError = ""
+            healthErrorKind = nil
+            healthSuggestion = nil
             return
         }
+        guard !isRequestingHealthAuth else { return }
+        isRequestingHealthAuth = true
+        defer { isRequestingHealthAuth = false }
+        healthError = ""
+        healthErrorKind = nil
         do {
             try await HealthWeightService.requestAuthorization()
             app.settings.healthKitSyncEnabled = true
-            healthError = ""
+            await refreshHealthSuggestion(app)
             if HealthWeightService.canWriteBodyMass() {
-                await refreshHealthSuggestion(app)
+                healthError = ""
+                healthErrorKind = nil
             } else {
                 // 只授了读、没授写：读同步照常，自动写入必须关掉，否则每次记体重都白试
                 app.settings.healthKitAutoWriteEnabled = false
-                healthError = "「健康」未允许写入体重，自动写入已关闭；可在系统设置 › App › 健康 › 数据权限中开启"
+                healthError = "「健康」未允许写入体重，自动写入已关闭；可在 iOS「设置」→「隐私与安全性」→「健康」→「小家账本」中开启写入权限。"
+                healthErrorKind = .permissionDenied
                 errorTick += 1
             }
         } catch {
             app.settings.healthKitSyncEnabled = false
-            healthError = HealthWeightService.errorMessage(error)
+            let failure = HealthWeightService.diagnose(error)
+            healthError = failure.message
+            healthErrorKind = failure.kind
             errorTick += 1
         }
+    }
+
+    /// 开关「记体重时自动写入『健康』」：开启前复核写入权限，未授权时保持关闭并引导去系统设置开启
+    @MainActor func setHealthAutoWriteEnabled(_ enabled: Bool, app: AppModel) {
+        if !enabled {
+            app.settings.healthKitAutoWriteEnabled = false
+            if healthErrorKind == .permissionDenied {
+                healthError = ""
+                healthErrorKind = nil
+            }
+            return
+        }
+        if HealthWeightService.canWriteBodyMass() {
+            app.settings.healthKitAutoWriteEnabled = true
+            healthError = ""
+            healthErrorKind = nil
+        } else {
+            app.settings.healthKitAutoWriteEnabled = false
+            healthError = "尚未获得「健康」写入权限：请在 iOS「设置」→「隐私与安全性」→「健康」→「小家账本」中允许写入体重。"
+            healthErrorKind = .permissionDenied
+            errorTick += 1
+        }
+    }
+
+    /// 返回前台时刷新健康权限状态（已在系统设置打开写入权限时清除过期报错）并更新今日建议
+    @MainActor func refreshHealthPermissionStatus(_ app: AppModel) async {
+        guard app.settings.healthKitSyncEnabled else { return }
+        if healthErrorKind == .permissionDenied && HealthWeightService.canWriteBodyMass() {
+            healthError = ""
+            healthErrorKind = nil
+        }
+        await refreshHealthSuggestion(app)
     }
 
     /// 健康今日体重建议：静默读近 7 天；本人账本里还没有今日记录时提示一键填入。失败静默忽略。
@@ -317,8 +364,10 @@ final class WeightsModel {
             if failureMessage.isEmpty {
                 app.settings.healthKitLastSyncAt = Date()
                 healthError = ""
+                healthErrorKind = nil
             } else {
                 healthError = failureMessage
+                healthErrorKind = .other
                 errorTick += 1
             }
             if imported > 0 {
@@ -330,7 +379,9 @@ final class WeightsModel {
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            healthError = HealthWeightService.errorMessage(error)
+            let failure = HealthWeightService.diagnose(error)
+            healthError = failure.message
+            healthErrorKind = failure.kind
             errorTick += 1
         }
     }
@@ -339,8 +390,12 @@ final class WeightsModel {
     @MainActor private func writeWeightToHealth(value: Decimal, dateText: String) async {
         do {
             try await HealthWeightService.saveWeight(kg: value, recordedOn: dateText)
+            healthError = ""
+            healthErrorKind = nil
         } catch {
-            healthError = HealthWeightService.errorMessage(error)
+            let failure = HealthWeightService.diagnose(error)
+            healthError = failure.message
+            healthErrorKind = failure.kind
         }
     }
 
@@ -1594,9 +1649,10 @@ private struct WeightProfileCard: View {
 private struct WeightHealthSyncCard: View {
     @Bindable var model: WeightsModel
     @Environment(AppModel.self) private var app
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        @Bindable var settings = app.settings
         PanelCard(title: "Apple 健康", caption: "与「健康」App 互通体重", systemImage: "heart") {
             VStack(alignment: .leading, spacing: 10) {
                 if HealthWeightService.isAvailable() {
@@ -1606,8 +1662,12 @@ private struct WeightHealthSyncCard: View {
                             Task { await model.setHealthSyncEnabled(enabled, app: app) }
                         }
                     ))
+                    .disabled(model.isRequestingHealthAuth)
                     if app.settings.healthKitSyncEnabled {
-                        Toggle("记体重时自动写入「健康」", isOn: $settings.healthKitAutoWriteEnabled)
+                        Toggle("记体重时自动写入「健康」", isOn: Binding(
+                            get: { app.settings.healthKitAutoWriteEnabled },
+                            set: { model.setHealthAutoWriteEnabled($0, app: app) }
+                        ))
                         syncButton
                         footerNotes
                     }
@@ -1621,7 +1681,25 @@ private struct WeightHealthSyncCard: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
+                    if model.healthErrorKind == .permissionDenied {
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                openURL(url)
+                            }
+                        } label: {
+                            Label("前往系统设置", systemImage: "gearshape")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.glass)
+                    }
                 }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await model.refreshHealthPermissionStatus(app) }
             }
         }
     }

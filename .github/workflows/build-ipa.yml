@@ -99,7 +99,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
             build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
@@ -160,6 +159,14 @@ jobs:
           rm -rf "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/dist"
           mkdir -p "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/dist"
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          # CODE_SIGNING_ALLOWED=NO 会跳过 entitlement 嵌入；补做一次 ad-hoc 签名把 HealthKit 等能力写进 Mach-O，
+          # 让 TrollStore 可直接生效，也让 AltStore / Sideloadly 等重签工具能识别并保留所需能力。
+          codesign --force --sign - \
+            --entitlements "$GITHUB_WORKSPACE/FamilyBills/Support/FamilyBills.entitlements" \
+            "$RUNNER_TEMP/Payload/$PROJECT_NAME.app"
+          echo "验证已嵌入的 entitlements："
+          codesign -d --entitlements - --xml "$RUNNER_TEMP/Payload/$PROJECT_NAME.app" | tee "$RUNNER_TEMP/entitlements-check.plist"
+          grep -q "com.apple.developer.healthkit" "$RUNNER_TEMP/entitlements-check.plist"
           # 标准 .ipa = zip(Payload/<App>.app)
           (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/dist/${PROJECT_NAME}-unsigned-$(echo "${GITHUB_SHA}" | cut -c1-7).ipa" Payload)
           ls -lh "$GITHUB_WORKSPACE/dist"
@@ -198,6 +205,7 @@ jobs:
           - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
 
           安装包 FamilyBills.ipa 是**无签名**的：要用 Sideloadly / AltStore 等工具重签后安装，或用 TrollStore 直接安装。
+          已嵌入 HealthKit 能力声明（TrollStore 直装可用；自签需使用支持 HealthKit 的付费开发者证书，免费 Apple ID 不支持健康能力）。
           NOTES
           # 先删旧 Release（连同 latest 这个 tag），再按本次提交重建，保证 tag 指向的提交和附件一致
           gh release delete latest --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true

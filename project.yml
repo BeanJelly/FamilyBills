@@ -83,9 +83,10 @@ targets:
 
     sources:
       - path: FamilyBills
-        # Info.plist 由 INFOPLIST_FILE 引用，不作为资源参与编译 / 拷贝
+        # Info.plist 与 entitlements 由构建设置引用，不作为资源参与编译 / 拷贝
         excludes:
           - "Support/Info.plist"
+          - "Support/FamilyBills.entitlements"
 
     settings:
       base:
