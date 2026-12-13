@@ -106,6 +106,7 @@ final class BeneficiaryDetailModel {
 @MainActor struct BeneficiaryDetailSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let selection: BeneficiarySegment
     let start: String
     let end: String
@@ -171,12 +172,22 @@ final class BeneficiaryDetailModel {
 
     private var meta: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                MoneyText(selection.amount, font: .title2.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer(minLength: 12)
-                sortSegment
+            // 大字号辅助功能下金额与排序上下分层，不再挤在一行
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    MoneyText(selection.amount, font: .title2.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    sortSegment
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    MoneyText(selection.amount, font: .title2.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Spacer(minLength: 12)
+                    sortSegment
+                }
             }
             Text(metaCaption)
                 .font(.caption)
@@ -219,8 +230,12 @@ final class BeneficiaryDetailModel {
                 .background(
                     Capsule().fill(isSelected ? Theme.panel : Color.clear)
                 )
+                // 44pt 命中面：负内边距收回视觉空隙，胶囊外观不变
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -14)
     }
 
     // MARK: - 列表
@@ -251,11 +266,29 @@ final class BeneficiaryDetailModel {
                     row(entry, index: index)
                 }
                 if !model.error.isEmpty {
-                    Text(model.error)
-                        .font(.caption)
-                        .foregroundColor(Theme.danger)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 10)
+                    // 分页中途失败：保留已有列表，给出错误与重试入口
+                    VStack(spacing: 2) {
+                        Text(model.error)
+                            .font(.caption)
+                            .foregroundColor(Theme.danger)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            Task {
+                                await model.loadMore(app, selection: selection, start: start,
+                                                     end: end, memberID: memberID)
+                            }
+                        } label: {
+                            Text("重试")
+                                .font(.footnote.weight(.medium))
+                                .foregroundColor(Theme.primary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -12)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
                 }
                 if model.canLoadMore {
                     loadMoreButton
@@ -310,7 +343,7 @@ final class BeneficiaryDetailModel {
                     .frame(height: 1)
             }
         }
-        .privacyRedacted()
+        // 行内不再整行打码：金额走 MoneyText 自带脱敏，分类 / 备注 / 时刻保持读屏可读
     }
 
     /// 「MM-dd HH:mm · 成员」时刻行文本

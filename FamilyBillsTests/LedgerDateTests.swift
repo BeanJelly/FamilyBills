@@ -66,4 +66,33 @@ struct LedgerDateTests {
         let date = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 16, minute: 30))!
         #expect(LedgerDate.string(from: date) == "2026-12-10")
     }
+
+    @Test("clockTime 固定输出 HH:mm 两位数（24 小时制，不足补零）")
+    func clockTimeIsAlwaysHourColonMinute() {
+        // 与 clockTime 同用当前日历构造，断言不受设备时区 / 12 小时制设置影响
+        let calendar = Calendar.current
+        var components = calendar.dateComponents([.year, .month, .day], from: LedgerDate.today())
+        components.hour = 14
+        components.minute = 5
+        let afternoon = calendar.date(from: components)
+        #expect(afternoon != nil)
+        if let afternoon {
+            #expect(LedgerDate.clockTime(afternoon) == "14:05")
+        }
+        components.hour = 0
+        components.minute = 30
+        let afterMidnight = calendar.date(from: components)
+        #expect(afterMidnight != nil)
+        if let afterMidnight {
+            // 00:30 不能输出成 0:30（依赖系统 12/24 小时制设置就是老 bug）
+            #expect(LedgerDate.clockTime(afterMidnight) == "00:30")
+        }
+        components.hour = 23
+        components.minute = 59
+        let lastMinute = calendar.date(from: components)
+        #expect(lastMinute != nil)
+        if let lastMinute {
+            #expect(LedgerDate.clockTime(lastMinute) == "23:59")
+        }
+    }
 }

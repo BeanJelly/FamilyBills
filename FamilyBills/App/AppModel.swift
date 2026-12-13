@@ -45,6 +45,8 @@ final class AppModel {
     @ObservationIgnored private var isVerifyingUnlock = false
     @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var hasBootstrapped = false
+    /// 主动退出登录进行中：期间 auth/logout 返回 401 不能再走 handleUnauthorized
+    @ObservationIgnored private var isSigningOut = false
     /// 到期账单排期的上次拉取时间（10 分钟去抖，避免每次记账都全量拉三份列表）
     @ObservationIgnored private var lastBillReminderSyncAt: Date?
     /// 预算预警检查的上次执行时间（1 分钟去抖）
@@ -116,7 +118,9 @@ final class AppModel {
             // 锁定后立即触发系统验证；解锁成功后由 RootView 触发 consumePendingQuickActionIfReady()
             Task { await unlock() }
         } else {
+            // 冷启动带缓存登录态且未开应用锁时：点通知进来的跳转在这里消费
             consumePendingQuickActionIfReady()
+            consumePendingNotificationIfReady()
         }
     }
 
@@ -132,7 +136,8 @@ final class AppModel {
         }
         if let leftAt = backgroundedAt {
             backgroundedAt = nil
-            if Date().timeIntervalSince(leftAt) > 30 {
+            // 未登录时刷新只会拿到 401 或把登录页变成 ConnectionGateView：只清时间不刷新
+            if session.phase == .signedIn, Date().timeIntervalSince(leftAt) > 30 {
                 Task { try? await session.refresh() }
                 resumeTick += 1
             }
@@ -161,6 +166,8 @@ final class AppModel {
     /// 任意请求 401：清会话。编辑器里没保存的新建账目会被存成草稿（EditorState.parkedDraft），
     /// 同一账号重新登录后自动恢复；这里只负责提示一次
     func handleUnauthorized() {
+        // 主动退出登录触发的 401（logout 接口本身 / 并发请求）不算「登录已过期」
+        guard !isSigningOut else { return }
         let wasSignedIn = session.current != nil
         isLocked = false
         QuickActionBridge.shared.clear()
@@ -168,6 +175,9 @@ final class AppModel {
         chat.stop()
         Task { await notifications.clearAllOnSignOut() }
         editor.parksDraftOnSignOut = true
+        // 冷启动 hasBootstrapped == false 时也可能已经打开过 Sheet（缓存登录态首帧）：一并关掉
+        sheets.dismissAll()
+        AuthenticatedImage.clearCache()
         session.clear()
         if wasSignedIn {
             toast.show("登录已过期，请重新登录", style: .warning, duration: 3.5)
@@ -176,22 +186,26 @@ final class AppModel {
 
     /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态
     func signOut() async {
+        isSigningOut = true
+        defer { isSigningOut = false }
         isLocked = false
         QuickActionBridge.shared.clear()
         NotificationCoordinator.shared.clear()
+        // 先清本地状态再调 logout：若 logout 返回 401，不能让它触发 handleUnauthorized()
+        // 再弹一次「登录已过期」、把编辑器表单误存成草稿
+        sheets.dismissAll()
+        editor.parksDraftOnSignOut = false
+        editor.parkedDraft = nil
+        AuthenticatedImage.clearCache()
         Task { await notifications.clearAllOnSignOut() }
         try? await services.auth.logout()
         // 注销请求可能没到达服务器（断网 / 超时）：本地会话 Cookie 也必须删掉，
         // 否则下次启动 GET /auth/me 带着旧 Cookie 又自动登录
         clearSessionCookies()
-        sheets.dismissAll()
         editor.isDirty = false
         editor.isBusy = false
         editor.ownerUserID = nil
         editor.pendingScreenshot = nil
-        // 主动退出不留草稿
-        editor.parksDraftOnSignOut = false
-        editor.parkedDraft = nil
         demo = false
         chat.stop()
         session.clear()
@@ -218,6 +232,9 @@ final class AppModel {
         settings.serverURLString = string
         if let url = settings.baseURL {
             api.baseURL = url
+            // 功能开关与图片缓存都属旧服务器：立即失效 / 清空，避免登录取到旧站的注册开关
+            features.invalidate()
+            AuthenticatedImage.clearCache()
         }
     }
 
@@ -263,6 +280,8 @@ final class AppModel {
         // 离线重放跑两遍。启动完成后的登录 / 重登 / 登出仍走下面的完整逻辑。
         guard hasBootstrapped else { return }
         if !oldScope.isEmpty, oldScope != newScope {
+            // 换身份 / 换家庭：旧身份缓存里的票据图片不再可见，一并清掉
+            AuthenticatedImage.clearCache()
             if editor.ownerUserID != currentMemberID {
                 editor.isDirty = false
                 editor.isBusy = false
@@ -554,6 +573,7 @@ final class AppModel {
         guard let totals = try? await services.statistics.statistics(query).totals else { return }
         let spent = max(totals.expense - (totals.refundIncome ?? 0), 0)
         await notifications.checkBudgetAlert(
+            familyId: session.current?.family.id ?? 0,
             month: month,
             budget: session.budgetTotal,
             carry: session.budgetCarry,

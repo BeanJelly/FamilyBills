@@ -7,6 +7,7 @@ import SwiftUI
 
 @MainActor struct StatisticsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = StatisticsModel()
 
     var body: some View {
@@ -54,6 +55,7 @@ import SwiftUI
             .sensoryFeedback(.selection, trigger: model.scope)
             .sensoryFeedback(.selection, trigger: model.trendView)
             .sensoryFeedback(.selection, trigger: model.trendYear)
+            .sensoryFeedback(.selection, trigger: model.showAllCategories)
     }
 
     // MARK: - 页面骨架
@@ -66,7 +68,7 @@ import SwiftUI
                 if model.error != "" && model.current == nil {
                     AsyncStateView(kind: .error, title: "统计暂时没加载出来", message: model.error,
                                    actionTitle: "重新加载",
-                                   action: { Task { await model.load(app) } })
+                                   action: { Task { await model.reloadAll(app) } })
                 } else {
                     noticeBanners
                     panels
@@ -107,7 +109,7 @@ import SwiftUI
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(minWidth: 30, minHeight: 38)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -142,7 +144,7 @@ import SwiftUI
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(minWidth: 30, minHeight: 38)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -284,10 +286,19 @@ import SwiftUI
     private var metaCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             if model.monthDelta != nil || model.yearDelta != nil || model.customDelta != nil {
-                HStack(spacing: 14) {
-                    deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
-                    deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
-                    deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
+                // 大字号（辅助功能字号）纵向堆叠，避免三段挤在一行互相截断
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
+                        deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
+                        deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
+                    }
+                } else {
+                    HStack(spacing: 14) {
+                        deltaText(model.monthDelta, flatText: "与上月持平", label: "环比上月")
+                        deltaText(model.yearDelta, flatText: "与去年同期持平", label: "同比去年")
+                        deltaText(model.customDelta, flatText: "与上一区间持平", label: "较上一区间")
+                    }
                 }
             }
             // 抵扣胶囊文字长，窄屏放一行会把笔数 / 日均挤到截断：胶囊独占一行
@@ -367,14 +378,27 @@ import SwiftUI
            consumption.summary.refundReduction > 0 || consumption.summary.reimbursementReduction > 0 {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 24) {
-                        consumptionCell(title: "原始消费",
-                                        value: "¥" + Money.format(consumption.summary.grossExpense))
-                        consumptionCell(title: "退款已抵",
-                                        value: "−¥" + Money.format(consumption.summary.refundReduction))
-                        if consumption.summary.reimbursementReduction > 0 {
-                            consumptionCell(title: "报销已抵",
-                                            value: "−¥" + Money.format(consumption.summary.reimbursementReduction))
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 10) {
+                            consumptionCell(title: "原始消费",
+                                            value: "¥" + Money.format(consumption.summary.grossExpense))
+                            consumptionCell(title: "退款已抵",
+                                            value: "−¥" + Money.format(consumption.summary.refundReduction))
+                            if consumption.summary.reimbursementReduction > 0 {
+                                consumptionCell(title: "报销已抵",
+                                                value: "−¥" + Money.format(consumption.summary.reimbursementReduction))
+                            }
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 24) {
+                            consumptionCell(title: "原始消费",
+                                            value: "¥" + Money.format(consumption.summary.grossExpense))
+                            consumptionCell(title: "退款已抵",
+                                            value: "−¥" + Money.format(consumption.summary.refundReduction))
+                            if consumption.summary.reimbursementReduction > 0 {
+                                consumptionCell(title: "报销已抵",
+                                                value: "−¥" + Money.format(consumption.summary.reimbursementReduction))
+                            }
                         }
                     }
                     Text("净支出按消费口径计算，退款、报销按到账期间抵扣；上方收支摘要按资金流统计。")
@@ -382,18 +406,18 @@ import SwiftUI
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .privacyRedacted()
+                .padding(.top, 6)
             } label: {
                 HStack(spacing: 12) {
                     Text("净支出 ¥" + Money.format(consumption.summary.netExpense))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
+                        .privacyRedacted()
                     Text("退款与报销抵扣明细")
                         .font(.caption)
                         .foregroundColor(Theme.primary)
                 }
-                .privacyRedacted()
             }
             .font(.caption)
             .padding(.top, 6)
@@ -409,6 +433,7 @@ import SwiftUI
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
+                .privacyRedacted()
         }
     }
 
@@ -420,13 +445,13 @@ import SwiftUI
             ErrorBanner(
                 message: "当前为离线数据 · 缓存于 " + LedgerDate.clockTime(offlineSince) + "，可能不是最新。",
                 actionTitle: "重新加载",
-                action: { Task { await model.load(app) } }
+                action: { Task { await model.reloadAll(app) } }
             )
         } else if model.error != "" && model.current != nil {
             ErrorBanner(
                 message: model.error + " 当前展示上次结果。",
                 actionTitle: "重试",
-                action: { Task { await model.load(app) } }
+                action: { Task { await model.reloadAll(app) } }
             )
         }
     }
@@ -527,8 +552,10 @@ import SwiftUI
                 ForEach(Array(current.months.enumerated()), id: \.element.month) { index, item in
                     HStack {
                         tableCell("\(String(item.month)) 月", alignment: .leading, isHeader: false)
-                        tableCell("¥" + Money.format(item.income), alignment: .trailing, isHeader: false)
-                        tableCell("¥" + Money.format(item.expense), alignment: .trailing, isHeader: false)
+                        tableCell("¥" + Money.format(item.income), alignment: .trailing, isHeader: false,
+                                  redacted: true)
+                        tableCell("¥" + Money.format(item.expense), alignment: .trailing, isHeader: false,
+                                  redacted: true)
                     }
                     .padding(.vertical, 6)
                     .overlay(alignment: .top) {
@@ -541,7 +568,6 @@ import SwiftUI
                     }
                 }
             }
-            .privacyRedacted()
             .padding(.top, 6)
         } label: {
             Text("查看完整月度数据")
@@ -551,12 +577,20 @@ import SwiftUI
         .font(.subheadline)
     }
 
-    private func tableCell(_ text: String, alignment: Alignment, isHeader: Bool) -> some View {
-        Text(text)
-            .font(isHeader ? .caption : .caption)
+    private func tableCell(_ text: String, alignment: Alignment, isHeader: Bool,
+                           redacted: Bool = false) -> some View {
+        let cell = Text(text)
+            .font(.caption)
             .monospacedDigit()
             .foregroundColor(isHeader ? Theme.textMuted : Theme.textSecondary)
-            .frame(maxWidth: .infinity, alignment: alignment)
+        return Group {
+            if redacted {
+                cell.privacyRedacted()
+            } else {
+                cell
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: alignment)
     }
 
     // MARK: - 年预算进度
@@ -652,20 +686,28 @@ import SwiftUI
 
     private var compareTable: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                compareCell("分类", alignment: .leading, color: Theme.textMuted)
-                compareCell(String(model.trendYear - 1), alignment: .trailing, color: Theme.textMuted)
-                compareCell(String(model.trendYear), alignment: .trailing, color: Theme.textMuted)
-                compareCell("增减", alignment: .trailing, color: Theme.textMuted)
-                    .frame(width: 64, alignment: .trailing)
-            }
-            .padding(.vertical, 7)
-            ForEach(Array(model.compareVisible.enumerated()), id: \.element.id) { index, category in
-                compareRow(category, index: index)
+            if dynamicTypeSize.isAccessibilitySize {
+                // 辅助功能字号：四列挤不下，逐行改纵向（分类名一行，两年金额 + 增减一行）
+                ForEach(Array(model.compareVisible.enumerated()), id: \.element.id) { index, category in
+                    compareRowStacked(category, index: index)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    compareCell("分类", alignment: .leading, color: Theme.textMuted)
+                    compareCell(String(model.trendYear - 1), alignment: .trailing, color: Theme.textMuted)
+                    compareCell(String(model.trendYear), alignment: .trailing, color: Theme.textMuted)
+                    compareCell("增减", alignment: .trailing, color: Theme.textMuted)
+                        .frame(width: 64, alignment: .trailing)
+                }
+                .padding(.vertical, 7)
+                ForEach(Array(model.compareVisible.enumerated()), id: \.element.id) { index, category in
+                    compareRow(category, index: index)
+                }
             }
         }
     }
 
+    /// 常规字号：名称占余宽，两年金额 + 增减右对齐固定列
     private func compareRow(_ category: YearCompareCategory, index: Int) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
@@ -681,8 +723,10 @@ import SwiftUI
             .frame(maxWidth: .infinity, alignment: .leading)
             compareCell("¥" + Money.format(category.lastYear), alignment: .trailing,
                         color: Theme.textSecondary)
+                .privacyRedacted()
             compareCell("¥" + Money.format(category.thisYear), alignment: .trailing,
                         color: Theme.textSecondary)
+                .privacyRedacted()
             compareDeltaCell(category)
         }
         .padding(.vertical, 10)
@@ -694,7 +738,56 @@ import SwiftUI
                     .frame(height: 1)
             }
         }
-        .privacyRedacted()
+    }
+
+    /// 辅助功能字号：分类名独占一行，金额与增减另起一行，不再互相挤压
+    private func compareRowStacked(_ category: YearCompareCategory, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Theme.categoryColor(category.color))
+                    .frame(width: 8, height: 8)
+                Text(category.name)
+                    .font(.caption)
+                    .foregroundColor(Theme.textHeading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            HStack(spacing: 12) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(model.trendYear - 1))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                    Text("¥" + Money.format(category.lastYear))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textSecondary)
+                        .privacyRedacted()
+                }
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(model.trendYear))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                    Text("¥" + Money.format(category.thisYear))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textSecondary)
+                        .privacyRedacted()
+                }
+                Spacer(minLength: 0)
+                compareDeltaCell(category)
+            }
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .top) {
+            if index > 0 {
+                Rectangle()
+                    .fill(Theme.borderLight)
+                    .frame(height: 1)
+            }
+        }
     }
 
     @ViewBuilder
@@ -707,12 +800,13 @@ import SwiftUI
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 64, alignment: .trailing)
+                .privacyRedacted()
         } else {
             Text("新增")
                 .font(.caption2)
                 .foregroundColor(Theme.income)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 64, alignment: .trailing)
         }
     }
 
@@ -799,10 +893,13 @@ import SwiftUI
         let figure = model.categoryFigure(category)
         let pct = model.categoryPct(category)
         let delta = model.trendDelta(categoryID: category.categoryId)
-        let budgetPct = model.categoryBudgetPct(app, categoryID: category.categoryId)
+        let budgetPct = model.categoryBudgetPct(categoryID: category.categoryId)
         return Button {
             if let trend = model.trendByID[category.categoryId] {
                 model.trendSelection = trend
+            } else {
+                // 没有全年走势矩阵时不再静默无效点击，给出提示反馈
+                app.toast.show("该分类暂无走势明细")
             }
         } label: {
             HStack(alignment: .center, spacing: 12) {
@@ -827,6 +924,7 @@ import SwiftUI
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
                             .frame(width: 46, alignment: .trailing)
+                            .privacyRedacted()
                     }
                     // 第二行：占满整行的占比条
                     ProgressBar(
@@ -857,7 +955,6 @@ import SwiftUI
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .privacyRedacted()
     }
 
     /// 环比小字：「较上月 +¥x / −¥x」（消费口径，1 月或无数据不显示）
@@ -870,6 +967,7 @@ import SwiftUI
                 .foregroundStyle(delta.up ? Theme.danger : Theme.income)
                 .lineLimit(1)
                 .fixedSize()
+                .privacyRedacted()
         }
     }
 
@@ -883,6 +981,7 @@ import SwiftUI
                 background: rounded >= 100 ? Theme.dangerBackground : Theme.subtleBackground,
                 foreground: rounded >= 100 ? Theme.danger : Theme.textMuted
             )
+            .privacyRedacted()
         }
     }
 
@@ -970,7 +1069,6 @@ import SwiftUI
                     .frame(height: 1)
             }
         }
-        .privacyRedacted()
     }
 
     // MARK: - 钱为谁花
@@ -1025,6 +1123,7 @@ import SwiftUI
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                     .frame(minWidth: 30, alignment: .trailing)
+                    .privacyRedacted()
                 Image(systemName: "chevron.right")
                     .font(.caption2)
                     .foregroundColor(Theme.textMuted)
@@ -1039,8 +1138,15 @@ import SwiftUI
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("查看\(segment.label)支出明细，¥\(Money.format(segment.amount))，占 \(String(Int(segment.pct.rounded())))%")
-        .privacyRedacted()
+        // 隐私模式只保留入口语义，金额 / 占比不进读屏
+        .accessibilityLabel(legendA11yLabel(segment))
+    }
+
+    private func legendA11yLabel(_ segment: BeneficiarySegment) -> String {
+        if app.settings.privacyOn {
+            return "查看\(segment.label)支出明细"
+        }
+        return "查看\(segment.label)支出明细，¥\(Money.format(segment.amount))，占 \(String(Int(segment.pct.rounded())))%"
     }
 
     // MARK: - 其他
@@ -1059,8 +1165,31 @@ import SwiftUI
     /// true：每一段等分、撑满整行（维度卡）；false：按文字宽度排（趋势卡的「总量 / 结构」）
     var fillsWidth = false
     @Binding var selection: Int
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// 成员多（>3 段）或辅助功能字号时改横向滚动：等分挤压会把昵称截断到不可读
+    private var usesScroll: Bool {
+        fillsWidth && (items.count > 3 || dynamicTypeSize.isAccessibilitySize)
+    }
 
     var body: some View {
+        Group {
+            if usesScroll {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    row(fills: false)
+                }
+            } else {
+                row(fills: fillsWidth)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                .fill(Theme.insetBackground)
+        )
+    }
+
+    private func row(fills: Bool) -> some View {
         HStack(spacing: 3) {
             ForEach(items.indices, id: \.self) { index in
                 let isSelected = selection == index
@@ -1078,7 +1207,7 @@ import SwiftUI
                         .padding(.vertical, 6)
                         // frame 在 background 之前：白底胶囊撑满整段，而不是只包住文字宽度；
                         // 阴影挂在胶囊上，未选中段不再各自付一次阴影合成
-                        .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 34)
+                        .frame(maxWidth: fills ? .infinity : nil, minHeight: 34)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(isSelected ? Theme.panel : Color.clear)
@@ -1089,11 +1218,6 @@ import SwiftUI
                 .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.insetBackground)
-        )
     }
 }
 
@@ -1139,16 +1263,34 @@ import SwiftUI
         }
         .frame(height: 10)
         .frame(maxWidth: .infinity)
+        // 上下各扩 17pt 命中余量：整条 44pt 可点（视觉仍是 10pt 细条）
+        .padding(.vertical, 17)
         .contentShape(Rectangle())
         .gesture(
             SpatialTapGesture().onEnded { value in
-                for bound in hitBox.bounds
-                where value.location.x >= bound.start && value.location.x <= bound.end {
-                    onSelect(bound.segment)
-                    break
-                }
+                selectSegment(at: value.location.x)
             }
         )
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("钱为谁花占比条")
+        .accessibilityHint("双击查看分段明细，也可以直接点下方图例")
+    }
+
+    /// 命中优先取覆盖 x 的分段；落在 2pt 分隔缝上时取最近分段，避免缝隙点击无响应
+    private func selectSegment(at x: CGFloat) {
+        if let hit = hitBox.bounds.first(where: { x >= $0.start && x <= $0.end }) {
+            onSelect(hit.segment)
+            return
+        }
+        guard let nearest = hitBox.bounds.min(by: { segmentDistance($0, x) < segmentDistance($1, x) })
+        else { return }
+        onSelect(nearest.segment)
+    }
+
+    private func segmentDistance(_ bound: (start: CGFloat, end: CGFloat, segment: BeneficiarySegment),
+                                 _ x: CGFloat) -> CGFloat {
+        if x < bound.start { return bound.start - x }
+        if x > bound.end { return x - bound.end }
+        return 0
     }
 }

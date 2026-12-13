@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 任务 B1 · 账单 Tab 首页（移植 LedgerView.vue 列表与工具部分）。
-// 导航栏：中间 = MonthPicker / 全部日期胶囊；右上角 = 筛选按钮（条件角标）+「…」菜单 + 聊天 + 记一笔；
+// 导航栏：中间 = MonthPicker / 全部日期胶囊；左上角 = 筛选按钮（条件角标）；右上角 =「…」菜单 + 聊天 + 记一笔；
 // 批量管理模式下导航栏切为操作工具栏；列表按日分组（金额排序平铺）。
 
 @MainActor struct LedgerView: View {
@@ -13,38 +13,14 @@ import SwiftUI
     @State private var showExportConfirm = false
     @State private var showBatchCategorySheet = false
     @State private var showBatchDeleteConfirm = false
-    /// 其它页面请求聚焦搜索框（Router.requestLedgerSearchFocus）
-    @FocusState private var searchFocused: Bool
-    /// 搜索框本地草稿：打字不再写回 model（避免每个字符触发 queryKey 级联重算）
-    @State private var searchDraft = ""
-
     var body: some View {
-        listContent
+        // 搜索层独立成子视图：搜索框每次键入 / 聚焦只重建这一小层，整页列表不再跟着重算
+        LedgerSearchLayer(model: model, content: {
+            listContent
+        })
             .navigationTitle("家庭账单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .searchable(
-                text: $searchDraft,
-                placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "搜索备注或 #标签"
-            )
-            .searchFocused($searchFocused)
-            .searchSuggestions {
-                suggestions
-            }
-            .onChange(of: app.router.ledgerSearchFocusTick) { _, _ in
-                searchFocused = true
-            }
-            .onSubmit(of: .search) {
-                model.searchDraft = searchDraft
-                model.applySearch(app)
-            }
-            .onChange(of: model.searchDraft, initial: true) { _, value in
-                // 外部改动（清空搜索 / applyFilterRequest）同步进本地草稿，双向一致
-                if searchDraft != value {
-                    searchDraft = value
-                }
-            }
             .refreshable { await model.refresh(app) }
             .onAppear { model.hydrateFromCache(app) }
             .task { await model.onAppear(app) }
@@ -205,7 +181,7 @@ import SwiftUI
                         model.clearSearch()
                     } label: {
                         Text("清空关键词")
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     if !model.searchAllDates {
@@ -213,7 +189,7 @@ import SwiftUI
                             model.expandToAllDates()
                         } label: {
                             Text("扩大到全部日期")
-                                .frame(minHeight: 36)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                     }
@@ -244,7 +220,7 @@ import SwiftUI
                     model.cancelExport()
                 } label: {
                     Text("取消导出")
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -319,7 +295,7 @@ import SwiftUI
                     model.resetFilters()
                 } label: {
                     Text("清除筛选")
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -413,7 +389,7 @@ import SwiftUI
                     .font(.caption)
             }
             .foregroundColor(Theme.textSecondary)
-            .frame(minWidth: 44, minHeight: 32)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("排序方式")
@@ -485,7 +461,7 @@ import SwiftUI
             } label: {
                 Text("查看使用帮助")
                     .font(.footnote.weight(.semibold))
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -513,8 +489,9 @@ import SwiftUI
             let owner = ownerMemberID
             ForEach(model.dayGroups) { group in
                 Section {
-                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
-                        groupedEntryRow(group: group, index: index, entry: entry,
+                    // indices + 下标：不再为每行物化 enumerated 元组数组
+                    ForEach(group.items.indices, id: \.self) { index in
+                        groupedEntryRow(group: group, index: index, entry: group.items[index],
                                         ownerMemberID: owner)
                     }
                 } header: {
@@ -673,14 +650,30 @@ import SwiftUI
                 .listRowSeparator(.hidden)
                 .listRowInsets(rowInsets)
             }
-            // 末尾哨兵行：出现 / 已加载数变化时取下一页
-            Color.clear
-                .frame(height: 1)
-                .task(id: model.items.count) {
-                    await model.load(app, more: true)
+            if model.loadError != nil {
+                // 下一页加载失败：已加载数没变，哨兵 .task 不会再次触发，需显式重试入口
+                Button {
+                    Task { await model.load(app, more: true) }
+                } label: {
+                    Text("加载更多失败，点按重试")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(Theme.primary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets())
+                .listRowInsets(rowInsets)
+            } else {
+                // 末尾哨兵行：出现 / 已加载数变化时取下一页
+                Color.clear
+                    .frame(height: 1)
+                    .task(id: model.items.count) {
+                        await model.load(app, more: true)
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets())
+            }
         } else if model.reachedTotal {
             listEndMarker
         }
@@ -743,10 +736,13 @@ import SwiftUI
             ToolbarItem(placement: .principal) {
                 principalView
             }
+            ToolbarItem(placement: .topBarLeading) {
+                // 筛选独占左侧：角标有完整落点，右侧按钮组也不再被挤
+                filterButton
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                // 筛选、更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
+                // 更多、聊天、记一笔：导航栏右上角一组，不再用挡内容的悬浮按钮
                 HStack(spacing: 2) {
-                    filterButton
                     moreMenu
                     ChatToolbarButton()
                     AddEntryToolbarButton()
@@ -826,8 +822,8 @@ import SwiftUI
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(model.filterCount > 0 ? Theme.primary : Theme.text)
-                // 38pt 给右上角角标留出落点：角标不再探出按钮压到右侧相邻按钮
-                .frame(width: 38, height: 36)
+                // 44pt 命中区：角标落在按钮右上角，不再探出压到相邻按钮
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if model.filterCount > 0 {
@@ -889,7 +885,7 @@ import SwiftUI
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.text)
-                .frame(width: 34, height: 36)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")
@@ -928,6 +924,47 @@ import SwiftUI
         }
         message += " 的全部有效账目。"
         return message
+    }
+
+    // MARK: - 搜索建议（最近 8 条）：随搜索层下沉到 LedgerSearchLayer
+}
+
+/// 搜索层子视图：持有搜索草稿与聚焦态。每次键入 / 聚焦只让这一小层重算，
+/// LedgerView.body 与整张列表（dayGroups 等大对象）不再参与逐字符 diff。
+@MainActor private struct LedgerSearchLayer<Content: View>: View {
+    @Environment(AppModel.self) private var app
+    let model: LedgerModel
+    @ViewBuilder let content: Content
+
+    /// 搜索框本地草稿：打字不再写回 model（避免每个字符触发 queryKey 级联重算）
+    @State private var searchDraft = ""
+    /// 其它页面请求聚焦搜索框（Router.requestLedgerSearchFocus）
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        content
+            .searchable(
+                text: $searchDraft,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: "搜索备注或 #标签"
+            )
+            .searchFocused($searchFocused)
+            .searchSuggestions {
+                suggestions
+            }
+            .onChange(of: app.router.ledgerSearchFocusTick) { _, _ in
+                searchFocused = true
+            }
+            .onSubmit(of: .search) {
+                model.searchDraft = searchDraft
+                model.applySearch(app)
+            }
+            .onChange(of: model.searchDraft, initial: true) { _, value in
+                // 外部改动（清空搜索 / applyFilterRequest）同步进本地草稿，双向一致
+                if searchDraft != value {
+                    searchDraft = value
+                }
+            }
     }
 
     // MARK: - 搜索建议（最近 8 条）

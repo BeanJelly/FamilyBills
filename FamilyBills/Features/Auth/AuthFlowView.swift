@@ -41,10 +41,12 @@ private enum AuthRoute: Hashable {
         }
         .task {
             // 公开 features：决定登录页是否展示注册入口
-            try? await app.features.get()
+            _ = try? await app.features.get()
         }
         .onChange(of: app.router.pendingJoinToken, initial: true) { _, token in
             guard let token else { return }
+            // 消费完立即清掉：避免 Sheet/深链重复投递时再次触发跳转
+            app.router.pendingJoinToken = nil
             if path.last != AuthRoute.join(token) {
                 path = [AuthRoute.join(token)]
             }

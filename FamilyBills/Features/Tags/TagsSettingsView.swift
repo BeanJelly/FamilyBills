@@ -14,16 +14,29 @@ final class TagsModel {
     var errorTick = 0
     var successTick = 0
 
+    /// 使在途 load 过期（重命名 / 删除后的重拉与旧响应不得互相覆盖）
+    @ObservationIgnored private var generation = 0
+
     @MainActor func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
+        isLoading = true
         loadError = ""
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
         do {
-            tags = try await app.services.entries.tags()
+            let list = try await app.services.entries.tags()
+            guard request == generation else { return }
+            tags = list
         } catch {
+            guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
             loadError = APIError.message(error)
         }
-        isLoading = false
     }
 
     /// 重命名：去前导 #，空 / 未变 → 取消；越界或含空白 / 井号 → 提示
@@ -35,6 +48,7 @@ final class TagsModel {
         if name.isEmpty || name == item.name { return true }  // 空 / 未变 → 直接取消行内编辑（同 Web）
         if name.count > 20 || name.contains(where: { $0 == " " || $0 == "#" || $0 == "＃" || $0 == "\t" }) {
             app.toast.show("标签名需 1–20 个字符，不含空格或井号", style: .warning)
+            errorTick += 1
             return false
         }
         guard !busy else { return false }
@@ -45,6 +59,7 @@ final class TagsModel {
             successTick += 1
             app.toast.success("已重命名，相关账目备注已更新")
             app.usage.track(.tagManage)
+            app.dataChanged()
             await load(app)
             return true
         } catch {
@@ -63,6 +78,7 @@ final class TagsModel {
             try await app.services.entries.deleteTag(id: item.id)
             successTick += 1
             app.toast.success("标签已删除")
+            app.dataChanged()
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -163,9 +179,8 @@ struct TagsSettingsView: View {
             } else {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        // 井号用主色，标签名用标题色，提升辨识度
-                        (Text("#").foregroundColor(Theme.primary)
-                            + Text(item.name).foregroundColor(Theme.textHeading))
+                        // 井号用主色，标签名用标题色，提升辨识度（iOS 26 起弃用 Text + Text，改为插值）
+                        Text("\(Text("#").foregroundColor(Theme.primary))\(Text(item.name).foregroundColor(Theme.textHeading))")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         Text("\(String(item.usage)) 笔账目")

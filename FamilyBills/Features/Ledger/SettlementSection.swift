@@ -206,7 +206,7 @@ import SwiftUI
             Text(title)
                 .font(.footnote.weight(.medium))
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.chipRadius)
                         .fill(bordered ? Theme.panel : Theme.subtleBackground)
@@ -264,7 +264,7 @@ import SwiftUI
                     .lineLimit(1)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.panel)

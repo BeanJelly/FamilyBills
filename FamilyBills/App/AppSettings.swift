@@ -70,16 +70,31 @@ final class AppSettings {
     var dailyLedgerReminderEnabled: Bool {
         didSet { defaults.set(dailyLedgerReminderEnabled, forKey: Self.dailyLedgerReminderEnabledKey) }
     }
-    /// 距 0 点的分钟数（0..<1440；越界值落盘前收敛）
+    /// 距 0 点的分钟数（0...1_439；越界值在内存与落盘前都收敛）
     var dailyLedgerReminderMinutes: Int {
-        didSet { defaults.set(min(max(dailyLedgerReminderMinutes, 0), 1_439), forKey: Self.dailyLedgerReminderMinutesKey) }
+        didSet {
+            let clamped = min(max(dailyLedgerReminderMinutes, 0), 1_439)
+            if clamped != dailyLedgerReminderMinutes {
+                // didSet 里再赋值会同步再触发一次 didSet（值已夹紧，直接落盘后返回）
+                dailyLedgerReminderMinutes = clamped
+                return
+            }
+            defaults.set(dailyLedgerReminderMinutes, forKey: Self.dailyLedgerReminderMinutesKey)
+        }
     }
     /// 每日固定时间体重提醒（默认关闭，08:30）
     var dailyWeightReminderEnabled: Bool {
         didSet { defaults.set(dailyWeightReminderEnabled, forKey: Self.dailyWeightReminderEnabledKey) }
     }
     var dailyWeightReminderMinutes: Int {
-        didSet { defaults.set(min(max(dailyWeightReminderMinutes, 0), 1_439), forKey: Self.dailyWeightReminderMinutesKey) }
+        didSet {
+            let clamped = min(max(dailyWeightReminderMinutes, 0), 1_439)
+            if clamped != dailyWeightReminderMinutes {
+                dailyWeightReminderMinutes = clamped
+                return
+            }
+            defaults.set(dailyWeightReminderMinutes, forKey: Self.dailyWeightReminderMinutesKey)
+        }
     }
     /// 周期账单 / 信用卡还款 / 待收回 的到期前提醒（默认开启）
     var billDueReminderEnabled: Bool {
@@ -141,7 +156,7 @@ final class AppSettings {
             .map { Date(timeIntervalSince1970: $0) }
     }
 
-    /// 解析失败返回 nil
+    /// 解析失败、scheme 不是 http/https、或没有主机名的都返回 nil
     var baseURL: URL? {
         var text = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
@@ -150,7 +165,11 @@ final class AppSettings {
         while text.hasSuffix("/") {
             text.removeLast()
         }
-        return URL(string: text)
+        guard let url = URL(string: text) else { return nil }
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "http" || scheme == "https" else { return nil }
+        guard let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     /// 供 RootView.preferredColorScheme 使用；.system → nil

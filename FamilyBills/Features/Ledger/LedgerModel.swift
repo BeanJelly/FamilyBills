@@ -128,6 +128,8 @@ final class LedgerModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var lastLoadedAt = Date.distantPast
+    /// 在途整页加载对应的条件键：同键并发触发（onAppear 首载 + queryKey onChange）合并为一次请求
+    @ObservationIgnored private var loadingKey = ""
     /// 批量写入 items + result 期间暂缓 didSet，避免每次加载重建两次 dayGroups
     @ObservationIgnored private var isApplyingPage = false
 
@@ -365,9 +367,16 @@ final class LedgerModel {
                   items.count < ledgerMaxLoaded else { return }
             page = result.page + 1
         }
+        let pendingKey = queryKey
+        if !more, isLoading, loadingKey == pendingKey {
+            // 同条件重复触发（如 applyFilterRequest 改键后 onAppear 首载与 queryKey onChange 并发）
+            // 直接合并：在途请求拿的就是这份新条件，重复发起只会浪费一次请求并作废前一次结果
+            return
+        }
         generation += 1
         let request = generation
         let key = queryKey
+        loadingKey = key
         // 条件变化（含首次）即清空批量选择集
         if key != loadedKey { selectedIDs = [] }
         if !more {
@@ -385,6 +394,7 @@ final class LedgerModel {
                 isLoading = false
                 isLoadingMore = false
                 hasAttemptedLoad = true
+                loadingKey = ""
             }
         }
         do {
@@ -474,57 +484,55 @@ final class LedgerModel {
     // MARK: - 日期 / 金额区间（草稿 → 校验 → 生效）
 
     /// 两端齐全且 start ≤ end 才生效；与整月完全一致不算筛选；清空两端回到当月。
-    /// 返回是否生效（视图据此决定是否关闭筛选面板）。
+    /// 返回错误文案（nil = 已生效）：筛选 Sheet 嵌在浮层里，主窗口 Toast 看不见，错误须行内展示。
     @discardableResult
-    @MainActor func applyDateDraft(_ app: AppModel) -> Bool {
+    @MainActor func applyDateDraft(_ app: AppModel) -> String? {
         let start = dateStartDraft.trimmingCharacters(in: .whitespaces)
         let end = dateEndDraft.trimmingCharacters(in: .whitespaces)
         if start.isEmpty && end.isEmpty {
             appliedRange = nil
             searchAllDates = false
-            return true
+            return nil
         }
         guard LedgerDate.isValidDate(start), LedgerDate.isValidDate(end) else {
-            return false
+            return "日期格式不正确"
         }
         if start > end {
-            app.toast.show("开始日期不能晚于结束日期")
             errorTick += 1
-            return false
+            return "开始日期不能晚于结束日期"
         }
         // 与所选月整月完全一致 → 不算自定义筛选（否则仅翻月也进入筛选态）
         let full = LedgerDate.monthRange(month)
         if start == full.start && end == full.end {
             appliedRange = nil
             searchAllDates = false
-            return true
+            return nil
         }
         appliedRange = LedgerRange(start: start, end: end)
         searchAllDates = false
-        return true
+        return nil
     }
 
-    /// 金额区间即改即校验：最多两位小数、下限 ≤ 上限（服务端仍有兜底）。返回是否生效。
+    /// 金额区间即改即校验：最多两位小数、下限 ≤ 上限（服务端仍有兜底）。
+    /// 返回错误文案（nil = 已生效），由调用方行内展示。
     @discardableResult
-    @MainActor func applyAmountDraft(_ app: AppModel) -> Bool {
+    @MainActor func applyAmountDraft(_ app: AppModel) -> String? {
         let min = amountMinDraft.trimmingCharacters(in: .whitespaces)
         let max = amountMaxDraft.trimmingCharacters(in: .whitespaces)
         func valid(_ value: String) -> Bool {
             value.isEmpty || value.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil
         }
         if !valid(min) || !valid(max) {
-            app.toast.show("金额区间最多两位小数")
             errorTick += 1
-            return false
+            return "金额区间最多两位小数"
         }
         if let minValue = Money.parse(min), let maxValue = Money.parse(max), minValue > maxValue {
-            app.toast.show("金额下限不能大于上限")
             errorTick += 1
-            return false
+            return "金额下限不能大于上限"
         }
         appliedAmountMin = min
         appliedAmountMax = max
-        return true
+        return nil
     }
 
     // MARK: - 搜索
@@ -700,7 +708,11 @@ final class LedgerModel {
         exportTask = Task { await export(app, format: format) }
     }
 
+    /// 关闭导出面板：同时清理临时目录里的导出文件，避免 tmp 残留累积
     func closeExportedFile() {
+        if let url = exportedFile?.url {
+            try? FileManager.default.removeItem(at: url)
+        }
         exportedFile = nil
     }
 
@@ -793,6 +805,8 @@ final class LedgerModel {
     @MainActor func applyFilterRequest(_ app: AppModel) {
         guard let request = app.router.ledgerFilterRequest else { return }
         app.router.consumeFilterRequest()
+        // 跨页请求携带的是完整条件组合：先清空本页旧筛选再应用，避免新旧条件叠加出意外交集
+        resetFilters()
         if let requestType = request.type { type = requestType }
         if let beneficiary = request.beneficiary, !beneficiary.isEmpty {
             self.beneficiary = beneficiary

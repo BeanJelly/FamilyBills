@@ -90,8 +90,11 @@ final class StatementSheetModel {
     }
 
     @MainActor func prepare(_ app: AppModel) async {
-        _ = try? await app.features.get()
-        await load(app)
+        // 功能开关与详情两笔请求并发，快的那笔先落地
+        let featuresTask = Task { try await app.features.get() }
+        let detailTask = Task { await load(app) }
+        _ = try? await featuresTask.value
+        await detailTask.value
     }
 
     @MainActor func load(_ app: AppModel) async {
@@ -126,6 +129,7 @@ final class StatementSheetModel {
         let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if action == "DISPUTE" && trimmed.isEmpty {
             app.toast.show("写一句疑问说明，对方才知道哪里对不上")
+            errorTick += 1
             return
         }
         busy = true
@@ -200,6 +204,7 @@ final class StatementSheetModel {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .medium))
                     }
+                    .disabled(model.busy)
                     .accessibilityLabel("关闭对账单")
                 }
             }
@@ -324,6 +329,8 @@ final class StatementSheetModel {
                 .monospacedDigit()
                 .foregroundColor(negative ? Theme.danger : Theme.text)
                 .privacyRedacted()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
     }
 
@@ -367,6 +374,8 @@ final class StatementSheetModel {
                         .monospacedDigit()
                         .foregroundColor(Theme.textSecondary)
                         .privacyRedacted()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .padding(.vertical, 2)
             }

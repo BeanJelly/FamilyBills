@@ -135,14 +135,16 @@ final class WeightsModel {
             app.toast.show("记录日期须在今天及之前", style: .warning)
             return
         }
-        guard !isSaving else { return }
+        guard !isSaving, !isHealthSyncing else { return }
         isSaving = true
         defer { isSaving = false }
         generation += 1
+        let request = generation
         do {
             let data = try await app.services.weights.record(WeightRecordRequest(
                 weightKg: Money.plain(value),
                 recordedOn: dateText == today ? nil : dateText))
+            guard request == generation else { return }
             let userID = app.session.user?.id ?? 0
             offlineSince = nil
             applyResponse(data, userID: userID, syncProfile: false,
@@ -164,7 +166,10 @@ final class WeightsModel {
             if app.settings.healthKitSyncEnabled && app.settings.healthKitAutoWriteEnabled {
                 await writeWeightToHealth(value: value, dateText: dateText)
             }
+            // 今日已有本人记录，健康建议（若有）随之失效
+            await refreshHealthSuggestion(app)
         } catch {
+            guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
             errorTick += 1
@@ -173,10 +178,14 @@ final class WeightsModel {
 
     /// 删除本人的一条记录
     @MainActor func deleteRecord(_ app: AppModel, _ item: WeightItem) async {
-        guard !isSaving else { return }
+        guard !isSaving, !isHealthSyncing else { return }
+        isSaving = true
+        defer { isSaving = false }
         generation += 1
+        let request = generation
         do {
             let data = try await app.services.weights.delete(id: item.id)
+            guard request == generation else { return }
             offlineSince = nil
             applyResponse(data, userID: app.session.user?.id ?? 0,
                           syncProfile: false, members: app.session.members)
@@ -185,7 +194,10 @@ final class WeightsModel {
             }
             app.toast.success("已删除")
             successTick += 1
+            // 删掉今日记录后健康建议可能重新成立
+            await refreshHealthSuggestion(app)
         } catch {
+            guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
             errorTick += 1
@@ -225,7 +237,8 @@ final class WeightsModel {
 
     // MARK: - Apple 健康
 
-    /// 开关「同步健康体重」：开启时请求读写授权，失败回退 false 并留下 healthError
+    /// 开关「同步健康体重」：开启时请求读写授权，失败回退 false 并留下 healthError；
+    /// 授权后复核「体重」写入权限——被拒时关闭自动写入并引导用户去系统设置
     @MainActor func setHealthSyncEnabled(_ enabled: Bool, app: AppModel) async {
         if !enabled {
             app.settings.healthKitSyncEnabled = false
@@ -235,7 +248,14 @@ final class WeightsModel {
             try await HealthWeightService.requestAuthorization()
             app.settings.healthKitSyncEnabled = true
             healthError = ""
-            await refreshHealthSuggestion(app)
+            if HealthWeightService.canWriteBodyMass() {
+                await refreshHealthSuggestion(app)
+            } else {
+                // 只授了读、没授写：读同步照常，自动写入必须关掉，否则每次记体重都白试
+                app.settings.healthKitAutoWriteEnabled = false
+                healthError = "「健康」未允许写入体重，自动写入已关闭；可在系统设置 › App › 健康 › 数据权限中开启"
+                errorTick += 1
+            }
         } catch {
             app.settings.healthKitSyncEnabled = false
             healthError = HealthWeightService.errorMessage(error)
@@ -244,6 +264,7 @@ final class WeightsModel {
     }
 
     /// 健康今日体重建议：静默读近 7 天；本人账本里还没有今日记录时提示一键填入。失败静默忽略。
+    /// 只看本 App 之外的来源（isFromSelf = 自己刚写入的样本，不再建议回填）
     @MainActor private func refreshHealthSuggestion(_ app: AppModel) async {
         guard app.settings.healthKitSyncEnabled else {
             healthSuggestion = nil
@@ -253,7 +274,7 @@ final class WeightsModel {
             let samples = try await HealthWeightService.fetchRecentWeights(days: 7)
             let today = LedgerDate.today()
             let userID = app.session.user?.id ?? 0
-            let todaySample = samples.last(where: { $0.recordedOn == today })
+            let todaySample = samples.last(where: { !$0.isFromSelf && $0.recordedOn == today })
             let hasMineToday = items.contains {
                 $0.memberId == userID && $0.recordedOn == today
             }
@@ -269,7 +290,7 @@ final class WeightsModel {
 
     /// 「从健康同步近 30 天」：读取 → 规划 → 逐日上传（只补空缺日）→ 更新同步时间 → 重载
     @MainActor func importFromHealth(_ app: AppModel) async {
-        guard !isHealthSyncing else { return }
+        guard !isHealthSyncing, !isSaving else { return }
         isHealthSyncing = true
         defer { isHealthSyncing = false }
         do {
@@ -842,6 +863,9 @@ struct WeightSettingsView: View {
                 Capsule()
                     .strokeBorder(isSelected ? Theme.border : Color.clear, lineWidth: 0.5)
             )
+            // 胶囊外观不变，命中区扩到 44pt
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -873,6 +897,8 @@ struct WeightSettingsView: View {
                         Text("重置")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -885,6 +911,7 @@ struct WeightSettingsView: View {
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(rangeText)
+                        .privacyRedacted()
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.textSecondary)
@@ -1321,10 +1348,9 @@ private struct WeightRecordCard: View {
     /// 记录日期下限 1900-01-01：只解析一次
     private static let minRecordDate = LedgerDate.parse("1900-01-01") ?? Date.distantPast
 
-    /// 今天 00:00（Asia/Shanghai 口径）
-    private var todayDate: Date {
-        LedgerDate.parse(LedgerDate.today()) ?? Date()
-    }
+    /// 今天 00:00（Asia/Shanghai 口径）：静态只解析一次，敲键盘不再逐键跑 DateFormatter；
+    /// 跨天提交时 record() 里仍会按当天日期校验兜底
+    private static let todayDate = LedgerDate.parse(LedgerDate.today()) ?? Date()
 
     var body: some View {
         PanelCard {
@@ -1336,7 +1362,7 @@ private struct WeightRecordCard: View {
                 DateField("记录日期", date: Binding(
                     get: { model.recordDate },
                     set: { model.recordDate = $0 }
-                ), in: Self.minRecordDate ... todayDate)
+                ), in: Self.minRecordDate ... Self.todayDate)
                 if let suggestion = model.healthSuggestion {
                     healthSuggestionPill(suggestion)
                 }
@@ -1384,6 +1410,9 @@ private struct WeightRecordCard: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Capsule().fill(Theme.primarySoft))
+            // 胶囊外观不变，命中区扩到 44pt
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1472,6 +1501,7 @@ private struct WeightProfileCard: View {
             .keyboardType(.numberPad)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)
@@ -1506,6 +1536,7 @@ private struct WeightProfileCard: View {
             .keyboardType(.numberPad)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)

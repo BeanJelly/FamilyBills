@@ -136,24 +136,28 @@ import PhotosUI
                 removeButton(attachment)
             }
         } else {
-            Text(attachment.fileName)
-                .font(.caption2)
-                .foregroundColor(Theme.textSecondary)
-                .lineLimit(3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 56)
-                .padding(4)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .fill(Theme.subtleBackground)
-                )
-                .overlay(alignment: .topTrailing) {
-                    removeButton(attachment)
-                }
-                .onTapGesture {
-                    app.toast.show("该附件为文件，不支持预览")
-                }
+            Button {
+                app.toast.show("该附件为文件，不支持预览")
+            } label: {
+                Text(attachment.fileName)
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 56)
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.chipRadius)
+                            .fill(Theme.subtleBackground)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.chipRadius))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("附件" + attachment.fileName)
+            .overlay(alignment: .topTrailing) {
+                removeButton(attachment)
+            }
         }
     }
 
@@ -167,8 +171,8 @@ import PhotosUI
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(Theme.panel))
                 .overlay(Circle().strokeBorder(Theme.border, lineWidth: 1))
-                // 32×32 命中区：视觉保持小圆标，指尖不再要点准 20pt 小圈
-                .frame(width: 32, height: 32)
+                // 44×44 命中区：视觉保持小圆标，指尖不再要点准 20pt 小圈
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -178,13 +182,15 @@ import PhotosUI
     }
 }
 
-/// 全屏票据预览：原图 + 双指缩放 + 双击复位
+/// 全屏票据预览：原图 + 双指缩放 + 放大后拖拽平移 + 双击复位
 @MainActor struct AttachmentPreviewSheet: View {
     let attachment: EntryAttachment
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var scale: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
+    @State private var panOffset: CGSize = .zero
+    @State private var panBase: CGSize = .zero
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -207,7 +213,11 @@ import PhotosUI
 
     private var image: some View {
         AuthenticatedImage(attachmentID: attachment.id, thumb: false, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scaleEffect(scale * pinch)
+            .offset(panOffset)
+            // 放大后拖拽查看边角：内容裁在容器内，不再溢出盖住文件名与关闭按钮
+            .clipped()
             .gesture(
                 MagnifyGesture()
                     .updating($pinch) { value, state, _ in
@@ -218,12 +228,30 @@ import PhotosUI
                         scale = min(max(next, 1), 6)
                     }
             )
+            .simultaneousGesture(
+                DragGesture()
+                    .onChanged { value in
+                        // 未放大时不吞列表外的手势（这里无列表，仅保持 1:1 不漂移）
+                        guard scale > 1 else { return }
+                        panOffset = CGSize(
+                            width: panBase.width + value.translation.width,
+                            height: panBase.height + value.translation.height)
+                    }
+                    .onEnded { _ in
+                        panBase = panOffset
+                    }
+            )
             .onTapGesture(count: 2) {
                 withAnimation(.snappy) {
-                    scale = scale > 1 ? 1 : 2.5
+                    if scale > 1 {
+                        scale = 1
+                        panOffset = .zero
+                        panBase = .zero
+                    } else {
+                        scale = 2.5
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var closeButton: some View {
@@ -240,6 +268,7 @@ import PhotosUI
         // 液态玻璃圆底：压在深色 / 花哨的票据照片上仍清晰可辨
         .glassEffect(.regular, in: .circle)
         .padding(.trailing, 8)
+        .padding(.top, 8)
         .accessibilityLabel("关闭预览")
     }
 }

@@ -42,13 +42,29 @@ final class PrivacyShield {
             window = newWindow
         }
         guard let window else { return }
+        syncAppearance(window, app: app)
         if newMode == .lock {
-            window.rootViewController = UIHostingController(rootView: AppLockView().environment(app))
+            window.rootViewController = UIHostingController(
+                rootView: AppLockView()
+                    .environment(app)
+                    .preferredColorScheme(app.settings.colorScheme))
         } else {
-            window.rootViewController = UIHostingController(rootView: ShieldCoverView())
+            window.rootViewController = UIHostingController(
+                rootView: ShieldCoverView()
+                    .preferredColorScheme(app.settings.colorScheme))
         }
         window.makeKeyAndVisible()
         mode = newMode
+    }
+
+    /// 遮罩窗口与 App 的深浅色设置保持一致：SwiftUI 根视图用 preferredColorScheme，
+    /// 窗口层再按 appearance 设 overrideUserInterfaceStyle（系统材质 / UIKit 控件也跟着变）
+    private func syncAppearance(_ targetWindow: UIWindow, app: AppModel) {
+        switch app.settings.appearance {
+        case .light: targetWindow.overrideUserInterfaceStyle = .light
+        case .dark: targetWindow.overrideUserInterfaceStyle = .dark
+        case .system: targetWindow.overrideUserInterfaceStyle = .unspecified
+        }
     }
 
     private func hide() {

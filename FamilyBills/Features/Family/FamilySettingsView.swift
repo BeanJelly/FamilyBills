@@ -22,8 +22,9 @@ final class FamilySettingsModel {
 
     @MainActor func load(_ app: AppModel) async {
         if featuresLoaded { return }
-        featuresLoaded = true
+        // 只有拉到 features 才记「已加载」，失败留给下次 task(id:) 重试
         if let features = try? await app.features.get() {
+            featuresLoaded = true
             maxMembers = features.system.familyMaxMembers
         }
     }

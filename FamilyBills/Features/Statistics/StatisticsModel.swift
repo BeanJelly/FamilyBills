@@ -133,6 +133,8 @@ final class StatisticsModel {
     private(set) var heatGrid: [[HeatCell]] = []
     /// 全年单日支出峰值（色阶分母）
     private(set) var heatMax: Decimal = 0
+    /// 排行行预算 chip（categoryId → 百分比）：数据 / 预算到达时统一重建，渲染零线性查找
+    private(set) var budgetPctByID: [Int: Double] = [:]
 
     // —— 下钻抽屉与图表选中 ——
     var trendSelection: CategoryTrend?
@@ -266,16 +268,9 @@ final class StatisticsModel {
         showAllCategories ? rankedCategories : Array(rankedCategories.prefix(5))
     }
 
-    /// 排行行的预算 chip（0-100+）；仅 月 + 家庭 模式有预算时返回
-    func categoryBudgetPct(_ app: AppModel, categoryID: Int) -> Double? {
-        guard mode == .month, case .family = scope else { return nil }
-        guard let budget = app.session.budgetCategories.first(where: { $0.categoryId == categoryID }) else { return nil }
-        guard budget.amount > 0, let current else { return nil }
-        let spent = consumptionNet[categoryID]
-            ?? current.categories.first(where: { $0.categoryId == categoryID })?.amount
-            ?? 0
-        let value = max(spent, 0) / budget.amount * 100
-        return value.doubleValue
+    /// 排行行的预算 chip（0-100+）；仅 月 + 家庭 模式有预算时返回（结果缓存于 budgetPctByID）
+    func categoryBudgetPct(categoryID: Int) -> Double? {
+        budgetPctByID[categoryID]
     }
 
     /// 排行行的环比小字：本月 vs 上月净支出差；1 月或无数据显示
@@ -293,7 +288,7 @@ final class StatisticsModel {
 
     /// 月环比（月模式）：选中月支出 vs 上月支出；1 月无上月不显示
     var monthDelta: StatDelta? {
-        guard mode == .month, let current else { return nil }
+        guard mode == .month, current != nil else { return nil }
         let month = LedgerDate.monthNumber(of: period)
         guard month > 1 else { return nil }
         let now = monthExpenseLookup[month] ?? 0
@@ -306,7 +301,7 @@ final class StatisticsModel {
 
     /// 同比（月模式）：去年同月支出（独立轻量请求）；去年无数据不显示
     var yearDelta: StatDelta? {
-        guard mode == .month, let current, let lastYearExpense else { return nil }
+        guard mode == .month, current != nil, let lastYearExpense else { return nil }
         let month = LedgerDate.monthNumber(of: period)
         let now = monthExpenseLookup[month] ?? 0
         guard lastYearExpense > 0 else { return nil }
@@ -373,7 +368,7 @@ final class StatisticsModel {
     // MARK: - 派生缓存重建
 
     /// data 更新后重建排行、占比分母、月份支出与「钱为谁花」分段（一次遍历，不再逐帧排序）
-    private func rebuildDerived(members: [Member]) {
+    private func rebuildDerived(members: [Member], budgets: [CategoryBudget]) {
         let statistics = data
         let consumption = statistics?.consumption
         var netLookup: [Int: Decimal] = [:]
@@ -413,6 +408,24 @@ final class StatisticsModel {
             beneficiarySegmentList = []
             beneficiaryLegendList = []
         }
+        rebuildBudgetPct(budgets)
+    }
+
+    /// 排行行预算 chip 缓存（仅 月 + 家庭 维度有值）：预算或数据到达后重建，避免逐行线性查找
+    func rebuildBudgetPct(_ budgets: [CategoryBudget]) {
+        var budgetPct: [Int: Double] = [:]
+        if mode == .month, case .family = scope, let statistics = data {
+            var budgetByID: [Int: Decimal] = [:]
+            for budget in budgets where budget.amount > 0 {
+                budgetByID[budget.categoryId] = budget.amount
+            }
+            for category in statistics.categories {
+                guard let amount = budgetByID[category.categoryId] else { continue }
+                let spent = consumptionNet[category.categoryId] ?? category.amount
+                budgetPct[category.categoryId] = (max(spent, 0) / amount * 100).doubleValue
+            }
+        }
+        budgetPctByID = budgetPct
     }
 
     /// trends 更新后重建分类走势索引（环比 / 下钻 O(1) 查找）与结构视图序列（总额 TOP5 + 「其他」聚合）
@@ -525,23 +538,38 @@ final class StatisticsModel {
 
     // MARK: - 翻页
 
-    /// 前后翻页：按年翻 12 个月；下界 1900-01；不允许翻到未来月
+    /// 前后翻页：月模式按月翻（下界 1900-01，不允许翻到未来月）；
+    /// 年模式按年翻（目标年须在 1900…当前年），切年时 period 月份若已越过当前月则收敛到当前月
     func shift(_ offset: Int) {
-        let next = LedgerDate.shiftMonth(period, offset * (mode == .year ? 12 : 1))
+        if mode == .year {
+            let nextYear = trendYear + offset
+            guard nextYear >= 1900, nextYear <= LedgerDate.currentYear() else { return }
+            setYear(nextYear)
+            return
+        }
+        let next = LedgerDate.shiftMonth(period, offset)
         guard next >= "1900-01", next <= LedgerDate.currentMonth() else { return }
         period = next
     }
 
     func canShift(_ offset: Int) -> Bool {
-        let next = LedgerDate.shiftMonth(period, offset * (mode == .year ? 12 : 1))
+        if mode == .year {
+            let nextYear = trendYear + offset
+            return nextYear >= 1900 && nextYear <= LedgerDate.currentYear()
+        }
+        let next = LedgerDate.shiftMonth(period, offset)
         return next >= "1900-01" && next <= LedgerDate.currentMonth()
     }
 
-    /// 年模式年份下拉
+    /// 年模式年份下拉（含按年翻页）：切年后 period 超过当前月则收敛到当前月，避免指向未来
     func setYear(_ year: Int) {
         let number = LedgerDate.monthNumber(of: period)
         let monthText = number < 10 ? "0" + String(number) : String(number)
-        period = String(year) + "-" + monthText
+        var next = String(year) + "-" + monthText
+        if next > LedgerDate.currentMonth() {
+            next = LedgerDate.currentMonth()
+        }
+        period = next
     }
 
     /// 当前年 - 10 … 当前年；选中的年不在范围内时追加（保证 Picker 能显示当前选择）
@@ -557,10 +585,11 @@ final class StatisticsModel {
 
     // MARK: - 查询变化
 
-    /// queryKey 变化：收起全部分类、关闭归属明细抽屉
+    /// queryKey 变化：收起全部分类、关闭归属明细抽屉、丢弃旧周期的预算 chip 缓存
     func queryDidChange() {
         showAllCategories = false
         beneficiarySelection = nil
+        budgetPctByID = [:]
     }
 
     // MARK: - 加载
@@ -598,7 +627,7 @@ final class StatisticsModel {
         loadedKey = key
         offlineSince = nil
         error = ""
-        rebuildDerived(members: app.session.members)
+        rebuildDerived(members: app.session.members, budgets: app.session.budgetCategories)
     }
 
     private func hydrateTrendsFromCache(_ app: AppModel, familyId: Int) {
@@ -653,16 +682,19 @@ final class StatisticsModel {
         }
     }
 
-    /// 页面首次出现：同步预填缓存后并发发起预算 / 主统计 / 同比 / 走势 / 年面板，消除串行等待
+    /// 页面首次出现：同步预填缓存后并发发起自定义对比 / 预算 / 主统计 / 同比 / 走势 / 年面板，消除串行等待
     func onAppear(_ app: AppModel) async {
         hydrateFromCache(app)
+        let customDeltaTask = Task { await loadCustomDelta(app) }
         let budgetTask = Task { await app.session.loadBudget() }
         let mainTask = Task { await load(app) }
         let yoyTask = Task { await loadYoY(app) }
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
+        await customDeltaTask.value
         await budgetTask.value
+        rebuildBudgetPct(app.session.budgetCategories)
         await mainTask.value
         await yoyTask.value
         await trendsTask.value
@@ -718,7 +750,7 @@ final class StatisticsModel {
             data = next
             loadedKey = key
             offlineSince = nil
-            rebuildDerived(members: app.session.members)
+            rebuildDerived(members: app.session.members, budgets: app.session.budgetCategories)
             if let familyId = app.session.family?.id {
                 app.offlineCache.save(next, key: "stats:\(String(familyId)):\(key)",
                                       group: "stats:\(String(familyId)):", maxGroupEntries: 6)
@@ -732,7 +764,7 @@ final class StatisticsModel {
                 loadedKey = key
                 offlineSince = cached.savedAt
                 self.error = ""
-                rebuildDerived(members: app.session.members)
+                rebuildDerived(members: app.session.members, budgets: app.session.budgetCategories)
             } else {
                 offlineSince = nil
                 self.error = APIError.message(error)
@@ -819,14 +851,13 @@ final class StatisticsModel {
         } catch {
             guard request == trendsGeneration else { return }
             if (error as? APIError)?.isCancelled == true { return }
-            if let familyId, let cacheKey,
+            // 失败只做缓存回退，不写 trendsLoadedKey：下次进入同键会自动重试
+            if familyId != nil, let cacheKey,
                let cached = app.offlineCache.load([CategoryTrend].self, key: cacheKey) {
                 trends = cached.data
             } else {
                 trends = []
             }
-            trendsLoadedKey = key
-            trendsHydratedKey = key
             rebuildStructureSeries()
         }
     }
@@ -837,6 +868,7 @@ final class StatisticsModel {
             compare = nil
             compareVisible = []
             yearlyBudget = nil
+            extrasLoadedKey = ""
             extrasHydratedKey = ""
             return
         }
@@ -894,8 +926,11 @@ final class StatisticsModel {
             }
         }
 
-        extrasLoadedKey = key
-        extrasHydratedKey = key
+        // 仅在至少一路成功（或拿到缓存回退）时写 loaded 键：全部失败时保留重试机会
+        if anySuccess {
+            extrasLoadedKey = key
+            extrasHydratedKey = key
+        }
         if anySuccess, let familyId, let cacheKey {
             app.offlineCache.save(
                 YearExtrasCacheFile(compare: compare, yearlyBudget: yearlyBudget),
@@ -911,6 +946,7 @@ final class StatisticsModel {
         guard mode == .year else {
             heat = nil
             flow = nil
+            visualsLoadedKey = ""
             visualsHydratedKey = ""
             rebuildHeatGrid()
             return
@@ -969,8 +1005,11 @@ final class StatisticsModel {
             }
         }
 
-        visualsLoadedKey = key
-        visualsHydratedKey = key
+        // 仅在至少一路成功（或拿到缓存回退）时写 loaded 键：全部失败时保留重试机会
+        if anySuccess {
+            visualsLoadedKey = key
+            visualsHydratedKey = key
+        }
         if anySuccess, let familyId, let cacheKey {
             app.offlineCache.save(
                 YearVisualsCacheFile(heat: heat, flow: flow),
@@ -987,6 +1026,7 @@ final class StatisticsModel {
         let reloadTask = Task { await reloadAll(app) }
         await budgetTask.value
         await reloadTask.value
+        rebuildBudgetPct(app.session.budgetCategories)
     }
 
     // MARK: - 内部

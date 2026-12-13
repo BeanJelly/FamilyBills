@@ -46,9 +46,12 @@ final class OfflineCache {
         guard let payloadData = try? APIJSON.encoder.encode(envelope) else { return }
 
         index[key] = milliseconds(from: savedAt)
-        var evictedURLs: [URL] = []
+        // let + 两分支定值初始化：var 会被闭包捕获判定为可变捕获（SendableClosureCaptures 告警）
+        let evictedURLs: [URL]
         if let group, maxGroupEntries >= 1 {
             evictedURLs = pruneGroup(group, maxEntries: maxGroupEntries)
+        } else {
+            evictedURLs = []
         }
         let dir = directory
         let targetURL = fileURL(for: key)
@@ -105,8 +108,11 @@ final class OfflineCache {
         index = [:]
         indexLoaded = true
         let dir = directory
-        // 登出 / 401 时同步等在途写盘完成并物理清空目录，确保敏感快照立即擦除
-        ioQueue.sync {
+        // 登出 / 401 时物理清空目录，确保敏感快照立即擦除。ioQueue 是串行队列：
+        // async 排队的清理块一定在本轮登出前已入队的全部写盘之后执行（FIFO），
+        // 之后 save() 新排的写盘又落在清理块之后不会被误删；用 async 而不是 sync，
+        // 主线程不必等磁盘 I/O（登出动画不被读盘卡住）
+        ioQueue.async {
             let fm = FileManager.default
             if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 for file in files {

@@ -34,25 +34,30 @@ import SwiftUI
         }
     }
 
-    // MARK: - 正文：Text 逐段拼接
+    // MARK: - 正文：AttributedString 逐段着色（Text + Text 拼接已废弃）
 
     private func segmentedText(_ segments: [NoteSegment]) -> some View {
-        combinedText(segments)
+        Text(attributedText(segments))
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func combinedText(_ segments: [NoteSegment]) -> Text {
-        var combined = Text("")
+    /// 标签段加粗 + 主色，正文段用正文色；每段显式带上字体，
+    /// 保证 Text 渲染时不依赖外部默认样式
+    private func attributedText(_ segments: [NoteSegment]) -> AttributedString {
+        var result = AttributedString()
         for segment in segments {
-            let piece = Text(segment.value)
+            var piece = AttributedString(segment.value)
             if segment.kind == .tag {
-                combined = combined + piece.bold().foregroundColor(Theme.primary)
+                piece.font = font.bold()
+                piece.foregroundColor = Theme.primary
             } else {
-                combined = combined + piece.foregroundColor(Theme.text)
+                piece.font = font
+                piece.foregroundColor = Theme.text
             }
+            result += piece
         }
-        return combined
+        return result
     }
 
     /// 切分结果里的去重标签（保持出现顺序）
@@ -82,7 +87,8 @@ import SwiftUI
                             .lineLimit(1)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .frame(minHeight: 32)
+                            // HIG 最小触控目标 44×44
+                            .frame(minHeight: 44)
                             .background(
                                 Capsule().fill(Theme.primarySoft)
                             )

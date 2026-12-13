@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import UIKit
 
 // 任务 B9 · 家庭聊天根级 Sheet（iMessage 风格改版）：
 // 头部（对方头像 + 昵称 + 连接状态圆点行）、错误重试条、加载 / 未配对空态、消息列表、
@@ -181,8 +182,17 @@ private struct ChatShareTarget: Identifiable {
     let urls: [URL]
 }
 
+/// 滚动几何的观测值：贴底与否 + 容器高度。带上高度才能区分「用户滚离底部」和
+/// 「键盘弹起把容器顶矮、内容被动顶出视口」——后者不该打断追底
+private struct ChatScrollCloseness: Equatable {
+    var nearBottom: Bool
+    var containerHeight: CGFloat
+}
+
 /// 消息列表：只读 store 的消息 / 分页 / 未读状态，绝不读 draft / attachmentDrafts——
 /// 打字与上传进度不再让几百条消息行重算（分组 / 时间头已由 store 预计算进 messageRows）。
+/// 左滑时刻的偏移量收进 ChatTimeRevealState：列表 body 不读它，拖动帧不再触发
+/// 回执锚点 / nextSeqMap 的 O(N) 重算。
 @MainActor private struct ChatMessageListView: View {
     @Environment(AppModel.self) private var app
     let chat: ChatStore
@@ -190,8 +200,8 @@ private struct ChatShareTarget: Identifiable {
     @State private var shareTarget: ChatShareTarget?
     /// 当前是否贴底（距底 ≤ 60pt），由 onScrollGeometryChange 实时维护
     @State private var isNearBottom = true
-    /// 左滑露出的时刻宽度（0…56pt），行内只读
-    @State private var timeRevealOffset: CGFloat = 0
+    /// 左滑露出时刻的共享状态（读写只在行内最小子视图）
+    @State private var timeReveal = ChatTimeRevealState()
 
     var body: some View {
         // 回执锚点：O(N) 一次，行内只做 seq 相等判断
@@ -216,10 +226,13 @@ private struct ChatShareTarget: Identifiable {
                             isPeerReadReceipt: mine && item.message.seq == receipts.read,
                             isDelivered: mine && item.message.seq == receipts.delivered,
                             isFirstUnread: chat.firstUnread == item.message.seq,
-                            timeRevealOffset: timeRevealOffset,
+                            timeReveal: timeReveal,
                             groupedWithPrevious: item.isGroupedWithPrevious
                                 && item.message.seq != chat.firstUnread,
                             groupedWithNext: item.isGroupedWithNext && !breaksNext,
+                            userId: chat.userId ?? 0,
+                            loadContent: loadAttachmentContent,
+                            onDownload: downloadAttachment,
                             onAcknowledge: {
                                 chat.acknowledge(cursor: item.message.seq)
                             },
@@ -228,11 +241,18 @@ private struct ChatShareTarget: Identifiable {
                             },
                             onShare: {
                                 Task { await share(item.message) }
+                            },
+                            onCopy: { content in
+                                UIPasteboard.general.string = content
+                                app.toast.success("已复制")
                             })
                     }
                     ForEach(chat.pending) { item in
                         ChatPendingMessageRow(
                             item: item,
+                            userId: chat.userId ?? 0,
+                            loadContent: loadAttachmentContent,
+                            onDownload: downloadAttachment,
                             onRetry: {
                                 Task { await chat.send(app, existing: item) }
                             },
@@ -259,13 +279,23 @@ private struct ChatShareTarget: Identifiable {
             .scrollDismissesKeyboard(.interactively)
             // 左滑露出消息时刻：只接管横向为主的拖动，不影响纵向滚动与返回手势
             .simultaneousGesture(timeRevealGesture)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                let distanceFromBottom = geometry.contentSize.height + geometry.contentInsets.bottom
-                    - geometry.contentOffset.y - geometry.containerSize.height
-                return distanceFromBottom <= 60
-            } action: { _, nearBottom in
-                isNearBottom = nearBottom
-                chat.followingLatest = nearBottom
+            .onScrollGeometryChange(for: ChatScrollCloseness.self) { geometry in
+                ChatScrollCloseness(
+                    nearBottom: geometry.contentSize.height + geometry.contentInsets.bottom
+                        - geometry.contentOffset.y - geometry.containerSize.height <= 60,
+                    containerHeight: geometry.containerSize.height)
+            } action: { oldValue, newValue in
+                // 键盘弹起把容器顶矮、内容被动顶出视口：这不是用户主动离开底部，
+                // 原本贴底就保持追底并贴一次底，否则输入框一弹列表就跳走
+                let containerShrunk = newValue.containerHeight < oldValue.containerHeight
+                if containerShrunk && oldValue.nearBottom {
+                    isNearBottom = true
+                    chat.followingLatest = true
+                    scrollToBottom(proxy)
+                    return
+                }
+                isNearBottom = newValue.nearBottom
+                chat.followingLatest = newValue.nearBottom
             }
             .onChange(of: chat.initialized, initial: true) { _, value in
                 if value {
@@ -296,6 +326,20 @@ private struct ChatShareTarget: Identifiable {
         .sheet(item: $shareTarget) { target in
             shareSheet(target)
         }
+    }
+
+    /// 附件内容加载（列表层注入；行内不再持有 AppModel）
+    private func loadAttachmentContent(_ id: String, _ user: Int, _ thumb: Bool) async throws -> Data {
+        try await app.services.chat.attachmentContent(id: id, user: user, thumb: thumb)
+    }
+
+    /// 附件下载到临时文件前的网络段（列表层注入）
+    private func downloadAttachment(_ file: ChatAttachment) async throws -> DownloadedFile {
+        guard let user = chat.userId else {
+            throw APIError(status: 0, code: "CHAT_IDENTITY_UNAVAILABLE",
+                           message: "聊天身份尚未就绪，请稍后再试", existing: nil)
+        }
+        return try await app.services.chat.downloadAttachment(id: file.id, user: user)
     }
 
     private var emptyStart: some View {
@@ -384,17 +428,16 @@ private struct ChatShareTarget: Identifiable {
 
     // MARK: - 手势
 
-    /// 左滑露出时刻：横向为主的拖动才接管（0…56pt），松手弹簧回零
+    /// 左滑露出时刻：横向为主的拖动才接管；右拖时露出宽度平滑收回（而不是卡住不动），松手弹簧回零
     private var timeRevealGesture: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
-                let leftward = -value.translation.width
-                guard leftward > 0, leftward > abs(value.translation.height) else { return }
-                timeRevealOffset = min(56, leftward)
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                timeReveal.offset = ChatTimeRevealState.clampedOffset(value.translation.width)
             }
             .onEnded { _ in
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                    timeRevealOffset = 0
+                    timeReveal.offset = 0
                 }
             }
     }
@@ -473,7 +516,7 @@ private struct ChatShareTarget: Identifiable {
                                 .lineLimit(1)
                         }
                         .foregroundColor(Theme.primary)
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(RoundedRectangle(cornerRadius: 11).fill(Theme.insetBackground))
                     }
                 }
@@ -660,8 +703,11 @@ private struct ChatShareTarget: Identifiable {
                         })
                 }
             }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 2)
+            // 44×44 的移除钮外溢出卡片右上角：留足内边距，不再被滚动条裁掉热区
+            .padding(.leading, 2)
+            .padding(.trailing, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
         }
     }
 

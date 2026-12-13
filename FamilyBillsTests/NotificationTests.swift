@@ -204,6 +204,26 @@ struct NotificationTests {
             budget: 100, carry: -200, spent: 100) == nil)
     }
 
+    // MARK: - 预算去重键
+
+    @Test("预算预警去重键按家庭 + 月份 + 档位隔离")
+    func budgetSentKeyScopes() {
+        #expect(NotificationPayloadBuilder.budgetSentKey(
+            familyId: 3, month: "2026-12", level: .warn80) == "fb.budget.sent.3.2026-12.warn80")
+        #expect(NotificationPayloadBuilder.budgetSentKey(
+            familyId: 3, month: "2026-12", level: .over100) == "fb.budget.sent.3.2026-12.over100")
+        // 换家庭：同一月份同档位是不同的键，加入新家庭后可以重新预警
+        #expect(NotificationPayloadBuilder.budgetSentKey(
+            familyId: 4, month: "2026-12", level: .warn80)
+            != NotificationPayloadBuilder.budgetSentKey(
+                familyId: 3, month: "2026-12", level: .warn80))
+        // 换月份同理
+        #expect(NotificationPayloadBuilder.budgetSentKey(
+            familyId: 3, month: "2027-01", level: .warn80)
+            != NotificationPayloadBuilder.budgetSentKey(
+                familyId: 3, month: "2026-12", level: .warn80))
+    }
+
     // MARK: - 时间换算
 
     @Test("分钟数换算与越界收敛")

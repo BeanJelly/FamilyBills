@@ -10,7 +10,11 @@ enum ReportCardRenderer {
     /// 渲染分享卡 PNG 并写入临时目录；任一步失败返回 nil（调用方 toast「当前设备无法生成图片」）
     @MainActor
     static func render(report: ReportData, year: Int) async -> URL? {
-        let renderer = ImageRenderer(content: ReportCardView(report: report, year: year).frame(width: 375))
+        // 固定浅色出图：分享卡是品牌版式，用户切深色模式时配色不跟随，避免深底色带进聊天窗口
+        let content = ReportCardView(report: report, year: year)
+            .frame(width: 375)
+            .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: content)
         renderer.scale = 2
         guard let image = renderer.uiImage else { return nil }
         return await writePNGInBackground(image, year: year)

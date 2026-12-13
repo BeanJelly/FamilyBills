@@ -187,17 +187,26 @@ final class SheetCoordinator {
 
     init() {}
 
-    /// 没有展示中的 Sheet → 立即展示；否则入队，当前关闭后自动展示（队列去重）
+    /// 没有展示中的 Sheet → 立即展示；否则入队，当前关闭后自动展示。
+    /// 正在展示或已在队列里的一律忽略（通知点击 + 深链 + 快捷动作可能同时进来）
     func present(_ sheet: AppSheet) {
+        if current == sheet || queue.contains(sheet) {
+            return
+        }
         if current == nil {
             current = sheet
-        } else if !queue.contains(sheet) {
+        } else {
             queue.append(sheet)
         }
     }
 
-    /// 关闭当前并在其后展示新的（例：账目详情 → 编辑）
+    /// 关闭当前并在其后展示新的（例：账目详情 → 编辑）；没有展示中的直接展示，
+    /// 不能插进队列再 dismiss——current 已是 nil 时不会再有 onDismiss 来取队列，会卡住
     func replace(with sheet: AppSheet) {
+        if current == nil {
+            current = sheet
+            return
+        }
         queue.insert(sheet, at: 0)
         dismiss()
     }

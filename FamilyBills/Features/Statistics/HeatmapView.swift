@@ -28,10 +28,22 @@ private final class HeatmapHitBox {
     let year: Int
     let totalExpense: Decimal
 
+    @Environment(AppModel.self) private var app
+
     @State private var selectedDate: String?
     /// 选中格子的支出（点选时记下，避免渲染时再遍历网格找）
     @State private var selectedExpense: Decimal = 0
     @State private var hitBox = HeatmapHitBox()
+
+    /// 半区分片 + 摘要统计缓存：网格不变时跨渲染复用，避免逐帧重复过滤 / 遍历 371 格
+    private final class DerivedCache {
+        var grid: [[HeatCell]] = []
+        var halves: [HeatmapHalf] = []
+        var activeDays = 0
+        var peak = Decimal(0)
+    }
+
+    @State private var derived = DerivedCache()
 
     private let weekdayGutter: CGFloat = 18
     private let monthLabelHeight: CGFloat = 15
@@ -47,8 +59,9 @@ private final class HeatmapHitBox {
     }
 
     var body: some View {
-        let stats = summaryStats
-        let halves = splitHalves
+        ensureDerived()
+        let halves = derived.halves
+        let stats = (activeDays: derived.activeDays, peak: derived.peak)
         return VStack(alignment: .leading, spacing: 10) {
             highlightHeader(stats: stats)
             matrixCanvas(halves: halves)
@@ -59,8 +72,25 @@ private final class HeatmapHitBox {
             selectedExpense = 0
         }
         .sensoryFeedback(.selection, trigger: selectedDate)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(String(year)) 年记账热力图，全年支出 ¥" + Money.format(totalExpense))
+    }
+
+    /// 网格变化时重建分片与摘要（类属性变更不触发观察，渲染路径内刷新安全）
+    private func ensureDerived() {
+        if derived.grid == grid { return }
+        derived.grid = grid
+        derived.halves = splitHalves(grid)
+        var active = 0
+        var peak = Decimal(0)
+        for week in grid {
+            for cell in week where cell.inYear && cell.expense > 0 {
+                active += 1
+                if cell.expense > peak {
+                    peak = cell.expense
+                }
+            }
+        }
+        derived.activeDays = active
+        derived.peak = peak
     }
 
     // MARK: - 顶部健康风摘要
@@ -104,8 +134,13 @@ private final class HeatmapHitBox {
                         Text("看全年")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 命中面扩到 44pt，负内边距收回视觉空隙，卡片高度不变
+                    .padding(.vertical, -14)
+                    .padding(.horizontal, -8)
                 } else {
                     Text("记账 \(String(stats.activeDays)) 天")
                         .font(.caption2)
@@ -177,6 +212,23 @@ private final class HeatmapHitBox {
                 handleTap(value.location)
             }
         )
+        // 读屏元素挂在矩阵本体：外层容器不再整体 ignore，摘要区的「看全年」按钮保持可聚焦
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(heatmapA11yLabel)
+    }
+
+    /// 隐私模式下读屏不播报金额；选中单日时播报当天日期
+    private var heatmapA11yLabel: String {
+        if let date = selectedDate {
+            if app.settings.privacyOn {
+                return "已选中 " + date
+            }
+            return date + " 支出 ¥" + Money.format(selectedExpense)
+        }
+        if app.settings.privacyOn {
+            return String(year) + " 年记账热力图"
+        }
+        return String(year) + " 年记账热力图，全年支出 ¥" + Money.format(totalExpense)
     }
 
     private func drawHalf(
@@ -271,33 +323,19 @@ private final class HeatmapHitBox {
 
     // MARK: - 数据切片与派生
 
-    private var splitHalves: [HeatmapHalf] {
+    private func splitHalves(_ source: [[HeatCell]]) -> [HeatmapHalf] {
         let firstHalfRange = 1...6
         let secondHalfRange = 7...12
-        let firstWeeks = grid.filter { week in
+        let firstWeeks = source.filter { week in
             week.contains { isCellActive($0, in: firstHalfRange) }
         }
-        let secondWeeks = grid.filter { week in
+        let secondWeeks = source.filter { week in
             week.contains { isCellActive($0, in: secondHalfRange) }
         }
         return [
             HeatmapHalf(weeks: firstWeeks, monthRange: firstHalfRange),
             HeatmapHalf(weeks: secondWeeks, monthRange: secondHalfRange),
         ]
-    }
-
-    private var summaryStats: (activeDays: Int, peak: Decimal) {
-        var active = 0
-        var peak = Decimal(0)
-        for week in grid {
-            for cell in week where cell.inYear && cell.expense > 0 {
-                active += 1
-                if cell.expense > peak {
-                    peak = cell.expense
-                }
-            }
-        }
-        return (active, peak)
     }
 
     private func isCellActive(_ cell: HeatCell, in monthRange: ClosedRange<Int>) -> Bool {

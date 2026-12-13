@@ -87,14 +87,21 @@ final class SecurityModel {
     // MARK: - 通行密钥
 
     /// 列表失败不打断其余设置（同 Web 端 catch）
-    /// 设备是否设置了锁屏密码。没设的话系统验证无从谈起（unlock 会直接放行），应用锁等于没锁，开关要禁用
+    /// 设备是否设置了锁屏密码。没设的话系统验证无从谈起（unlock 会直接放行），
+    /// 应用锁等于没锁，开关要禁用。回前台时经 refreshDeviceAuth() 重查。
     private(set) var deviceAuthAvailable = true
 
     @MainActor func loadPasskeys(_ app: AppModel) async {
-        deviceAuthAvailable = LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        refreshDeviceAuth()
         if let list = try? await app.services.auth.listPasskeys() {
             passkeys = list
         }
+    }
+
+    /// 设备是否设置了锁屏密码。没设的话系统验证无从谈起（unlock 会直接放行），
+    /// 应用锁等于没锁，开关要禁用。回前台时重查（可能中途被用户设置/关闭）。
+    func refreshDeviceAuth() {
+        deviceAuthAvailable = LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
     }
 
     @MainActor func deletePasskey(_ app: AppModel, _ credential: PasskeyCredential) async {
@@ -120,7 +127,7 @@ final class SecurityModel {
         defer { isBackingUp = false }
         do {
             let file = try await app.services.backup.downloadBackup()
-            let url = try file.writeToTemporaryDirectory()
+            let url = try await Self.writeBackupInBackground(file)
             exportedFile = BackupExportFile(url: url, fileName: file.fileName)
             app.usage.track(.backupExport)
             successTick += 1
@@ -130,6 +137,11 @@ final class SecurityModel {
             errorTick += 1
             app.toast.show(APIError.message(error))
         }
+    }
+
+    /// 备份落盘写临时目录移出主线程（可能几 MB，Rule 12）
+    nonisolated private static func writeBackupInBackground(_ file: DownloadedFile) async throws -> URL {
+        try file.writeToTemporaryDirectory()
     }
 
     /// 文件选择完成：超限直接提示，否则记下待确认
@@ -189,6 +201,7 @@ final class SecurityModel {
 @MainActor
 struct SecuritySettingsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = SecurityModel()
     @State private var showImportPicker = false
     @State private var deletePasskeyTarget: PasskeyCredential?
@@ -229,6 +242,12 @@ struct SecuritySettingsView: View {
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
         .sensoryFeedback(.selection, trigger: settings.biometricLockEnabled)
+        .onChange(of: scenePhase) { _, phase in
+            // 回前台重查锁屏密码状态：可能在中途被设置或关闭
+            if phase == .active {
+                model.refreshDeviceAuth()
+            }
+        }
         .onChange(of: model.currentPassword) { _, newValue in
             if newValue.count > 64 {
                 model.currentPassword = String(newValue.prefix(64))
@@ -250,6 +269,10 @@ struct SecuritySettingsView: View {
         .fileImporter(isPresented: $showImportPicker, allowedContentTypes: [.json]) { result in
             if case .success(let url) = result {
                 model.prepareImport(url: url, app)
+            } else if case .failure(let error) = result {
+                if let cocoa = error as? CocoaError, cocoa.code == .userCancelled { return }
+                model.errorTick += 1
+                app.toast.show("备份文件选择失败，请重试")
             }
         }
         .confirmationDialog("从备份恢复到当前账本？", isPresented: importConfirmPresented, titleVisibility: .visible) {
@@ -544,5 +567,9 @@ private struct BackupExportSheet: View {
         }
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
+        .onDisappear {
+            // 临时落盘的备份随弹层关闭清理（分享扩展已拿到自己的副本/句柄）
+            try? FileManager.default.removeItem(at: file.url)
+        }
     }
 }

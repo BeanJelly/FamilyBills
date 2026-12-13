@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum HTTPMethod: String, Sendable {
     case get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE"
@@ -24,13 +25,19 @@ struct DownloadedFile: Sendable {
 /// 上传进度载体（唯一允许的 NSObject 委托）；回调经 Task 切回主线程。
 /// 注意：NSObject 的子类不要声明 `Sendable`（超类非 Sendable，严格并发下可能无法通过检查）；
 /// 该对象只在 `upload` 方法内创建并直接交给 `session.upload(for:from:delegate:)`，不跨隔离域传递。
-final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
-    let onProgress: @Sendable (Double) -> Void
+/// 可变状态收进锁里的 Sendable struct，类本身只剩 let 属性，严格并发下无告警。
+private struct UploadProgressState: Sendable {
     /// 上一次上报的时刻。didSendBodyData 来得很密（传 20MB 附件时每秒上百次），
     /// 每次都要切回主线程改状态、刷新界面，所以最多每 100 毫秒上报一次；发完的那一次一定上报。
-    /// 这两个值只在 URLSession 的委托队列上读写。
-    private var lastReportedAt = Date.distantPast
-    private var reportedFinish = false
+    var lastReportedAt = Date.distantPast
+    var reportedFinish = false
+}
+
+final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+    let onProgress: @Sendable (Double) -> Void
+    /// 委托回调跑在 URLSession 自己的队列上（不是主线程），节流状态用不公平锁保护
+    private let lock = OSAllocatedUnfairLock<UploadProgressState>(
+        initialState: UploadProgressState())
 
     init(onProgress: @escaping @Sendable (Double) -> Void) {
         self.onProgress = onProgress
@@ -42,15 +49,20 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
         guard totalBytesExpectedToSend > 0 else { return }
         let fraction = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
         let clamped = min(max(fraction, 0), 1)
-        if clamped >= 1 {
-            guard !reportedFinish else { return }
-            reportedFinish = true
-        } else {
-            let now = Date()
-            guard now.timeIntervalSince(lastReportedAt) >= 0.1 else { return }
-            lastReportedAt = now
+        let shouldReport = lock.withLock { state in
+            if clamped >= 1 {
+                guard !state.reportedFinish else { return false }
+                state.reportedFinish = true
+            } else {
+                let now = Date()
+                guard now.timeIntervalSince(state.lastReportedAt) >= 0.1 else { return false }
+                state.lastReportedAt = now
+            }
+            return true
         }
-        onProgress(clamped)
+        if shouldReport {
+            onProgress(clamped)
+        }
     }
 }
 

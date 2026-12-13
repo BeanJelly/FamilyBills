@@ -63,6 +63,9 @@ final class NotificationSettingsModel {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = NotificationSettingsModel()
+    /// 拒权回滚守卫：由 revert() 造成的开关变化不再走一遍 onChange 的排期逻辑
+    @State private var ledgerReminderReverting = false
+    @State private var weightReminderReverting = false
 
     var body: some View {
         @Bindable var settings = app.settings
@@ -129,10 +132,24 @@ final class NotificationSettingsModel {
         }
         .sensoryFeedback(.success, trigger: app.notifications.authorizationStatus)
         .onChange(of: settings.dailyLedgerReminderEnabled) { _, enabled in
-            handleDailyToggle(enabled) { app.settings.dailyLedgerReminderEnabled = false }
+            if ledgerReminderReverting {
+                ledgerReminderReverting = false
+                return
+            }
+            handleDailyToggle(enabled) {
+                ledgerReminderReverting = true
+                app.settings.dailyLedgerReminderEnabled = false
+            }
         }
         .onChange(of: settings.dailyWeightReminderEnabled) { _, enabled in
-            handleDailyToggle(enabled) { app.settings.dailyWeightReminderEnabled = false }
+            if weightReminderReverting {
+                weightReminderReverting = false
+                return
+            }
+            handleDailyToggle(enabled) {
+                weightReminderReverting = true
+                app.settings.dailyWeightReminderEnabled = false
+            }
         }
         .onChange(of: settings.dailyLedgerReminderMinutes) { _, _ in
             Task { await app.notifications.syncDailyReminders(settings: app.settings) }

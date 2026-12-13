@@ -18,7 +18,10 @@ final class ConnectivityMonitor {
         newMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             Task { @MainActor in
-                self?.isOnline = online
+                // NWPathMonitor 会用相同状态反复回调：值没变不发布，避免下游
+                // RootView.onChange(of: isOnline) 误触发离线队列重放
+                guard let self, self.isOnline != online else { return }
+                self.isOnline = online
             }
         }
         newMonitor.start(queue: DispatchQueue(label: "FamilyBills.ConnectivityMonitor"))

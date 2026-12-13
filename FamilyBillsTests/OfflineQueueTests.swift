@@ -128,4 +128,32 @@ struct OfflineQueueTests {
         let outcome = await reopened.replay()
         #expect(outcome.synced == 2)
     }
+
+    @Test("失败卡攒满上限就停止出队：剩余队列保留，历史失败不被挤掉")
+    func failureCapStopsDrainingQueue() async throws {
+        let queue = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }
+        // 第一轮：攒 19 条历史失败（上限 20 还差 1 条，全部能出队进失败卡）
+        for index in 0..<19 {
+            try queue.enqueue(write("old" + String(index)))
+        }
+        let first = await queue.replay()
+        #expect(first.synced == 0)
+        #expect(first.failures.count == 19)
+        #expect(queue.pendingCount == 0)
+
+        // 第二轮：再入队 3 条。第 1 条出队进失败卡后达到上限，
+        // 后 2 条必须原样保留——继续出队会在合并时把历史失败挤掉（永久丢账）
+        try queue.enqueue(write("new1"))
+        try queue.enqueue(write("new2"))
+        try queue.enqueue(write("new3"))
+        let second = await queue.replay()
+        #expect(second.failures.count == 1)
+        #expect(second.failures.first?.item.requestId == "new1")
+        #expect(queue.pendingCount == 2)
+        #expect(queue.failures.count == OfflineQueue.maxFailures)
+        #expect(queue.failures.first?.item.requestId == "new1")
+        // 19 条历史失败一条不少，且仍按原顺序排在队尾
+        let oldIDs = queue.failures.map(\.item.requestId).filter { $0.hasPrefix("old") }
+        #expect(oldIDs == (0..<19).map { "old" + String($0) })
+    }
 }

@@ -144,9 +144,11 @@ enum LedgerDate {
         value.count == 5 ? value + ":00" : value
     }
 
-    /// 设备本地时区 "HH:mm"
+    /// 设备本地时区 "HH:mm"（固定 24 小时制两位数字）：FormatStyle 会跟随设备的 12 / 24 小时设置，
+    /// 12 小时制设备上会输出 "2:30 PM"，把 TimeField 绑定的 "HH:mm" 值弄坏，所以手工拼两位数字
     static func clockTime(_ date: Date) -> String {
-        date.formatted(Date.FormatStyle.dateTime.hour().minute())
+        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return two(components.hour ?? 0) + ":" + two(components.minute ?? 0)
     }
 
     /// 设备本地时区 "2026/11/16 09:12:33"

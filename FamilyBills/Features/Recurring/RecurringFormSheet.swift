@@ -90,6 +90,11 @@ final class RecurringFormModel {
             errorTick += 1
             return false
         }
+        guard categoryID != 0 else {
+            formError = "请选择一个分类"
+            errorTick += 1
+            return false
+        }
         if frequency == APIConstants.frequencyInterval {
             guard let interval = intervalDays, interval >= 2, interval <= 365 else {
                 formError = "间隔天数须为 2–365"

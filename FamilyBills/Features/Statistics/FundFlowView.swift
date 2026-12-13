@@ -95,8 +95,6 @@ private final class FundFlowLayoutBox {
             selectedLinkIndex = nil
         }
         .sensoryFeedback(.selection, trigger: selectedLinkIndex)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(String(year)) 年资金流向图：收入分类流向账户，账户流向支出分类")
     }
 
     // MARK: - 画布
@@ -159,11 +157,16 @@ private final class FundFlowLayoutBox {
                         with: .color(node.color.opacity(nodeAlpha))
                     )
                     // 注意：这里必须保持 Text 类型（context.draw 只收 Text）；
-                    // iOS 27 SDK 移除了 Text.lineLimit，不能加截断
+                    // iOS 27 SDK 移除了 Text.lineLimit，不能加截断——超长标签先截断字符串
                     let labelColor = isConnected
                         ? (activeRibbon != nil ? Theme.textHeading : Theme.textSecondary)
                         : Theme.textMuted.opacity(0.6)
-                    let text = Text(node.name)
+                    // 窄屏下中列标签向左延伸，超长会压到收入列标签：限 6 字
+                    let maxCharacters = size.width < 340 ? 6 : 0
+                    let label = maxCharacters > 0 && node.labelLeading && node.name.count > maxCharacters
+                        ? String(node.name.prefix(maxCharacters)) + "…"
+                        : node.name
+                    let text = Text(label)
                         .font(activeRibbon != nil && isConnected ? .caption2.weight(.semibold) : .caption2)
                         .foregroundColor(labelColor)
                     let point: CGPoint
@@ -187,6 +190,9 @@ private final class FundFlowLayoutBox {
                 hitTest(value.location)
             }
         )
+        // 读屏元素挂在画布本体：外层不再整体 ignore，选中色带的金额详情保持可聚焦
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(year) + " 年资金流向图：收入分类流向账户，账户流向支出分类")
     }
 
     private func selectedLine(_ link: FundFlowLink) -> some View {
@@ -208,11 +214,13 @@ private final class FundFlowLayoutBox {
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundColor(Theme.primary)
+                .privacyRedacted()
             if share > 0 {
                 Text("\(String(share))%")
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
+                    .privacyRedacted()
             }
         }
         .padding(.horizontal, 12)
@@ -222,7 +230,6 @@ private final class FundFlowLayoutBox {
             RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
                 .fill(Theme.insetBackground)
         )
-        .privacyRedacted()
     }
 
     // MARK: - 布局计算
@@ -272,24 +279,40 @@ private final class FundFlowLayoutBox {
             guard !names.isEmpty else { return [] }
             let total = columnTotal(names)
             guard total > 0 else { return [] }
-            let gaps = CGFloat(names.count - 1) * nodeGap
+            let count = CGFloat(names.count)
+            // 节点过多时间隙收缩，保证「4pt 最小节点 + 间隙」也放得下，末尾节点不被挤出画布
+            var gap = nodeGap
+            if count > 1 {
+                let maxGap = Swift.max((usableHeight - count * 4) / (count - 1), 2)
+                gap = Swift.min(nodeGap, maxGap)
+            }
+            let gaps = gap * (count - 1)
             let available = Swift.max(usableHeight - gaps, 20)
+            // 先按占比分配，再整体缩放抵消「最小 4pt」逐个抬底带来的累加溢出
+            let rawHeights = names.map { name in
+                max(CGFloat((nodeValue(name) / total).doubleValue) * available, 4)
+            }
+            let rawSum = rawHeights.reduce(0, +)
+            let scale = rawSum > available && rawSum > 0 ? available / rawSum : 1
             let x = width * xFraction
             var cursor = plotTop
             var result: [FundFlowLayout.Node] = []
-            for name in names {
-                let value = nodeValue(name)
-                let nodeHeight = max(CGFloat((value / total).doubleValue) * available, 4)
+            for (index, name) in names.enumerated() {
+                // 最后再夹一次剩余空间：任何极端数据下列底边都不越过画布
+                let nodeHeight = min(
+                    Swift.max(rawHeights[index] * scale, 3),
+                    Swift.max(plotTop + usableHeight - cursor, 3)
+                )
                 result.append(FundFlowLayout.Node(
                     name: name,
-                    value: value,
+                    value: nodeValue(name),
                     x: x,
                     top: cursor,
                     height: nodeHeight,
                     color: color,
                     labelLeading: labelLeading
                 ))
-                cursor += nodeHeight + nodeGap
+                cursor += nodeHeight + (index < names.count - 1 ? gap : 0)
             }
             return result
         }
@@ -362,17 +385,27 @@ private final class FundFlowLayoutBox {
     // MARK: - 命中测试
 
     private func hitTest(_ location: CGPoint) {
-        guard let layout = layoutBox.layout else {
+        guard let layout = layoutBox.layout, !layout.ribbons.isEmpty else {
             selectedLinkIndex = nil
             return
         }
+        // 细色带直接点常脱靶：精确命中失败后按 ±3/6/9pt 邻近采样兜底
+        let offsets: [(CGFloat, CGFloat)] = [
+            (0, 0), (0, -3), (0, 3), (-3, 0), (3, 0),
+            (0, -6), (0, 6), (-6, 0), (6, 0),
+            (0, -9), (0, 9), (-9, 0), (9, 0),
+        ]
         var found: Int?
-        for (index, ribbon) in layout.ribbons.enumerated() {
-            if layoutBox.ribbonPaths.indices.contains(index),
-               layoutBox.ribbonPaths[index].contains(location) {
-                found = ribbon.linkIndex
-                break
+        for (dy, dx) in offsets {
+            let probe = CGPoint(x: location.x + dx, y: location.y + dy)
+            for (index, ribbon) in layout.ribbons.enumerated() {
+                if layoutBox.ribbonPaths.indices.contains(index),
+                   layoutBox.ribbonPaths[index].contains(probe) {
+                    found = ribbon.linkIndex
+                    break
+                }
             }
+            if found != nil { break }
         }
         selectedLinkIndex = found == selectedLinkIndex ? nil : found
     }

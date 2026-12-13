@@ -47,6 +47,8 @@ import SwiftUI
             .offset(panOffset)
             .offset(dismissDrag)
             .scaleEffect(dismissScale)
+            // 放大平移后图片会溢出视口：显式裁掉，不压到底部文件名条上
+            .clipped()
             .gesture(
                 MagnifyGesture()
                     .updating($pinch) { value, state, _ in
@@ -74,10 +76,12 @@ import SwiftUI
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 放大（scale > 1）时拖动平移；原大时竖向拖动跟手下拉关闭
+    /// 放大（scale > 1）时拖动平移（双指捏合中不接管）；原大时竖向拖动跟手下拉关闭
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
+                // 双指捏合进行中让位给缩放手势，否则松指瞬间会跳一下平移
+                guard pinch == 1 else { return }
                 if scale > 1 {
                     panOffset = CGSize(width: panBase.width + value.translation.width,
                                        height: panBase.height + value.translation.height)
@@ -89,7 +93,11 @@ import SwiftUI
             }
             .onEnded { value in
                 if scale > 1 {
-                    panBase = panOffset
+                    // 平移收边：放大倍数有限，拖出屏幕太远再松手会找不到图
+                    panBase = CGSize(
+                        width: max(-panLimit.width, min(panLimit.width, panOffset.width)),
+                        height: max(-panLimit.height, min(panLimit.height, panOffset.height)))
+                    panOffset = panBase
                 } else if value.translation.height > 100
                     && value.translation.height > abs(value.translation.width) {
                     dismiss()
@@ -99,6 +107,12 @@ import SwiftUI
                     }
                 }
             }
+    }
+
+    /// 平移收边范围随放大倍数走：2.5x 时最多拖出一个视口宽
+    private var panLimit: CGSize {
+        let factor = max(0, scale - 1)
+        return CGSize(width: 200 * factor, height: 400 * factor)
     }
 
     /// 下拉越远整体缩得越小，配合位移形成「甩走」的纵深感
@@ -130,7 +144,7 @@ import SwiftUI
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -143,7 +157,7 @@ import SwiftUI
                     Image(systemName: downloading ? "hourglass" : "square.and.arrow.down")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -161,7 +175,7 @@ import SwiftUI
             Image(systemName: "xmark")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.white)
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -207,6 +221,8 @@ import SwiftUI
     private func downloadForShare() async {
         guard !downloading, downloadedURL == nil else { return }
         downloading = true
+        // 先清掉上一次的失败文案，重试下载时底栏不再残留旧错误
+        chatDownloadError = ""
         do {
             let file = try await app.services.chat.downloadAttachment(id: attachment.id, user: user)
             downloadedURL = try await Self.writeInBackground(file)

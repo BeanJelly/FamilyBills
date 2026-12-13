@@ -14,6 +14,7 @@ private struct TrendPoint: Identifiable {
 
 @MainActor struct CategoryTrendSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModel.self) private var app
     let trend: CategoryTrend
     let year: Int
@@ -25,10 +26,10 @@ private struct TrendPoint: Identifiable {
     var body: some View {
         let chartPoints = points
         let peak = peakValue
-        let peakMonthNumber = peakMonth
         let avg = averageValue
         let active = activeMonth
-        let ticks = yAxisTicks(peak: peak)
+        let ticks = yAxisTicks(chartPoints)
+        let extremes = peakCell
 
         return NavigationStack {
             ScrollView {
@@ -39,7 +40,7 @@ private struct TrendPoint: Identifiable {
                         averageValue: avg,
                         yTicks: ticks
                     )
-                    summaryCard(peakValue: peak, peakMonth: peakMonthNumber, averageValue: avg)
+                    summaryCard(averageValue: avg, extremes: extremes)
                     monthlyDetailCard(chartPoints, peak: peak)
                 }
                 .padding(.horizontal, 16)
@@ -118,10 +119,10 @@ private struct TrendPoint: Identifiable {
                 let diff = point.value - averageValue
                 let pct = Int(((diff / averageValue) * 100).rounded(toPlaces: 0).doubleValue)
                 if pct == 0 {
-                    subline = "与有账月均持平（¥\(Money.format(averageValue))）"
+                    subline = "与有账月均持平（" + Money.signed(averageValue) + "）"
                 } else {
                     let sign = pct > 0 ? "高" : "低"
-                    subline = "较有账月均\(sign) \(String(abs(pct)))% · 均 ¥\(Money.format(averageValue))"
+                    subline = "较有账月均\(sign) \(String(abs(pct)))% · 均 " + Money.signed(averageValue)
                 }
             } else {
                 subline = point.value > 0 ? "划动图表切换月份" : "本月无该分类净支出"
@@ -129,7 +130,7 @@ private struct TrendPoint: Identifiable {
         } else {
             kicker = "\(String(year)) 年累计净支出"
             heroAmount = totalValue
-            subline = "有账 \(String(activeMonths)) 个月 · 月均 ¥\(Money.format(averageValue))"
+            subline = "有账 \(String(activeMonths)) 个月 · 月均 " + Money.signed(averageValue)
         }
 
         return VStack(alignment: .leading, spacing: 3) {
@@ -153,8 +154,13 @@ private struct TrendPoint: Identifiable {
                         Text(activeCurrentMonth > 0 ? "回 \(String(activeCurrentMonth)) 月" : "看全年")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 命中面扩到 44pt，负内边距收回视觉空隙，卡片高度不变
+                    .padding(.vertical, -14)
+                    .padding(.horizontal, -8)
                 } else {
                     Text("净支出 · 消费口径")
                         .font(.caption2)
@@ -162,7 +168,7 @@ private struct TrendPoint: Identifiable {
                 }
             }
 
-            Text("¥" + Money.format(heroAmount))
+            Text(Money.signed(heroAmount))
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
                 .foregroundColor(Theme.textHeading)
@@ -194,7 +200,10 @@ private struct TrendPoint: Identifiable {
         let focusMarks: [Double] = activeMonth.map { [Double($0)] } ?? []
         let avgDouble = averageValue.doubleValue
         let avgMarks: [Double] = avgDouble > 0 ? [avgDouble] : []
-        let yMax = Swift.max(yTicks.last ?? 1, 1)
+        // 数据含负净支出时 Y 轴下探到 0 以下（刻度已含负数段）
+        let yLow = yTicks.first ?? 0
+        let yHigh = Swift.max(yTicks.last ?? 1, yLow + 1)
+        let zeroMarks: [Double] = yLow < 0 ? [0] : []
 
         return Chart {
             // 选中月份竖向轻细标线
@@ -202,6 +211,13 @@ private struct TrendPoint: Identifiable {
                 RuleMark(x: .value("选中", selected))
                     .foregroundStyle(Theme.chartSelectionLine)
                     .lineStyle(ChartStyle.selectionLineStyle)
+            }
+
+            // 负值区间的零基线
+            ForEach(zeroMarks, id: \.self) { zero in
+                RuleMark(y: .value("零", zero))
+                    .foregroundStyle(Theme.chartGrid)
+                    .lineStyle(ChartStyle.referenceLineStyle)
             }
 
             // 有账月均参考虚线
@@ -240,7 +256,7 @@ private struct TrendPoint: Identifiable {
             }
         }
         .chartXScale(domain: 0.45...12.55)
-        .chartYScale(domain: 0...yMax)
+        .chartYScale(domain: yLow...yHigh)
         .chartXAxis {
             AxisMarks(values: Array(1...12).map { Double($0) }) { value in
                 AxisValueLabel {
@@ -282,18 +298,45 @@ private struct TrendPoint: Identifiable {
 
     // MARK: - 三格摘要卡
 
-    private func summaryCard(peakValue: Decimal, peakMonth: Int, averageValue: Decimal) -> some View {
-        HStack(alignment: .center, spacing: 0) {
-            summaryCell(title: "全年累计", value: totalValue)
-            summaryDivider
-            summaryCell(title: "有账月均", value: averageValue)
-            summaryDivider
-            summaryCell(title: "最高 \(String(peakMonth)) 月", value: peakValue)
+    @ViewBuilder
+    private func summaryCard(averageValue: Decimal,
+                             extremes: (title: String, value: Decimal)?) -> some View {
+        let cells = summaryCells(averageValue: averageValue, extremes: extremes)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // 辅助功能字号纵向堆叠，三格不再互相挤压
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                        summaryCell(title: cell.title, value: cell.value)
+                    }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 0) {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
+                        if index > 0 {
+                            summaryDivider
+                        }
+                        summaryCell(title: cell.title, value: cell.value)
+                    }
+                }
+            }
         }
         .padding(.vertical, 14)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .cardSurface()
+    }
+
+    private func summaryCells(averageValue: Decimal,
+                              extremes: (title: String, value: Decimal)?) -> [(title: String, value: Decimal)] {
+        var cells: [(title: String, value: Decimal)] = [
+            ("全年累计", totalValue),
+            ("有账月均", averageValue),
+        ]
+        if let extremes {
+            cells.append(extremes)
+        }
+        return cells
     }
 
     private var summaryDivider: some View {
@@ -310,7 +353,11 @@ private struct TrendPoint: Identifiable {
                 .foregroundColor(Theme.textMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            MoneyText(value, font: .subheadline.weight(.semibold))
+            Text(Money.signed(value))
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.text)
+                .privacyRedacted()
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
@@ -346,7 +393,8 @@ private struct TrendPoint: Identifiable {
     }
 
     private func row(_ point: TrendPoint, peak: Decimal, index: Int) -> some View {
-        let fraction = peak > 0 ? (point.value / peak).doubleValue : 0
+        // 负净支出（退款反超）不画负长度进度条，数值列直接展示负数
+        let fraction = peak > 0 ? Swift.max((point.value / peak).doubleValue, 0) : 0
         return HStack(alignment: .center, spacing: 12) {
             Text("\(String(point.month)) 月")
                 .font(.caption)
@@ -355,10 +403,11 @@ private struct TrendPoint: Identifiable {
                 .frame(width: 38, alignment: .leading)
             ProgressBar(progress: fraction, tint: Theme.categoryColor(trend.color), height: 6)
             Spacer(minLength: 8)
-            Text(point.value > 0 ? "¥" + Money.format(point.value) : "—")
+            Text(point.value != 0 ? Money.signed(point.value) : "—")
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundColor(point.value > 0 ? Theme.text : Theme.textMuted)
+                .foregroundColor(point.value != 0 ? Theme.text : Theme.textMuted)
+                .privacyRedacted()
         }
         .padding(.vertical, 8)
         .overlay(alignment: .top) {
@@ -368,7 +417,6 @@ private struct TrendPoint: Identifiable {
                     .frame(height: 1)
             }
         }
-        .privacyRedacted()
     }
 
     // MARK: - 数据
@@ -397,8 +445,9 @@ private struct TrendPoint: Identifiable {
         trend.monthly.reduce(Decimal(0)) { $0 + $1 }
     }
 
+    /// 有账月：净支出非 0 即算（净负的月份也是「有账」）
     private var activeMonths: Int {
-        trend.monthly.filter { $0 > 0 }.count
+        trend.monthly.filter { $0 != 0 }.count
     }
 
     private var averageValue: Decimal {
@@ -421,6 +470,33 @@ private struct TrendPoint: Identifiable {
         trend.monthly.indices.contains(peakIndex) ? trend.monthly[peakIndex] : 0
     }
 
+    private var lowIndex: Int {
+        var best = 0
+        for (index, value) in trend.monthly.enumerated() {
+            if value < (trend.monthly.indices.contains(best) ? trend.monthly[best] : 0) {
+                best = index
+            }
+        }
+        return best
+    }
+
+    private var lowMonth: Int { lowIndex + 1 }
+
+    private var lowValue: Decimal {
+        trend.monthly.indices.contains(lowIndex) ? trend.monthly[lowIndex] : 0
+    }
+
+    /// 第三格：有正峰显示「最高 N 月」；无正峰但有净负月显示「最低 N 月」；全 0 不再展示「最高 1 月 ¥0.00」
+    private var peakCell: (title: String, value: Decimal)? {
+        if peakValue > 0 {
+            return ("最高 " + String(peakMonth) + " 月", peakValue)
+        }
+        if lowValue < 0 {
+            return ("最低 " + String(lowMonth) + " 月", lowValue)
+        }
+        return nil
+    }
+
     private var currentMonthNumber: Int {
         LedgerDate.monthNumber(of: LedgerDate.currentMonth())
     }
@@ -430,7 +506,15 @@ private struct TrendPoint: Identifiable {
         year == LedgerDate.currentYear() ? currentMonthNumber : 0
     }
 
-    private func yAxisTicks(peak: Decimal) -> [Double] {
-        ChartStyle.niceAxisTicks(max: peak.doubleValue, intervals: 2)
+    /// Y 轴刻度：正负区间都取整留白（含负净支出时下探到 0 以下）
+    private func yAxisTicks(_ chartPoints: [TrendPoint]) -> [Double] {
+        var low = 0.0
+        var high = 0.0
+        for point in chartPoints {
+            low = Swift.min(low, point.value.doubleValue)
+            high = Swift.max(high, point.value.doubleValue)
+        }
+        let hasNegative = low < -0.005
+        return ChartStyle.niceRangeTicks(min: low, max: high, maxIntervals: 2, floorAtZero: !hasNegative)
     }
 }

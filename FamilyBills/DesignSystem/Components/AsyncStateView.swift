@@ -44,7 +44,9 @@ import SwiftUI
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 220, alignment: .center)
-        .accessibilityElement(children: .combine)
+        // .contain 而不是 .combine：组合成一个元素会让操作按钮失去独立焦点，
+        // VoiceOver 用户只能听到整段文字却无法直接触发「重试」
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -127,7 +129,8 @@ import SwiftUI
             RoundedRectangle(cornerRadius: Theme.chipRadius)
                 .fill(Theme.warmBackground)
         )
-        .accessibilityElement(children: .combine)
+        // 同 AsyncStateView：保留「重试」按钮的独立可聚焦性
+        .accessibilityElement(children: .contain)
     }
 }
 

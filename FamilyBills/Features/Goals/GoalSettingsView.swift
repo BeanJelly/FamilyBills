@@ -564,11 +564,10 @@ struct GoalSettingsView: View {
         return dateText + " · 已到期"
     }
 
-    /// 「目标与其 全部存入记录（共 ¥x） / 记录 将一起删除，不可恢复。」
+    /// 「目标与其 全部存入记录 / 记录 将一起删除，不可恢复。」
+    /// 规则 13：系统弹窗不吃 privacyRedacted，这里不出现具体金额
     private func deleteMessage(_ goal: SavingsGoal) -> String {
-        let detail = goal.contributedTotal > 0
-            ? "全部存入记录（共 ¥" + Money.format(goal.contributedTotal) + "）"
-            : "记录"
+        let detail = goal.contributedTotal > 0 ? "全部存入记录" : "记录"
         return "目标与其 " + detail + "将一起删除，不可恢复。"
     }
 

@@ -134,13 +134,16 @@ enum HealthWeightService {
 
     /// 从健康样本里挑出值得上传到账本的记录：
     /// 1. 跳过本 App 自己写入的样本（isFromSelf == true，防自写自导死循环）；
-    /// 2. 同一天多条只保留时间最新的一条；
-    /// 3. 账本里本人已有记录的日期直接跳过（只补空缺日，不覆盖已有记录）；
-    /// 4. 结果按日期升序。
+    /// 2. 跳过未来日期的样本（健康 App 误录会把 weights.record 打 4xx，中断整批导入）；
+    /// 3. 同一天多条只保留时间最新的一条；
+    /// 4. 账本里本人已有记录的日期直接跳过（只补空缺日，不覆盖已有记录）；
+    /// 5. 结果按日期升序。
     nonisolated static func planImport(samples: [HealthWeightSample], existing: [WeightItem],
                                        userID: Int) -> [HealthWeightSample] {
+        let today = LedgerDate.today()
         var latestByDay: [String: HealthWeightSample] = [:]
         for sample in samples where !sample.isFromSelf {
+            guard sample.recordedOn <= today else { continue }
             if let current = latestByDay[sample.recordedOn], current.date >= sample.date { continue }
             latestByDay[sample.recordedOn] = sample
         }

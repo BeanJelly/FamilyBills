@@ -57,6 +57,7 @@ import SwiftUI
             .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel("选择月份")
+            .accessibilityValue(labelText)
 
             stepButton("chevron.right", label: "下个月") {
                 month = LedgerDate.shiftMonth(month, 1)
@@ -72,7 +73,8 @@ import SwiftUI
             Image(systemName: systemImage)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.text)
-                .frame(minWidth: 36, minHeight: 38)
+                // HIG 最小触控目标 44×44
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -143,10 +145,11 @@ import SwiftUI
         return String(year) + "-" + numberText
     }
 
-    /// 当前年 - 10 … 当前年；选中的年不在范围内时追加，保证 Picker 能显示当前选择
+    /// 当前年 - 10 … 当前年（允许未来月时到当前年 + 1，跨年前后都能翻）；
+    /// 选中的年不在范围内时追加，保证 Picker 能显示当前选择
     private var availableYears: [Int] {
         let current = LedgerDate.currentYear()
-        var years = Array((current - 10)...current)
+        var years = Array((current - 10)...(allowFuture ? current + 1 : current))
         let selected = LedgerDate.year(of: month)
         if !years.contains(selected) {
             years.append(selected)

@@ -14,17 +14,31 @@ final class TokenManagerModel {
     var isLoading = false
     var loadError = ""
     var isGenerating = false
+    /// 正在撤销的 Token id（非 nil = 撤销进行中，禁止并发第二笔）
+    private(set) var revokingID: Int?
     var copied = false
     var successTick = 0
     var errorTick = 0
 
+    /// 竞态守卫：旧一轮 load 不覆盖新一轮结果
+    @ObservationIgnored private var generation = 0
+
     @MainActor func load(_ app: AppModel) async {
+        generation += 1
+        let request = generation
         isLoading = true
         loadError = ""
-        defer { isLoading = false }
+        defer {
+            if request == generation {
+                isLoading = false
+            }
+        }
         do {
-            tokens = try await app.services.tokens.list()
+            let list = try await app.services.tokens.list()
+            guard request == generation else { return }
+            tokens = list
         } catch {
+            guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)
             errorTick += 1
@@ -57,6 +71,9 @@ final class TokenManagerModel {
     }
 
     @MainActor func revoke(_ app: AppModel, _ token: TokenRow) async {
+        guard revokingID == nil else { return }
+        revokingID = token.id
+        defer { revokingID = nil }
         do {
             try await app.services.tokens.revoke(id: token.id)
             app.toast.success("已撤销")
@@ -207,20 +224,26 @@ struct TokenManagerView: View {
 
     @ViewBuilder
     private var contentRows: some View {
-        if !model.loadError.isEmpty {
-            ErrorBanner(message: model.loadError,
-                        actionTitle: "重新加载",
-                        action: {
-                            Task { await model.load(app) }
-                        })
-        } else if model.isLoading && model.tokens.isEmpty {
+        if model.isLoading && model.tokens.isEmpty && model.loadError.isEmpty {
             SkeletonListView(rows: 2)
         } else if model.tokens.isEmpty {
-            Text("还没有 Token。生成后可在 iPhone 快捷指令中使用，配置方法见使用帮助。")
-                .font(.footnote)
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if !model.loadError.isEmpty {
+                ErrorBanner(message: model.loadError,
+                            actionTitle: "重新加载",
+                            action: {
+                                Task { await model.load(app) }
+                            })
+            } else {
+                Text("还没有 Token。生成后可在 iPhone 快捷指令中使用，配置方法见使用帮助。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } else {
+            // 有列表时错误以提示条叠加在列表上方，不再整段替换掉列表
+            if !model.loadError.isEmpty {
+                ErrorBanner(message: model.loadError)
+            }
             ForEach(model.tokens) { token in
                 tokenRow(token)
             }
@@ -245,13 +268,21 @@ struct TokenManagerView: View {
             Button {
                 revokeTarget = token
             } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                if model.revokingID == token.id {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                } else {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.danger)
+            .disabled(model.revokingID != nil)
             .accessibilityLabel("撤销 Token")
         }
         .padding(.vertical, 2)

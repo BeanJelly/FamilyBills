@@ -23,14 +23,23 @@ private func chatFileSize(_ bytes: Int) -> String {
     return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
 }
 
+/// 附件网络加载闭包（带 Cookie 的 chat.attachmentContent / downloadAttachment）：
+/// 由列表层注入，行内不再持有 AppModel，长列表逐行渲染不再逐一解析环境
+typealias ChatAttachmentContentLoader = (_ id: String, _ user: Int, _ thumb: Bool) async throws -> Data
+typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> DownloadedFile
+
 /// 消息气泡内的附件列表：纯图片模式（瘦身缩略图）/ 常规模式（图片缩略图 / 视频 / 其它文件）
 @MainActor struct ChatAttachmentsView: View {
-    @Environment(AppModel.self) private var app
     let files: [ChatAttachment]
     /// 纯图片消息：直接 18pt 圆角缩略图，全部加载失败才回退文件行
     let pureImage: Bool
     /// 放在主色气泡上时文字 / 图标用 onPrimary
     let onPrimarySurface: Bool
+    /// 当前用户 id（附件缓存 key 的一部分；列表层从 ChatStore 传入标量）
+    let userId: Int
+    let loadContent: ChatAttachmentContentLoader
+    /// 附件下载到临时文件（系统分享用）
+    let onDownload: ChatAttachmentDownloader
     let onPreview: (ChatAttachment) -> Void
 
     @State private var downloaded: [String: URL] = [:]
@@ -81,7 +90,8 @@ private func chatFileSize(_ bytes: Int) -> String {
             } label: {
                 ChatImageThumbnail(
                     attachment: file,
-                    user: app.chat.userId ?? 0,
+                    user: userId,
+                    loadContent: loadContent,
                     onFailed: {
                         failedImageIDs.insert(file.id)
                     })
@@ -121,13 +131,18 @@ private func chatFileSize(_ bytes: Int) -> String {
         } label: {
             ChatImageThumbnail(
                 attachment: file,
-                user: app.chat.userId ?? 0,
+                user: userId,
+                loadContent: loadContent,
                 onFailed: {
                     failedImageIDs.insert(file.id)
                 })
                 .frame(maxWidth: .infinity)
                 .frame(height: 170)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                // 原图按高填进 170pt 定高后横向会溢出，clipShape 之外再显式裁掉；
+                // contentShape 把点按区收回圆角矩形，圆角外误触不再开预览
+                .clipped()
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(Theme.borderLight, lineWidth: 1)
@@ -168,7 +183,7 @@ private func chatFileSize(_ bytes: Int) -> String {
         } label: {
             Text("查看")
                 .font(.caption2)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
         }
@@ -182,7 +197,7 @@ private func chatFileSize(_ bytes: Int) -> String {
             ShareLink(item: url) {
                 Text("分享")
                     .font(.caption2)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                     .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
             }
@@ -192,7 +207,7 @@ private func chatFileSize(_ bytes: Int) -> String {
             } label: {
                 Text(downloadingID == file.id ? "下载中" : "下载")
                     .font(.caption2)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                     .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
             }
@@ -203,11 +218,11 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 
     private func download(_ file: ChatAttachment) async {
-        guard downloadingID == nil, let user = app.chat.userId else { return }
+        guard downloadingID == nil else { return }
         downloadingID = file.id
         downloadError = ""
         do {
-            let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
+            let downloadedFile = try await onDownload(file)
             downloaded[file.id] = try await Self.writeDownloadInBackground(downloadedFile)
         } catch {
             if (error as? APIError)?.isCancelled != true {
@@ -242,13 +257,18 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 }
 
-/// 图片缩略图：缩略图 → 原图 → 失败占位（同样走带 Cookie 的 chat.attachmentContent）
+/// 图片缩略图：缩略图 → 原图 → 失败占位（同样走带 Cookie 的 chat.attachmentContent）。
+/// 原图统一压到 ≤600px 再进缓存与显示：几百 KB 的 JPEG 全量解码要占几十 MB 位图内存，
+/// 列表里几十张原图一滚就是上边界压力
 @MainActor struct ChatImageThumbnail: View {
-    @Environment(AppModel.self) private var app
     let attachment: ChatAttachment
     let user: Int
+    let loadContent: ChatAttachmentContentLoader
     /// 两级都失败时回给宿主（文件行出现「查看」）
     let onFailed: () -> Void
+
+    /// 原图缓存 / 显示的收边尺寸（pt ≈ px @2x 显示可以接受）
+    static let fullImageMaxPixel: CGFloat = 600
 
     private enum Stage {
         case thumb
@@ -258,6 +278,17 @@ private func chatFileSize(_ bytes: Int) -> String {
 
     @State private var image: UIImage?
     @State private var stage = Stage.thumb
+
+    init(attachment: ChatAttachment, user: Int, loadContent: @escaping ChatAttachmentContentLoader,
+         onFailed: @escaping () -> Void) {
+        self.attachment = attachment
+        self.user = user
+        self.loadContent = loadContent
+        self.onFailed = onFailed
+        // 规则 18：滚动复用时命中缓存立即出图，不再闪一帧进度圈
+        _image = State(initialValue: ChatThumbnailCache.image(
+            attachment.id + "-" + String(user) + "-thumb"))
+    }
 
     var body: some View {
         ZStack {
@@ -285,18 +316,22 @@ private func chatFileSize(_ bytes: Int) -> String {
     }
 
     private func load() async {
+        let key = taskKey
         // 命中缓存直接显示：滚动列表时同一张缩略图不再重复下载 + 解码
-        if let cached = ChatThumbnailCache.image(taskKey) {
+        if let cached = ChatThumbnailCache.image(key) {
             image = cached
             return
         }
         image = nil
         do {
-            let data = try await app.services.chat.attachmentContent(
-                id: attachment.id, user: user, thumb: stage == .thumb)
-            // 解码（含位图准备）在后台做，大图不再卡主线程
-            if let decoded = await ImageCompression.decodeInBackground(data) {
-                ChatThumbnailCache.store(decoded, key: taskKey)
+            let data = try await loadContent(attachment.id, user, stage == .thumb)
+            // 解码（含位图准备）在后台做，大图不再卡主线程；原图先压到 ≤600px 再进缓存
+            if let decoded = await Self.downsampledImageInBackground(
+                data, maxPixelSize: Self.fullImageMaxPixel) {
+                ChatThumbnailCache.store(decoded, key: key)
+                image = decoded
+            } else if let decoded = await ImageCompression.decodeInBackground(data) {
+                ChatThumbnailCache.store(decoded, key: key)
                 image = decoded
             } else {
                 advanceStage()
@@ -316,6 +351,22 @@ private func chatFileSize(_ bytes: Int) -> String {
         } else {
             stage = .failed
         }
+    }
+
+    /// ImageIO 直接出限定尺寸的位图（几 MB 的原图不全量解码，Rule 12）；失败返回 nil 走整图解码回退
+    nonisolated static func downsampledImageInBackground(_ data: Data,
+                                                         maxPixelSize: CGFloat) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 }
 
@@ -351,24 +402,10 @@ private func chatFileSize(_ bytes: Int) -> String {
             return
         }
         image = nil
-        guard let decoded = await Self.thumbnailInBackground(fileData) else { return }
+        guard let decoded = await ChatImageThumbnail.downsampledImageInBackground(
+            fileData, maxPixelSize: 128) else { return }
         ChatThumbnailCache.store(decoded, key: key)
         image = decoded
-    }
-
-    /// 小尺寸缩略图用 ImageIO 直接出图（几 MB 的原图不全量解码，Rule 12）
-    nonisolated private static func thumbnailInBackground(_ data: Data) async -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceThumbnailMaxPixelSize: 128,
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else {
-            return nil
-        }
-        return UIImage(cgImage: cgImage)
     }
 }
 
@@ -487,11 +524,12 @@ private func chatFileSize(_ bytes: Int) -> String {
             .overlay(
                 Circle().strokeBorder(Theme.borderLight, lineWidth: 0.5)
             )
-            .frame(width: 32, height: 32)
+            // 视觉 20pt、点按区 44×44：横向滚动条里删错附件代价高
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(x: 8, y: -8)
+        .offset(x: 10, y: -10)
         .accessibilityLabel("移除附件" + draft.fileName)
     }
 

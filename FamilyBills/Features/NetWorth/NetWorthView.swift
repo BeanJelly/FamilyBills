@@ -111,6 +111,8 @@ struct NetWorthView: View {
     @Environment(AppModel.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 34
     @State private var model = NetWorthModel()
+    /// 走势图点按 / 拖动的 x 选区（点序号）；nil = 未选中
+    @State private var trendSelection: Double?
 
     var body: some View {
         ScrollView {
@@ -207,15 +209,56 @@ struct NetWorthView: View {
         return PanelCard(title: "近 12 个月走势", caption: "每月末时点的资产、负债与净资产") {
             VStack(alignment: .leading, spacing: 12) {
                 trendLegend
-                trendChart(points)
-                    .padding(.trailing, 4)
-                // 折叠表格单独成视图、展开状态自己持有：展开 / 收起不再重算整张 Chart
-                NetWorthHistoryTable(points: points)
+                if points.isEmpty {
+                    // 没有历史时不再留一段 220pt 空图：给一句有出路的说明
+                    Text("近 12 个月还没有账目。开始记账后，这里会按月回放资产、负债与净资产曲线。")
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 20)
+                } else {
+                    trendChart(points)
+                        .padding(.trailing, 4)
+                    // 点按 / 拖动图表时的读出条（无选中则不占位）
+                    if let selection = trendSelection,
+                       points.indices.contains(Int(selection.rounded())) {
+                        trendReadout(points[Int(selection.rounded())])
+                    }
+                    // 折叠表格单独成视图、展开状态自己持有：展开 / 收起不再重算整张 Chart
+                    NetWorthHistoryTable(points: points)
+                }
                 Text("历史曲线按当前有效账目回放：删除或修改历史账目、账户「对账」校准，都会按新口径刷新历史。")
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// 选中月的读出条：金额逐个脱敏，月份与标签保持可读
+    private func trendReadout(_ point: NetWorthTrendPoint) -> some View {
+        HStack(spacing: 10) {
+            Text(point.label)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+            Spacer(minLength: 8)
+            Text("资产 " + Money.compact(point.assets))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(Theme.income)
+                .privacyRedacted()
+            Text("负债 " + Money.compact(point.liabilities))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(Theme.danger)
+                .privacyRedacted()
+            Text("净 " + Money.signed(point.net))
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+                .privacyRedacted()
         }
     }
 
@@ -328,6 +371,8 @@ struct NetWorthView: View {
             }
         }
         .frame(height: 220)
+        // 点按 / 拖动读出选中月的资产 / 负债 / 净资产（读出条在 trendPanel 内）
+        .chartXSelection(value: $trendSelection)
     }
 
     // MARK: - 账户构成
@@ -370,13 +415,18 @@ struct NetWorthView: View {
                     .foregroundColor(Theme.text)
                     .lineLimit(1)
                 if account.type == .credit {
+                    // 长账户名优先截断：标签与余额不再被挤压换行
                     StatusChip("信用卡", background: Theme.creditTagBackground, foreground: Theme.creditTag)
+                        .fixedSize()
                 }
             }
             Spacer(minLength: 8)
             // 打码只落在余额单元格：账户名与「信用卡」标签保持可读
             accountBalanceText(account)
                 .privacyRedacted()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
@@ -432,7 +482,8 @@ private struct NetWorthHistoryTable: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("月份").frame(width: 64, alignment: .leading)
+            // minWidth 代替固定宽：大字号下月份不截断，金额列相应收窄
+            Text("月份").frame(minWidth: 64, alignment: .leading)
             Text("资产").frame(maxWidth: .infinity, alignment: .trailing)
             Text("负债").frame(maxWidth: .infinity, alignment: .trailing)
             Text("净资产").frame(maxWidth: .infinity, alignment: .trailing)
@@ -443,19 +494,19 @@ private struct NetWorthHistoryTable: View {
     /// 打码只落在三个金额格：月份列保持可读
     private func row(_ point: NetWorthTrendPoint) -> some View {
         HStack(spacing: 8) {
-            Text(point.month).frame(width: 64, alignment: .leading)
+            Text(point.month).frame(minWidth: 64, alignment: .leading)
             // 金额列单行 + 允许缩字：大额月份在窄屏不换行挤压表格
-            Text("¥" + Money.format(point.assets))
+            Text(Money.signed(point.assets))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .privacyRedacted()
-            Text("¥" + Money.format(point.liabilities))
+            Text(Money.signed(point.liabilities))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .privacyRedacted()
-            Text("¥" + Money.format(point.net))
+            Text(Money.signed(point.net))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)

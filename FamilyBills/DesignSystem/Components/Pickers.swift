@@ -119,6 +119,9 @@ import SwiftUI
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Theme.insetBackground)
                 )
+                // 视觉框比 44pt 矮：外扩命中区域，保证触控目标达标（外观不变）
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .frame(minHeight: 44)
     }
@@ -145,9 +148,14 @@ import SwiftUI
                 DatePicker(title, selection: date, in: range,
                            displayedComponents: .date)
                     .labelsHidden()
+                    // 紧凑样式自身的可点区域偏小：撑满整行高度并外扩命中区域
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             } else {
                 DatePicker(title, selection: date, displayedComponents: .date)
                     .labelsHidden()
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
         .frame(minHeight: 44)
@@ -170,7 +178,7 @@ import SwiftUI
             Text(title)
                 .foregroundColor(Theme.text)
             Spacer(minLength: 12)
-            DatePicker("", selection: $date, displayedComponents: .hourAndMinute)
+            DatePicker(title, selection: $date, displayedComponents: .hourAndMinute)
                 .labelsHidden()
         }
         .frame(minHeight: 44)

@@ -129,7 +129,16 @@ final class ChatStore {
     private(set) var initialized = false
     /// 面板内联错误条；附件选择失败等本地错误由视图直接写入（Web 端 chat.error = …）
     var error = ""
+    /// 当前 error 是否来自同步 / 翻页路径：只有这类错误才允许被成功的轮询清掉，
+    /// 附件选择失败、本地校验提示等用户刚触发的错误不能被后台轮询悄悄抹掉
+    @ObservationIgnored private var errorIsSync = false
     private(set) var connection: ChatConnection = .connecting
+
+    /// 同步 / 翻页路径统一写错误：记录来源，轮询成功时据此判断能否清除
+    private func setSyncError(_ message: String) {
+        error = message
+        errorIsSync = true
+    }
     /// 拉取游标：只被状态机内部读写，不驱动 UI
     @ObservationIgnored private(set) var through = ChatSeq.zero
     private(set) var firstUnread: String?
@@ -269,6 +278,7 @@ final class ChatStore {
         followingLatest = true
         unread = 0
         error = ""
+        errorIsSync = false
     }
 
     /// 回到前台：重连并同步
@@ -410,7 +420,11 @@ final class ChatStore {
                 if open {
                     refreshAttachmentConfig()
                 }
-                error = ""
+                // 只清同步类错误：用户刚触发的本地错误（附件、校验）保持可见
+                if errorIsSync {
+                    error = ""
+                    errorIsSync = false
+                }
                 if open && initialized && !isLoading && !hasNewer
                     && ChatSeq.compare(next.lastSeq, through) > 0 {
                     if messages.count >= ChatWindowState.maxChatMessages && !followingLatest {
@@ -421,7 +435,7 @@ final class ChatStore {
                 }
             } catch {
                 guard rev == generation else { return }
-                self.error = APIError.message(error)
+                setSyncError(APIError.message(error))
                 if (error as? APIError)?.code == "CHAT_IDENTITY_CHANGED" {
                     Task { [weak self] in
                         try? await self?.session.refresh()
@@ -437,10 +451,10 @@ final class ChatStore {
     func loadInitial(_ app: AppModel) async {
         guard let userId, !isLoading else { return }
         let rev = generation
-        viewRevision += 1
         let range = viewRevision
         isLoading = true
         error = ""
+        errorIsSync = false
         isLoadingOlder = false
         isLoadingNewer = false
         seen.removeAll()
@@ -469,6 +483,9 @@ final class ChatStore {
                 ? ChatSeq.compare(snapshot.lastReadSeq, ChatSeq.zero) > 0
                 : page.hasMore
             initialized = true
+            // 新窗口整体就绪后再递增 viewRevision：滚动锚点只随完整数据重建一次，
+            // 不会在加载中途先把锚点打掉造成列表闪跳
+            viewRevision += 1
             // 快照与翻页之间落库的消息：在途同步挂一个「再跑一轮」，否则立刻补一次
             if syncTask != nil {
                 syncAgain = true
@@ -479,7 +496,7 @@ final class ChatStore {
             }
         } catch {
             if rev == generation {
-                self.error = APIError.message(error)
+                setSyncError(APIError.message(error))
             }
         }
     }
@@ -503,7 +520,7 @@ final class ChatStore {
             hasOlder = page.hasMore
         } catch {
             if rev == generation {
-                self.error = APIError.message(error)
+                setSyncError(APIError.message(error))
             }
         }
     }
@@ -544,7 +561,7 @@ final class ChatStore {
             loaded = true
         } catch {
             if rev == generation {
-                self.error = APIError.message(error)
+                setSyncError(APIError.message(error))
             }
         }
     }
@@ -672,6 +689,7 @@ final class ChatStore {
             guard rev == generation else { return }
             merge([saved])
             error = ""
+            errorIsSync = false
             Task { [weak self] in
                 await self?.synchronizeNow()
             }
@@ -682,7 +700,7 @@ final class ChatStore {
                 if let index = pendingIndex(of: item.clientMessageId) {
                     pending[index].status = .failed
                 }
-                self.error = "登录账号已变更，正在重新同步"
+                setSyncError("登录账号已变更，正在重新同步")
                 Task { [weak self] in
                     try? await self?.session.refresh()
                 }

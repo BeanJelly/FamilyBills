@@ -11,6 +11,7 @@ final class BudgetYearlyModel {
     var draft = ""
     private(set) var isBusy = false
     var successTick = 0
+    var errorTick = 0
 
     @ObservationIgnored private let year = LedgerDate.currentYear()
 
@@ -35,11 +36,12 @@ final class BudgetYearlyModel {
         draft = ""
     }
 
-    /// 年度预算允许 0（留空才清除），上限 99,999,999.99
+    /// 年度预算允许 0（留空才清除），格式与上限规则同 Money（≤ 99,999,999.99）
     private func isValidDraft(_ text: String) -> Bool {
         guard text.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil,
-              let value = Money.parse(text) else { return false }
-        return value <= Decimal(string: Money.maxText) ?? 0
+              let value = Money.parse(text),
+              let limit = Decimal(string: Money.maxText) else { return false }
+        return value >= 0 && value <= limit
     }
 
     /// YTD 进度百分比（total 未设 / ≤ 0 → nil）
@@ -60,6 +62,7 @@ final class BudgetYearlyModel {
         let clean = draft.trimmingCharacters(in: .whitespaces)
         if !clean.isEmpty && !isValidDraft(clean) {
             app.toast.show("年度预算须为 0–99,999,999.99 的数字")
+            errorTick += 1
             return
         }
         isBusy = true
@@ -76,6 +79,7 @@ final class BudgetYearlyModel {
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
+            errorTick += 1
         }
     }
 }
@@ -126,6 +130,7 @@ struct BudgetYearlyCard: View {
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)
+        .sensoryFeedback(.error, trigger: model.errorTick)
     }
 
     // MARK: - 编辑行（留空清除）
@@ -174,14 +179,9 @@ struct BudgetYearlyCard: View {
     private func display(_ total: Decimal) -> some View {
         let pct = model.pct
         let over = (pct ?? 0) >= 100
-        let pctText = pct.map { "（" + String($0) + "%）" } ?? ""
+        let ratioText = pct.map { "（" + String($0) + "%）" } ?? ""
         return VStack(alignment: .leading, spacing: 8) {
-            (Text("年预算 ").foregroundColor(Theme.textSecondary)
-                + Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
-                + Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
-                + Text("¥" + Money.format(model.data?.spentYtd ?? 0))
-                    .foregroundColor(over ? Theme.danger : Theme.textHeading)
-                + Text(pctText).foregroundColor(Theme.textSecondary))
+            Text("\(Text("年预算 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading))\(Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(model.data?.spentYtd ?? 0)).foregroundColor(over ? Theme.danger : Theme.textHeading))\(Text(ratioText).foregroundColor(Theme.textSecondary))")
                 .font(.footnote)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)

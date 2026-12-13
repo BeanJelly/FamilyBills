@@ -377,6 +377,9 @@ struct BudgetSettingsView: View {
                     Capsule().strokeBorder(active ? Theme.primary : Theme.border, lineWidth: 1)
                 )
                 .foregroundStyle(active ? Theme.primary : Theme.textSecondary)
+                // 命中区拉到 44pt 高，视觉胶囊保持紧凑
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(model.isSaving || model.isLoading)
@@ -396,13 +399,10 @@ struct BudgetSettingsView: View {
     // MARK: - 上月结转
 
     private var carryBanner: some View {
-        (Text("上月结转 ").foregroundColor(Theme.textSecondary)
-            + Text("+¥" + Money.format(model.carryIn)).fontWeight(.semibold).foregroundColor(Theme.primary)
-            + Text("，本月可用 ").foregroundColor(Theme.textSecondary)
-            + Text("¥" + Money.format(model.carryIn + (Money.parse(model.total) ?? 0)))
-                .fontWeight(.semibold).foregroundColor(Theme.primary)
-            + Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))
-            // Text 与 Text 用 + 拼接时中间不能插 View 修饰符，所以整句一起打码
+        // iOS 26 起弃用 Text + Text 拼接：整句合成单条 Text 插值；
+        // 内层显式 .font 的段落不受外层 .font(.footnote) 影响
+        let available = model.carryIn + (Money.parse(model.total) ?? 0)
+        return Text("\(Text("上月结转 ").foregroundColor(Theme.textSecondary))\(Text("+¥" + Money.format(model.carryIn)).font(.footnote.weight(.semibold)).foregroundColor(Theme.primary))\(Text("，本月可用 ").foregroundColor(Theme.textSecondary))\(Text("¥" + Money.format(available)).font(.footnote.weight(.semibold)).foregroundColor(Theme.primary))\(Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary))")
             .privacyRedacted()
             .font(.footnote)
             .monospacedDigit()
@@ -542,7 +542,8 @@ struct BudgetSettingsView: View {
 
     private var addRow: some View {
         @Bindable var model = model
-        return HStack(spacing: 10) {
+        // 两行布局：375pt 下一行塞不下 选择分类 + 金额 + 两个按钮
+        return VStack(alignment: .leading, spacing: 10) {
             Picker("选择分类", selection: newCategorySentinel) {
                 Text("选择分类").tag(0)
                 ForEach(app.session.categories(of: .expense)) { category in
@@ -550,42 +551,46 @@ struct BudgetSettingsView: View {
                 }
             }
             .pickerStyle(.menu)
-            TextField("0", text: $model.newCategoryAmount)
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-                .keyboardType(.decimalPad)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .fill(Theme.insetBackground)
-                )
-                .frame(maxWidth: 120)
-                .accessibilityLabel("新分类预算金额")
-            Button {
-                model.addCategoryBudget()
-            } label: {
-                Label("确定", systemImage: "checkmark")
-                    .font(.footnote.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 10) {
+                TextField("0", text: $model.newCategoryAmount)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .keyboardType(.decimalPad)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.chipRadius)
+                            .fill(Theme.insetBackground)
+                    )
+                    .frame(maxWidth: 120)
+                    .accessibilityLabel("新分类预算金额")
+                Spacer(minLength: 0)
+                Button {
+                    model.addCategoryBudget()
+                } label: {
+                    Label("确定", systemImage: "checkmark")
+                        .font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.primary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .disabled(model.isSaving)
+                Button {
+                    model.addingCategory = false
+                    model.newCategoryID = nil
+                    model.newCategoryAmount = ""
+                    model.formError = ""
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textMuted)
+                .accessibilityLabel("取消添加分类预算")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.primary)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .disabled(model.isSaving)
-            Button {
-                model.addingCategory = false
-                model.newCategoryID = nil
-                model.newCategoryAmount = ""
-                model.formError = ""
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.textMuted)
-            .accessibilityLabel("取消添加分类预算")
         }
     }
 

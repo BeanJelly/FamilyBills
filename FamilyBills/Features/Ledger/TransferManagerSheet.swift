@@ -26,6 +26,14 @@ final class TransferManagerModel {
     private(set) var errorTick = 0
 
     @ObservationIgnored private var generation = 0
+    /// 删除成功后由 dataChanged 引发的 revision 变化：本地已同步，跳过一次整表重载（保持列表位置）
+    @ObservationIgnored private var suppressRevisionReload = false
+
+    /// 供视图查询并复位：true = 本次 revision 变化来自本页自身的删除
+    @MainActor func consumeSuppressedRevisionReload() -> Bool {
+        defer { suppressRevisionReload = false }
+        return suppressRevisionReload
+    }
 
     init(month: String, start: String, end: String) {
         self.month = month
@@ -111,6 +119,12 @@ final class TransferManagerModel {
             try await app.services.accounts.deleteTransfer(id: transfer.id, version: transfer.version)
             app.toast.success("已删除")
             successTick += 1
+            // 本地同步移除并修正计数 / 汇总，并跳过 revision 触发的整表重载：
+            // 重载会把分页打回第一页，列表位置随之跳走
+            transfers.removeAll { $0.id == transfer.id }
+            total = max(0, total - 1)
+            totalAmount = max(0, totalAmount - transfer.amount)
+            suppressRevisionReload = true
             app.dataChanged()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -184,6 +198,10 @@ final class TransferManagerModel {
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
         .task(id: app.revision) {
+            if model.consumeSuppressedRevisionReload() {
+                // 本次变化来自本页删除：列表已在本地同步，整表重载只会让滚动位置跳回第一页
+                return
+            }
             await model.load(app)
             await model.checkAccounts(app)
         }
@@ -261,7 +279,7 @@ final class TransferManagerModel {
                     } label: {
                         Label("去设置添加账户", systemImage: "wallet.pass")
                             .font(.footnote.weight(.semibold))
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -273,7 +291,8 @@ final class TransferManagerModel {
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if model.activeAccountCount == nil || (model.activeAccountCount ?? 0) >= 2 {
+            // 与右上角「+」的可用条件保持一致：账户数未确认或不足两个时不给入口
+            if !model.isLoading, (model.activeAccountCount ?? 0) >= 2 {
                 Button {
                     app.sheets.replace(with: .editor(.newTransfer(nil)))
                 } label: {
@@ -447,7 +466,12 @@ final class TransferManagerModel {
 
     private var deleteMessage: String {
         guard let item = pendingDelete else { return "" }
-        return item.occurredOn + " · " + item.outAccountName + " → " + item.inAccountName
-            + " ¥" + Money.format(item.amount) + "\n删除后两个账户的余额会相应回退。"
+        var text = item.occurredOn + " · " + item.outAccountName + " → " + item.inAccountName
+        // 隐私模式下不回显金额
+        if !app.settings.privacyOn {
+            text += " ¥" + Money.format(item.amount)
+        }
+        text += "\n删除后两个账户的余额会相应回退。"
+        return text
     }
 }

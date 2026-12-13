@@ -74,7 +74,8 @@ struct ReportRankRow: Identifiable {
     let index: Int
     let category: ReportData.TopCategory
 
-    var id: String { category.name }
+    /// 同名分类可并存：拼上序号保证 id 唯一，避免 ForEach 复用错行
+    var id: String { category.name + "#" + String(index) }
 }
 
 /// 成员贡献行（序号 + 成员）
@@ -82,7 +83,8 @@ struct ReportMemberRow: Identifiable {
     let index: Int
     let member: ReportData.MemberSummary
 
-    var id: String { member.nickname }
+    /// 成员可重名：拼上序号保证 id 唯一
+    var id: String { member.nickname + "#" + String(index) }
 }
 
 @MainActor
@@ -97,6 +99,10 @@ final class ReportModel {
     private(set) var statementsEnabled = false
     private(set) var statements: [StatementRow] = []
     private(set) var isSharing = false
+    /// 首次加载已发起：骨架态借它覆盖「进场第一帧」，避免骨架与错误态之间的空白闪帧
+    private(set) var hasAttemptedLoad = false
+    /// 分享成功计数（驱动触感反馈）
+    var shareTick = 0
     var sharedFile: ReportShareFile?
 
     // —— 派生缓存（数据 / 对账单到达时重建一次，渲染不再逐帧拼 12 个月）——
@@ -115,6 +121,7 @@ final class ReportModel {
     }
 
     func load(_ app: AppModel) async {
+        hasAttemptedLoad = true
         isLoading = true
         loadError = ""
         defer { isLoading = false }
@@ -154,6 +161,7 @@ final class ReportModel {
         defer { isSharing = false }
         if let url = await ReportCardRenderer.render(report: report, year: year) {
             sharedFile = ReportShareFile(fileName: "小家账本_\(String(year))年度账单.png", url: url)
+            shareTick += 1
         } else {
             app.toast.show("当前设备无法生成图片")
         }
@@ -221,7 +229,7 @@ struct ReportView: View {
         @Bindable var model = model
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
-                if model.isLoading && model.data == nil {
+                if (!model.hasAttemptedLoad || model.isLoading) && model.data == nil {
                     SkeletonListView(rows: 6)
                         .cardSurface()
                 } else if !model.loadError.isEmpty && model.data == nil {
@@ -243,7 +251,9 @@ struct ReportView: View {
                     if model.statementsEnabled && !model.statements.isEmpty {
                         statementsPanel
                     }
-                    membersPanel(data.members)
+                    if !data.members.isEmpty {
+                        membersPanel(data.members)
+                    }
                     funFactsPanel(data)
                     footer
                 }
@@ -263,11 +273,16 @@ struct ReportView: View {
             await model.load(app)
             await model.prepareStatements(app)
         }
-        .refreshable { await model.load(app) }
+        .refreshable {
+            await model.load(app)
+            // 下拉刷新同样补拉对账状态，开关切换 / 新对账单都能跟上
+            await model.prepareStatements(app)
+        }
         .contentMargins(.bottom, 96, for: .scrollContent)
         .sheet(item: $model.sharedFile) { file in
             ReportShareSheet(file: file)
         }
+        .sensoryFeedback(.success, trigger: model.shareTick)
     }
 
     // MARK: - 分享入口
@@ -360,6 +375,8 @@ struct ReportView: View {
             .privacyRedacted()
             .font(.caption)
             .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
@@ -464,7 +481,12 @@ struct ReportView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(bar.month) + "月支出 ¥" + Money.format(bar.expense) + (isPeak ? "，全年最高" : ""))
+        // 隐私模式下读屏只报「有无支出 / 是否最高」，金额不进无障碍标签
+        .accessibilityLabel(app.settings.privacyOn
+            ? (bar.expense > 0
+               ? String(bar.month) + "月有支出" + (isPeak ? "，全年最高" : "")
+               : String(bar.month) + "月没有支出")
+            : String(bar.month) + "月支出 ¥" + Money.format(bar.expense) + (isPeak ? "，全年最高" : ""))
     }
 
     // MARK: - 钱花在哪里（TOP5）
@@ -519,11 +541,11 @@ struct ReportView: View {
                 }
                 Spacer(minLength: 8)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    // 行级已有 .privacyRedacted()，容器级会覆盖全部后代文本，这里不再重复
                     Text("¥" + Money.format(category.amount))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.textHeading)
+                        .privacyRedacted()
                     Text(String(category.count) + " 笔")
                         .font(.caption2)
                         .monospacedDigit()
@@ -533,7 +555,7 @@ struct ReportView: View {
             ProgressBar(progress: relativeRatio(category.amount, topAmount),
                         tint: Theme.categoryColor(category.color), height: 6)
         }
-        .privacyRedacted()
+        // 金额已单独脱敏：分类名与笔数保持可读
         .accessibilityElement(children: .combine)
     }
 
@@ -566,7 +588,7 @@ struct ReportView: View {
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
-                if let row = cell.row {
+                if cell.row != nil {
                     if cell.isClosed {
                         Image(systemName: "checkmark")
                             .font(.caption2.weight(.bold))
@@ -586,6 +608,8 @@ struct ReportView: View {
                         .foregroundColor(Theme.textFaint)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(6)
             .frame(maxWidth: .infinity, minHeight: 62)
             .background(
@@ -601,7 +625,7 @@ struct ReportView: View {
         }
         .buttonStyle(.plain)
         .disabled(cell.row == nil)
-        .privacyRedacted()
+        // 格子只有月份与确认状态、无金额：隐私模式不再整格打码
         .accessibilityLabel(cell.row == nil
                             ? String(cell.month) + " 月没有对账单"
                             : String(cell.month) + " 月对账单，" + (cell.isClosed ? "已对清" : "待确认 " + (cell.confirmedText ?? "")))
@@ -630,11 +654,11 @@ struct ReportView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.textHeading)
                     .lineLimit(1)
-                // 行级已有 .privacyRedacted()，容器级会覆盖全部后代文本，这里不再重复
                 Text("支出 ¥" + Money.format(member.expense) + " · 收入 ¥" + Money.format(member.income))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
+                    .privacyRedacted()
             }
             Spacer(minLength: 8)
             Text(String(member.entryCount) + " 笔")
@@ -642,7 +666,7 @@ struct ReportView: View {
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
         }
-        .privacyRedacted()
+        // 金额行已单独脱敏：昵称与笔数保持可读
         .accessibilityElement(children: .combine)
     }
 
@@ -655,14 +679,14 @@ struct ReportView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         factView(String(data.activeDays), label: "记账天数")
                         factView(String(data.entryCount), label: "总笔数")
-                        factView("¥" + Money.format(data.avgDailyExpense), label: "日均支出")
+                        factView("¥" + Money.format(data.avgDailyExpense), label: "日均支出", redactsValue: true)
                         biggestFact(data)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 10) {
                         factView(String(data.activeDays), label: "记账天数")
                         factView(String(data.entryCount), label: "总笔数")
-                        factView("¥" + Money.format(data.avgDailyExpense), label: "日均支出")
+                        factView("¥" + Money.format(data.avgDailyExpense), label: "日均支出", redactsValue: true)
                     }
                     biggestFact(data)
                 }
@@ -675,19 +699,28 @@ struct ReportView: View {
             if let biggest = data.biggest {
                 let noteText = biggest.note.flatMap { $0.isEmpty ? nil : $0 } ?? "支出"
                 factView("¥" + Money.format(biggest.amount),
-                         label: "最大一笔：" + noteText + "（" + biggest.occurredOn + "）")
+                         label: "最大一笔：" + noteText + "（" + biggest.occurredOn + "）",
+                         redactsValue: true)
             }
         }
     }
 
-    private func factView(_ value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value)
-                .font(.title3.weight(.bold))
-                .monospacedDigit()
-                .foregroundColor(Theme.textHeading)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+    /// redactsValue：金额类数字在隐私模式下打码；天数 / 笔数不是敏感金额，保持可读
+    private func factView(_ value: String, label: String, redactsValue: Bool = false) -> some View {
+        let valueText = Text(value)
+            .font(.title3.weight(.bold))
+            .monospacedDigit()
+            .foregroundColor(Theme.textHeading)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+        return VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if redactsValue {
+                    valueText.privacyRedacted()
+                } else {
+                    valueText
+                }
+            }
             Text(label)
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
@@ -699,7 +732,6 @@ struct ReportView: View {
             RoundedRectangle(cornerRadius: Theme.chipRadius)
                 .fill(Theme.insetBackground)
         )
-        .privacyRedacted()
     }
 
     // MARK: - 页脚

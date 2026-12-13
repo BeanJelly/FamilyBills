@@ -237,6 +237,12 @@ enum NotificationPayloadBuilder {
 
     // MARK: 预算预警
 
+    /// 预算预警的 UserDefaults 去重键：按「家庭 + 月份 + 档位」，
+    /// 换家庭（结婚 / 加入新家庭）后同一月份可以重新预警
+    static func budgetSentKey(familyId: Int, month: String, level: BudgetAlertLevel) -> String {
+        NotificationKeys.budgetSentPrefix + String(familyId) + "." + month + "." + level.rawValue
+    }
+
     /// 可用预算（budget + carry）已用比例：< 80% → nil；80%–99% → .warn80；≥ 100% → .over100
     static func evaluateBudgetAlertLevel(budget: Decimal, carry: Decimal, spent: Decimal) -> BudgetAlertLevel? {
         guard budget > 0 else { return nil }
@@ -368,8 +374,23 @@ final class NotificationScheduler {
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     /// 当前挂起（未触发）的本地通知条数
     private(set) var pendingCount = 0
+    /// 排期写入串行链（多路并发触发时逐个排队，见 runSerialized）
+    @ObservationIgnored private var scheduleChain: Task<Void, Never>?
 
     init() {}
+
+    /// 排期写入串行化：回前台 / 记账 / 隐私开关 / 登出多路同时进来时，
+    /// 先等上一轮跑完再执行下一轮，避免 A 路的 removePendingNotificationRequests
+    /// 与 B 路的 add 交错，出现漏排或旧排期盖掉新排期
+    private func runSerialized(_ work: @MainActor @escaping () async -> Void) async {
+        let previous = scheduleChain
+        let task = Task {
+            await previous?.value
+            await work()
+        }
+        scheduleChain = task
+        await task.value
+    }
 
     /// authorized / 预授权 / 临时授权 都算可用
     var isAuthorized: Bool {
@@ -463,6 +484,10 @@ final class NotificationScheduler {
 
     /// 每日记账 / 每日称重：先移除旧请求再按开关重排（UNCalendarNotificationTrigger 每天循环）
     func syncDailyReminders(settings: AppSettings) async {
+        await runSerialized { await self.performSyncDailyReminders(settings: settings) }
+    }
+
+    private func performSyncDailyReminders(settings: AppSettings) async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(
             withIdentifiers: [NotificationKeys.dailyLedger, NotificationKeys.dailyWeight])
@@ -492,6 +517,10 @@ final class NotificationScheduler {
     /// 周期账单 / 信用卡还款 / 待收回：仅登录、非示例、已授权且开关开启时排期；
     /// 三笔请求并发拉取（Task { }.value，见 worker 规则 8），开关关闭或未授权时清空全部 fb.bill.*。
     func syncBillReminders(app: AppModel) async {
+        await runSerialized { await self.performSyncBillReminders(app: app) }
+    }
+
+    private func performSyncBillReminders(app: AppModel) async {
         guard app.settings.billDueReminderEnabled,
               app.session.phase == .signedIn,
               !app.demo else {
@@ -557,17 +586,26 @@ final class NotificationScheduler {
 
     // MARK: 预算预警
 
-    /// 当月净支出达到预算 80% / 100% 各触发一次：UserDefaults 按「月份 + 档位」去重，绝不刷屏。
-    /// 先查授权再记去重键——没授权时不当成「已发过」，授权后还会补上。
-    func checkBudgetAlert(month: String, budget: Decimal, carry: Decimal,
+    /// 当月净支出达到预算 80% / 100% 各触发一次：UserDefaults 按「家庭 + 月份 + 档位」去重，
+    /// 绝不刷屏。先查授权再记去重键——没授权时不当成「已发过」，授权后还会补上。
+    func checkBudgetAlert(familyId: Int, month: String, budget: Decimal, carry: Decimal,
                           spent: Decimal, settings: AppSettings) async {
+        await runSerialized {
+            await self.performCheckBudgetAlert(
+                familyId: familyId, month: month, budget: budget, carry: carry,
+                spent: spent, settings: settings)
+        }
+    }
+
+    private func performCheckBudgetAlert(familyId: Int, month: String, budget: Decimal,
+                                         carry: Decimal, spent: Decimal, settings: AppSettings) async {
         guard settings.budgetAlertEnabled else { return }
         await refreshStatus()
         guard isAuthorized else { return }
         guard let level = NotificationPayloadBuilder.evaluateBudgetAlertLevel(
             budget: budget, carry: carry, spent: spent) else { return }
         let defaults = UserDefaults.standard
-        let sentKey = NotificationKeys.budgetSentPrefix + month + "." + level.rawValue
+        let sentKey = NotificationPayloadBuilder.budgetSentKey(familyId: familyId, month: month, level: level)
         guard defaults.object(forKey: sentKey) == nil else { return }
         defaults.set(true, forKey: sentKey)
         let text = NotificationPayloadBuilder.buildBudgetContent(
@@ -593,6 +631,10 @@ final class NotificationScheduler {
 
     /// 新消息本地横幅：聊天面板开着时不发（消息已在眼前），同标识覆盖不会堆积
     func notifyIncomingChat(unreadCount: Int, settings: AppSettings) async {
+        await runSerialized { await self.performNotifyIncomingChat(unreadCount: unreadCount, settings: settings) }
+    }
+
+    private func performNotifyIncomingChat(unreadCount: Int, settings: AppSettings) async {
         guard unreadCount > 0, settings.chatNotificationEnabled else { return }
         await refreshStatus()
         guard isAuthorized else { return }
@@ -614,10 +656,17 @@ final class NotificationScheduler {
 
     // MARK: 角标
 
-    /// 主屏未读角标（iOS 17+ 现代接口；绝不用已弃用的 applicationIconBadgeNumber）
+    /// 主屏未读角标（iOS 17+ 现代接口；绝不用已弃用的 applicationIconBadgeNumber）。
+    /// 不依赖可能尚未水合的内存缓存 authorizationStatus（冷启动默认 .notDetermined）：
+    /// 直接问系统当前授权，授权了就更新角标
     func updateBadge(count: Int) async {
-        guard isAuthorized else { return }
-        try? await UNUserNotificationCenter.current().setBadgeCount(max(0, count))
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            try? await UNUserNotificationCenter.current().setBadgeCount(max(0, count))
+        default:
+            break
+        }
     }
 
     // MARK: 测试与清理
@@ -649,8 +698,13 @@ final class NotificationScheduler {
         return true
     }
 
-    /// 退出登录 / 登录过期：清空账单、预算、聊天相关的挂起与已送达通知，角标归零
+    /// 退出登录 / 登录过期：清空账单、预算、聊天相关的挂起与已送达通知，角标归零，
+    /// 并清掉预算预警的 UserDefaults 去重键（换账号后按新家庭重新判断）
     func clearAllOnSignOut() async {
+        await runSerialized { await self.performClearAllOnSignOut() }
+    }
+
+    private func performClearAllOnSignOut() async {
         let center = UNUserNotificationCenter.current()
         let prefixes = [NotificationKeys.billPrefix, NotificationKeys.budgetPrefix, NotificationKeys.chat]
         let pending = await center.pendingNotificationRequests()
@@ -663,8 +717,18 @@ final class NotificationScheduler {
             .map { notification in notification.request.identifier }
             .filter { identifier in prefixes.contains { prefix in identifier.hasPrefix(prefix) } }
         center.removeDeliveredNotifications(withIdentifiers: deliveredIDs)
-        if isAuthorized {
+        // 角标清零前直接查系统授权（内存缓存的 authorizationStatus 可能还没水合）
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
             try? await center.setBadgeCount(0)
+        default:
+            break
+        }
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(NotificationKeys.budgetSentPrefix) {
+            defaults.removeObject(forKey: key)
         }
         await refreshPendingCount()
     }

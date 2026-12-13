@@ -114,9 +114,9 @@ final class OfflineQueue {
                 let busy = (error as? APIError)?.code == "OPERATION_BUSY"
                 if status == 401 || status == 429 || status >= 500 || busy { break }
                 // 校验类 4xx（分类被删/疑似重复/字段非法等）：重放不会再成功，出队留证人工裁决。
-                // 失败卡上限保护：攒满即停止出队——剩余队列原样保留到用户处理失败卡后继续，
-                // 而不是继续出队被上限静默挤掉（那会永久丢账）
-                if newFailures.count >= OfflineQueue.maxFailures { break }
+                // 失败卡上限保护：历史失败 + 本轮新失败攒满即停止出队——剩余队列原样保留到用户
+                // 处理失败卡后继续，而不是继续出队、合并时把已有失败记录挤掉（那会永久丢账）
+                if failures.count + newFailures.count >= OfflineQueue.maxFailures { break }
                 let message = (error as? APIError)?.message ?? "同步失败"
                 newFailures.append(QueuedFailure(index: failureCounter, item: item, message: message))
                 failureCounter += 1
@@ -127,7 +127,8 @@ final class OfflineQueue {
         if !newFailures.isEmpty {
             failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
             persistFailures()
-        } else {
+        } else if synced > 0 {
+            // 出队时 removeByRequestID 已逐条落盘；没有失败也没有同步成功时不再重复写盘
             persistItems()
         }
         return ReplayResult(synced: synced, failures: newFailures)

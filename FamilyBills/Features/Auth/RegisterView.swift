@@ -27,6 +27,9 @@ import SwiftUI
         Group {
             if !featuresError.isEmpty && features == nil {
                 errorState
+            } else if features == nil {
+                // features 未就绪（注册开关 / 邀请码要求未知）：先给加载占位，不放行表单
+                loadingState
             } else if let features, !features.system.registrationOpen {
                 closedState
             } else {
@@ -87,6 +90,18 @@ import SwiftUI
                            action: {
                                Task { await loadFeatures() }
                            })
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var loadingState: some View {
+        VStack(alignment: .leading, spacing: Theme.spacing) {
+            AuthHeader()
+            Spacer(minLength: 12)
+            AsyncStateView(kind: .loading, title: "正在获取注册设置")
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -285,6 +300,19 @@ import SwiftUI
 
     private func submit() async {
         guard !busy else { return }
+        // 客户端先校验（与 JoinView 同口径），省一次必败请求
+        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedUsername.isEmpty || trimmedNickname.isEmpty || password.isEmpty || confirm.isEmpty {
+            formError = "请填写昵称、用户名和密码"
+            errorTick += 1
+            return
+        }
+        if password.count < 8 {
+            formError = "密码至少 8 位"
+            errorTick += 1
+            return
+        }
         if password != confirm {
             formError = "两次输入的密码不一致"
             errorTick += 1

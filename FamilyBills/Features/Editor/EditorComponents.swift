@@ -16,22 +16,29 @@ import SwiftUI
 
     var body: some View {
         Picker("收支类型", selection: selection) {
-            Label("支出", systemImage: "arrow.up.right").tag(EditorFormType.expense)
-            Label("收入", systemImage: "arrow.down.left").tag(EditorFormType.income)
-            Label("转账", systemImage: "arrow.left.arrow.right").tag(EditorFormType.transfer)
+            Text("支出").tag(EditorFormType.expense)
+            Text("收入").tag(EditorFormType.income)
+            Text("转账").tag(EditorFormType.transfer)
         }
         .pickerStyle(.segmented)
     }
 }
 
-/// 大号金额输入框：打开即聚焦，模板回填 / 连续记账复位后重新聚焦（focusTick）
+/// 大号金额输入框：打开即聚焦（仅全新记账），模板回填 / 连续记账复位后重新聚焦（focusTick）
 @MainActor struct AmountInputView: View {
+    @Environment(AppModel.self) private var app
     let model: EntryEditorModel
     @FocusState private var amountFocused: Bool
 
     private var title: String {
         if model.isTransfer { return "转账金额" }
         return model.type == .expense ? "支出金额" : "收入金额"
+    }
+
+    /// 只在全新记账（且没有待识别截图）时自动弹键盘：
+    /// 编辑 / 复制 / 带截图识别时抢焦点会顶起键盘挡住用户要看的内容
+    private var shouldAutoFocus: Bool {
+        model.mode == .newEntry && app.editor.pendingScreenshot == nil
     }
 
     var body: some View {
@@ -66,9 +73,15 @@ import SwiftUI
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
-        .onAppear { amountFocused = true }
+        .onAppear {
+            if shouldAutoFocus {
+                amountFocused = true
+            }
+        }
         .onChange(of: model.focusTick) { _, _ in
-            amountFocused = true
+            if shouldAutoFocus {
+                amountFocused = true
+            }
         }
     }
 }
@@ -221,9 +234,10 @@ import SwiftUI
                         Text(tag)
                             .font(.caption)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .frame(minHeight: 44)
                             .background(Capsule().fill(Theme.subtleBackground))
                             .foregroundStyle(Theme.textSecondary)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -253,7 +267,7 @@ import SwiftUI
                 }
                 .foregroundStyle(Theme.textSecondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .buttonStyle(.plain)
             if !model.detailsOpen && !model.detailSummaryChips.isEmpty {

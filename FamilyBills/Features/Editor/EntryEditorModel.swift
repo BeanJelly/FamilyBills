@@ -90,6 +90,8 @@ final class EntryEditorModel {
     var savedOnce = false
     /// 「已保存 ¥x」闪现文案（1.8 秒后清空）
     var savedFlash: String?
+    /// 闪现文案的代次：连续保存时旧定时器不再清掉新一轮文案
+    var flashToken = 0
     var markAfterSave: MarkAfterSave?
     var recognizedItems: [RecognizedItem]?
     var isRecognizing = false
@@ -553,12 +555,18 @@ final class EntryEditorModel {
         savedOnce = true
         successTick += 1
         savedFlash = "已保存 ¥" + Money.format(saved.amount)
+        flashToken += 1
+        let token = flashToken
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.8))
-            self?.savedFlash = nil
+            guard let self, self.flashToken == token else { return }
+            self.savedFlash = nil
         }
         resetForNextEntry()
-        focusTick += 1
+        // 链式标记弹层即将弹出：不再把焦点抢回金额框，键盘和弹层会互相顶
+        if markContext == nil {
+            focusTick += 1
+        }
     }
 
     @MainActor private func handleSaveFailure(_ app: AppModel, error: any Error, editing: Entry?, bodyData: Data) async {
@@ -567,7 +575,11 @@ final class EntryEditorModel {
         if apiError?.code == "DUPLICATE_SUSPECTED" {
             let existing = Array((apiError?.existing ?? []).prefix(2))
             let examples = existing.map { entry -> String in
-                entry.occurredOn + " · " + entry.categoryName + " ¥" + Money.format(entry.amount)
+                if app.settings.privacyOn {
+                    // 隐私模式不回显金额
+                    return entry.occurredOn + " · " + entry.categoryName + " · " + entry.memberNickname
+                }
+                return entry.occurredOn + " · " + entry.categoryName + " ¥" + Money.format(entry.amount)
                     + " · " + entry.memberNickname
             }.joined(separator: "\n")
             duplicatePrompt = DuplicatePrompt(
@@ -599,6 +611,11 @@ final class EntryEditorModel {
                 app.usage.track(.offlineEnqueue)
                 // 与连续记账同款表单复位：弹层保留就绪下一笔（断网可连续暂存）
                 resetForNextEntry()
+                savedOnce = true
+                successTick += 1
+                if markContext == nil {
+                    focusTick += 1
+                }
                 app.editor.isDirty = false
                 app.toast.success("已暂存，联网后自动同步")
                 return

@@ -96,8 +96,13 @@ private struct SegmentValue: Identifiable {
                         Text(highlightMonth > 0 ? "回 \(String(highlightMonth)) 月" : "看全年")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 命中面扩到 44pt，负内边距收回视觉空隙，卡片高度不变
+                    .padding(.vertical, -14)
+                    .padding(.horizontal, -8)
                 } else {
                     Text("单位：元")
                         .font(.caption2)
@@ -282,12 +287,14 @@ private struct SegmentValue: Identifiable {
         let focus = focusedMonth
         let ticks = yAxisTicks
         let ceiling = Swift.max(ticks.last ?? 0, 1)
+        // 选中月的明细只过滤 + 排序一次，头部摘要与明细卡共用（原来各算一遍）
+        let breakdown = focus.map { monthBreakdownValues($0) }
         return VStack(alignment: .leading, spacing: 10) {
-            highlightHeader(focusMonth: focus)
+            highlightHeader(focusMonth: focus, breakdown: breakdown)
             legend
             plotArea(focusMonth: focus, yTicks: ticks, ceiling: ceiling)
-            if let selected = selectedMonthNumber {
-                monthBreakdown(selected)
+            if let focus, let breakdown {
+                monthBreakdown(focus, values: breakdown)
             }
         }
         .onChange(of: highlightMonth) { _, _ in
@@ -301,7 +308,7 @@ private struct SegmentValue: Identifiable {
 
     // MARK: - 顶部健康风摘要
 
-    private func highlightHeader(focusMonth: Int?) -> some View {
+    private func highlightHeader(focusMonth: Int?, breakdown: [SegmentValue]?) -> some View {
         let defaultMonth: Int? = highlightMonth > 0 ? highlightMonth : nil
         let showReset = selectedMonthNumber != nil && selectedMonthNumber != defaultMonth
 
@@ -310,7 +317,7 @@ private struct SegmentValue: Identifiable {
         let subline: String
 
         if let month = focusMonth {
-            let values = segmentValues(month).filter { $0.value > 0 }.sorted { $0.value > $1.value }
+            let values = breakdown ?? []
             let sum = values.reduce(Decimal(0)) { $0 + $1.value }
             kicker = "\(String(month)) 月分类净支出"
             headlineAmount = sum
@@ -345,8 +352,13 @@ private struct SegmentValue: Identifiable {
                         Text(highlightMonth > 0 ? "回 \(String(highlightMonth)) 月" : "看全年")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 命中面扩到 44pt，负内边距收回视觉空隙，卡片高度不变
+                    .padding(.vertical, -14)
+                    .padding(.horizontal, -8)
                 } else {
                     Text("TOP 5 + 其他")
                         .font(.caption2)
@@ -498,7 +510,15 @@ private struct SegmentValue: Identifiable {
                 }
             }
         }
-        .accessibilityLabel(String(month) + "月，合计 ¥" + Money.format(total))
+        .accessibilityLabel(monthColumnA11yLabel(month, total: total))
+    }
+
+    /// 隐私模式下读屏不播报合计金额
+    private func monthColumnA11yLabel(_ month: Int, total: Decimal) -> String {
+        if app.settings.privacyOn {
+            return String(month) + "月"
+        }
+        return String(month) + "月，合计 ¥" + Money.format(total)
     }
 
     @ViewBuilder
@@ -516,8 +536,7 @@ private struct SegmentValue: Identifiable {
     // MARK: - 选中月明细卡
 
     @ViewBuilder
-    private func monthBreakdown(_ month: Int) -> some View {
-        let values = segmentValues(month).filter { $0.value > 0 }.sorted { $0.value > $1.value }
+    private func monthBreakdown(_ month: Int, values: [SegmentValue]) -> some View {
         let total = values.reduce(Decimal(0)) { $0 + $1.value }
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -529,9 +548,9 @@ private struct SegmentValue: Identifiable {
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundColor(Theme.textHeading)
+                    .privacyRedacted()
             }
             .padding(.bottom, 8)
-            .privacyRedacted()
 
             ForEach(Array(values.enumerated()), id: \.element.id) { index, entry in
                 let share = total > 0
@@ -550,11 +569,13 @@ private struct SegmentValue: Identifiable {
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
                         .foregroundColor(Theme.text)
+                        .privacyRedacted()
                     Text("\(String(share))%")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
                         .frame(width: 32, alignment: .trailing)
+                        .privacyRedacted()
                 }
                 .padding(.vertical, 6)
                 .overlay(alignment: .top) {
@@ -564,7 +585,6 @@ private struct SegmentValue: Identifiable {
                             .frame(height: 1)
                     }
                 }
-                .privacyRedacted()
             }
         }
         .padding(12)
@@ -590,6 +610,11 @@ private struct SegmentValue: Identifiable {
             guard month <= segment.monthly.count else { return nil }
             return SegmentValue(series: segment, value: segment.monthly[month - 1])
         }
+    }
+
+    /// 选中月明细：过滤 0 值并按金额降序（头部摘要与明细卡共用一次结果）
+    private func monthBreakdownValues(_ month: Int) -> [SegmentValue] {
+        segmentValues(month).filter { $0.value > 0 }.sorted { $0.value > $1.value }
     }
 
     private func seriesColor(_ segment: StructureSeries) -> Color {

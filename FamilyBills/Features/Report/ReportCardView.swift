@@ -17,7 +17,7 @@ struct ReportCardView: View {
             if !report.topCategories.isEmpty {
                 topCard
             }
-            if report.members.count > 1 {
+            if !report.members.isEmpty {
                 membersCard
             }
             statsCard
@@ -67,12 +67,24 @@ struct ReportCardView: View {
             Text("\(String(year)) 年度账单")
                 .font(.largeTitle.weight(.bold))
                 .foregroundColor(Theme.textHeading)
-            Text("两个人的家庭账本 · 记下这一年")
+            Text(headerSubtitle)
                 .font(.footnote)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
+    }
+
+    /// 成员数自适应文案：一人 / 两人 / 多口之家不再一律写「两个人」
+    private var headerSubtitle: String {
+        switch report.members.count {
+        case ..<2:
+            return "一个人的家庭账本 · 记下这一年"
+        case 2:
+            return "两个人的家庭账本 · 记下这一年"
+        default:
+            return String(report.members.count) + " 口人的家庭账本 · 记下这一年"
+        }
     }
 
     // MARK: - 三大数字
@@ -194,30 +206,67 @@ struct ReportCardView: View {
         return min(max((value / maxAmount).doubleValue, 0), 1)
     }
 
-    // MARK: - 两个人的贡献
+    // MARK: - 成员贡献
+
+    /// 成员数自适应文案：一人 / 两人 / 多口之家不再一律写「两个人」
+    private var membersTitle: String {
+        switch report.members.count {
+        case ..<2:
+            return "这一年的贡献"
+        case 2:
+            return "两个人的贡献"
+        default:
+            return "一家人的贡献"
+        }
+    }
 
     private var membersCard: some View {
-        let members = Array(report.members.prefix(2))
+        let members = report.members
+        let stacked = members.count > 2
         return card {
             VStack(alignment: .leading, spacing: 14) {
-                cardHeader("两个人的贡献", "按成员统计的全年收支")
-                HStack(alignment: .center, spacing: 12) {
-                    ForEach(members.indices, id: \.self) { index in
-                        let member = members[index]
-                        VStack(spacing: 6) {
-                            AvatarView(name: member.nickname, tone: index == 0 ? .owner : .partner, size: 36)
-                            Text(member.nickname)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(Theme.textHeading)
-                                .lineLimit(1)
-                            Text("支出 ¥" + Money.format(member.expense) + " · " + String(member.entryCount) + " 笔")
-                                .font(.caption2)
-                                .monospacedDigit()
-                                .foregroundColor(Theme.textSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
+                cardHeader(membersTitle, "按成员统计的全年收支")
+                if stacked {
+                    // 三人以上改竖排单列：行内放得下完整收支，不再挤成窄列
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(members.indices, id: \.self) { index in
+                            HStack(alignment: .center, spacing: 10) {
+                                AvatarView(name: members[index].nickname,
+                                           tone: index == 0 ? .owner : .partner, size: 32)
+                                Text(members[index].nickname)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(Theme.textHeading)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text("支出 ¥" + Money.format(members[index].expense)
+                                     + " · " + String(members[index].entryCount) + " 笔")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundColor(Theme.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                            }
                         }
-                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 12) {
+                        ForEach(members.indices, id: \.self) { index in
+                            let member = members[index]
+                            VStack(spacing: 6) {
+                                AvatarView(name: member.nickname, tone: index == 0 ? .owner : .partner, size: 36)
+                                Text(member.nickname)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(Theme.textHeading)
+                                    .lineLimit(1)
+                                Text("支出 ¥" + Money.format(member.expense) + " · " + String(member.entryCount) + " 笔")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundColor(Theme.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }

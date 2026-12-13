@@ -3,22 +3,45 @@ import SwiftUI
 // 任务 B7 · 分类管理（移植 Web 端 components/CategoryManager.vue）
 // 两个分组（支出 / 收入）+ 分类 chip 网格；仅自定义分类（familyId != nil）可编辑 / 删除。
 
-/// 分类页模型：强刷走 SessionStore.loadCategories（失败保留旧值；无缓存且为空 → 错误态 + 重试）
+/// 分类页模型：自己拉分类拿真实错误（SessionStore.loadCategories 失败是静默的，
+/// 只保留旧值）；无缓存且为空 → 错误态 + 重试，有缓存则提示条叠加在列表上
 @MainActor
 @Observable
 final class CategoriesModel {
     var isLoading = false
     var loadError = ""
+    /// 有缓存可展示、但本次刷新失败（保留旧值）时的提示
+    var refreshError = ""
     var successTick = 0
     var errorTick = 0
 
     @MainActor func load(_ app: AppModel) async {
         isLoading = true
         loadError = ""
+        refreshError = ""
         defer { isLoading = false }
-        await app.session.loadCategories(force: true)
-        if app.session.categories.isEmpty {
-            loadError = APIError.network(writing: false).message
+        do {
+            let list = try await app.services.entries.categories()
+            app.session.setCategories(list)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            if app.session.categories.isEmpty {
+                loadError = APIError.message(error)
+            } else {
+                refreshError = "分类刷新失败，当前展示的是最近一次缓存"
+            }
+            errorTick += 1
+        }
+    }
+
+    /// 静默刷新分类列表（删除后调用；失败保留旧值 + 提示，不吞掉删除成功）
+    @MainActor func refreshQuietly(_ app: AppModel) async {
+        do {
+            let list = try await app.services.entries.categories()
+            app.session.setCategories(list)
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            refreshError = "分类列表刷新失败，稍后重新进入本页即可恢复"
             errorTick += 1
         }
     }
@@ -29,7 +52,7 @@ final class CategoriesModel {
             try await app.services.entries.deleteCategory(id: category.id)
             successTick += 1
             app.toast.success("已删除")
-            await app.session.loadCategories(force: true)
+            await refreshQuietly(app)
             app.dataChanged()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -77,6 +100,9 @@ struct CategorySettingsView: View {
                     Text("添加自己的分类，比如“宠物”“咖啡”")
                         .font(.caption)
                         .foregroundStyle(Theme.textMuted)
+                    if !model.refreshError.isEmpty {
+                        ErrorBanner(message: model.refreshError)
+                    }
                     section(type: .expense)
                     section(type: .income)
                 }

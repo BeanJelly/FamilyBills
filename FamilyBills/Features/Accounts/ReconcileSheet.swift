@@ -65,11 +65,18 @@ struct ReconcileSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("系统当前记的余额是 " + Money.signed(model.account.balance)
-                         + "。打开对应 App 看一眼真实余额，填进来即可自动校准——不会产生任何账目，不影响收支统计。").privacyRedacted()
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // 只打码带金额的那一句；引导说明保持可读，不再整段一起变占位符
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("系统当前记的余额是 " + Money.signed(model.account.balance) + "。")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                            .privacyRedacted()
+                        Text("打开对应 App 看一眼真实余额，填进来即可自动校准——不会产生任何账目，不影响收支统计。")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     // 真实余额可为负数（欠款卡），decimalPad 无负号 → 用带标点数字键盘
                     HStack {
                         Text("当前真实余额")

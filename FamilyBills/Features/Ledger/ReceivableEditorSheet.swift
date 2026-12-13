@@ -201,6 +201,7 @@ final class ReceivableEditorModel {
             if (error as? APIError)?.code == "DUPLICATE_RECOVERY_SUSPECTED" {
                 confirmDuplicate = true
             } else {
+                formError = APIError.message(error)
                 app.toast.error(APIError.message(error))
                 errorTick += 1
             }
@@ -251,6 +252,12 @@ final class ReceivableEditorModel {
                     }
                     .disabled(model.submitting)
                     .accessibilityLabel("关闭")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        dismissKeyboard()
+                    }
                 }
             }
         }
@@ -366,14 +373,20 @@ final class ReceivableEditorModel {
             Text(title)
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .frame(minWidth: 72, minHeight: 36)
+                .frame(minWidth: 72, minHeight: 44)
                 .background(
                     Capsule().fill(selected ? Theme.primarySoft : Theme.subtleBackground)
                 )
                 .foregroundColor(selected ? Theme.primary : Theme.text)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    /// 收起数字键盘（金额 .decimalPad 没有回车键）
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     /// 文本行（对象等）：左标题 + 右对齐输入框
@@ -413,7 +426,7 @@ final class ReceivableEditorModel {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundColor(Theme.textFaint)
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -424,6 +437,8 @@ final class ReceivableEditorModel {
                 }
                 .font(.footnote)
                 .foregroundColor(Theme.primary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
         }
     }

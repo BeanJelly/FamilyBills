@@ -34,6 +34,7 @@ import SwiftUI
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.onPrimary)
                         .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Theme.primary)

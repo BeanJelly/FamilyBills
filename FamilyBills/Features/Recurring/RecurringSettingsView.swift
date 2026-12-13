@@ -168,6 +168,16 @@ struct RecurringSettingsView: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
             } else {
+                if !model.loadError.isEmpty {
+                    // 列表还在时错误以提示条置顶，不整段顶掉列表
+                    Section {
+                        ErrorBanner(message: model.loadError,
+                                    actionTitle: "重试",
+                                    action: { Task { await model.load(app) } })
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    }
+                }
                 Section {
                     ForEach(model.rows) { row in
                         ruleRow(row)
@@ -189,6 +199,8 @@ struct RecurringSettingsView: View {
                     showForm = true
                 } label: {
                     Label("添加", systemImage: "plus")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -365,6 +377,7 @@ struct RecurringSettingsView: View {
         }
         .foregroundStyle(Theme.textHeading)
         .privacyRedacted()
+        .fixedSize()
     }
 
     private func frequencySuffix(_ item: Recurring) -> String {
@@ -377,36 +390,26 @@ struct RecurringSettingsView: View {
     }
 
     /// 频率 · 付款人 · 下次扣款日（仅生效中；7 天内附倒计时，3 天内主色强调）；
-    /// 数值全部读行快照，渲染零重算
+    /// 数值全部读行快照，渲染零重算。
+    /// iOS 26 起弃用 Text + Text 拼接：整句合成单条 Text 插值（iOS 27 SDK 移除了
+    /// Text.weight，强调段用 Text.bold()，它仍在）。
     private func cycleLine(_ row: RecurringRowSnapshot) -> some View {
         let item = row.item
-        var text = Text(RecurringMath.frequencyLabel(item)).foregroundColor(Theme.textMuted)
-            + Text(" · ").foregroundColor(Theme.textFaint)
-            + Text(item.memberNickname + " 付款").foregroundColor(Theme.textMuted)
+        let dot = Text(" · ").foregroundColor(Theme.textFaint)
+        let head = Text("\(Text(RecurringMath.frequencyLabel(item)).foregroundColor(Theme.textMuted))\(dot)\(Text(item.memberNickname + " 付款").foregroundColor(Theme.textMuted))")
+        var duePart = Text("")
         if row.status == .active {
-            text = text
-                + Text(" · ").foregroundColor(Theme.textFaint)
-                + Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted)
             let days = row.daysUntil
-            let label: String
-            if days == 1 {
-                label = "明天"
+            var emphasis = Text("")
+            if days <= 3 {
+                let label = days == 1 ? "明天" : String(days) + " 天后"
+                emphasis = Text("（" + label + "）").bold().foregroundColor(Theme.primary)
             } else if days <= 7 {
-                label = String(days) + " 天后"
-            } else {
-                label = ""
+                emphasis = Text("（" + String(days) + " 天后）").foregroundColor(Theme.textSecondary)
             }
-            if !label.isEmpty {
-                let suffix = Text("（" + label + "）")
-                if days <= 3 {
-                    // iOS 27 SDK 移除了 Text.weight，用 bold（Text.bold() 仍在）
-                    text = text + suffix.bold().foregroundColor(Theme.primary)
-                } else {
-                    text = text + suffix.foregroundColor(Theme.textSecondary)
-                }
-            }
+            duePart = Text("\(dot)\(Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted))\(emphasis)")
         }
-        return text
+        return Text("\(head)\(duePart)")
             .font(.caption)
             .monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)

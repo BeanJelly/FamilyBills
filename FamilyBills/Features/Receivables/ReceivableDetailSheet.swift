@@ -13,6 +13,8 @@ final class ReceivableDetailModel {
     private(set) var loading = false
     /// 取消 / 恢复进行中（期间禁止重复操作与关闭）
     private(set) var acting = false
+    /// 首次打开因真实错误失败（被取消不算）→ 调用方据此决定是否关弹层
+    private(set) var openFailed = false
     /// 本地嵌套呈现的编辑器（登记到账 / 调整约定）
     var editorContext: ReceivableEditorContext?
     var confirmCancel = false
@@ -23,12 +25,14 @@ final class ReceivableDetailModel {
     /// 首次打开拉取详情；失败提示并让调用方关闭弹层
     @MainActor func open(_ app: AppModel, id: Int) async -> Bool {
         loading = true
+        openFailed = false
         defer { loading = false }
         do {
             detail = try await app.services.settlement.receivable(id: id)
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }
+            openFailed = true
             app.toast.error(APIError.message(error))
             return false
         }
@@ -140,9 +144,12 @@ final class ReceivableDetailModel {
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
         .task {
-            _ = try? await app.features.get()
-            let opened = await model.open(app, id: item.id)
-            if !opened {
+            // 功能开关与详情并发；被取消（弹层正在消失）不触发兜底关闭
+            let featuresTask = Task { try await app.features.get() }
+            let openTask = Task { await model.open(app, id: item.id) }
+            _ = try? await featuresTask.value
+            let opened = await openTask.value
+            if !opened && model.openFailed {
                 dismiss()
             }
         }

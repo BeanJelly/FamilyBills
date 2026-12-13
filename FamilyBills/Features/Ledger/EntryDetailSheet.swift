@@ -344,7 +344,9 @@ final class EntryDetailModel {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .cardSurface()
                     }
-                    EntryHistoryView(entryID: model.entry.id, active: true)
+                    // 嵌套待收回编辑器盖上来时强制收起历史（active=false），
+                    // 不再硬编码 true：历史区随真实呈现状态折叠，关闭后需重新展开
+                    EntryHistoryView(entryID: model.entry.id, active: model.receivingEditor == nil)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .cardSurface()
@@ -561,6 +563,7 @@ final class EntryDetailModel {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(
@@ -582,6 +585,7 @@ final class EntryDetailModel {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(
@@ -609,6 +613,7 @@ final class EntryDetailModel {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(

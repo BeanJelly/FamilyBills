@@ -5,6 +5,16 @@ import UIKit
 // Sheet 外壳、导航栏（标题 + 保存闪现文案 + 关闭）、底部保存栏、确认弹层、嵌套 Sheet。
 // init 不能访问环境：model 在 task 首次出现时按 mode 创建。
 
+/// 记账编辑器的嵌套子弹层：三个 isPresented 绑定合一，
+/// 同一时刻最多呈现一个，也避免多个 .sheet 修饰符抢同一宿主
+private enum EditorSubSheet: String, Identifiable {
+    case templateManager
+    case recognized
+    case mark
+
+    var id: String { rawValue }
+}
+
 @MainActor struct EntryEditorSheet: View {
     @Environment(AppModel.self) private var app
     @State private var mode: EditorMode
@@ -76,21 +86,22 @@ import UIKit
         } message: {
             Text("将替换当前未保存的修改。")
         }
-        .sheet(isPresented: templateManagerBinding) {
-            if let model {
-                TemplateManagerSheet(model: model)
-            }
-        }
-        .sheet(isPresented: recognizedBinding) {
-            if let model, let items = model.recognizedItems {
-                RecognizedItemsSheet(items: items, onPick: { item in
-                    model.applyRecognized(item)
-                })
-            }
-        }
-        .sheet(isPresented: markBinding) {
-            if let model, let context = model.markContext {
-                ReceivableEditorSheet(context: context)
+        .sheet(item: subSheetBinding) { sheet in
+            switch sheet {
+            case .templateManager:
+                if let model {
+                    TemplateManagerSheet(model: model)
+                }
+            case .recognized:
+                if let model, let items = model.recognizedItems {
+                    RecognizedItemsSheet(items: items, onPick: { item in
+                        model.applyRecognized(item)
+                    })
+                }
+            case .mark:
+                if let model, let context = model.markContext {
+                    ReceivableEditorSheet(context: context)
+                }
             }
         }
     }
@@ -169,6 +180,9 @@ import UIKit
                             Text(flash + "，继续记下一笔")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.primary)
+                                .privacyRedacted()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                         }
                     }
                 }
@@ -321,12 +335,12 @@ import UIKit
                             .font(.footnote)
                             .lineLimit(1)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(
                                 Capsule().fill(selected ? Theme.primarySoft : Theme.subtleBackground)
                             )
                             .foregroundStyle(selected ? Theme.primary : Theme.text)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -354,9 +368,10 @@ import UIKit
             Text(label)
                 .font(.footnote)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .frame(minHeight: 44)
                 .background(Capsule().fill(selected ? Theme.primarySoft : Theme.subtleBackground))
                 .foregroundStyle(selected ? Theme.primary : Theme.text)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -531,24 +546,22 @@ import UIKit
         )
     }
 
-    private var templateManagerBinding: Binding<Bool> {
+    /// 三个嵌套子弹层合一的 item 绑定：呈现与否由 model 状态推导，关闭时清空对应来源
+    private var subSheetBinding: Binding<EditorSubSheet?> {
         Binding(
-            get: { model?.showTemplateManager == true },
-            set: { model?.showTemplateManager = $0 }
-        )
-    }
-
-    private var recognizedBinding: Binding<Bool> {
-        Binding(
-            get: { model?.recognizedItems != nil },
-            set: { if !$0 { model?.recognizedItems = nil } }
-        )
-    }
-
-    private var markBinding: Binding<Bool> {
-        Binding(
-            get: { model?.markContext != nil },
-            set: { if !$0 { model?.markContext = nil } }
+            get: {
+                guard let model else { return nil }
+                if model.showTemplateManager { return .templateManager }
+                if model.recognizedItems != nil { return .recognized }
+                if model.markContext != nil { return .mark }
+                return nil
+            },
+            set: { newValue in
+                guard newValue == nil else { return }
+                model?.showTemplateManager = false
+                model?.recognizedItems = nil
+                model?.markContext = nil
+            }
         )
     }
 

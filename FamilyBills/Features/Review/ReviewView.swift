@@ -22,6 +22,8 @@ final class ReviewModel {
     var errorTick = 0
 
     @ObservationIgnored private var generation = 0
+    /// 首次加载已发起：isPending 借它覆盖「进场第一帧」，避免骨架与空态之间的空白闪帧
+    @ObservationIgnored private var hasAttemptedLoad = false
 
     init(initialMonth: String?) {
         let current = LedgerDate.currentMonth()
@@ -39,12 +41,13 @@ final class ReviewModel {
     }
 
     var isPending: Bool {
-        isLoading && current == nil
+        (!hasAttemptedLoad || isLoading) && current == nil
     }
 
     // MARK: - 加载
 
     func load(_ app: AppModel, regenerate: Bool) async {
+        hasAttemptedLoad = true
         if regenerate {
             isRegenerating = true
         } else {
@@ -56,8 +59,9 @@ final class ReviewModel {
         generation += 1
         let request = generation
         defer {
-            isLoading = false
+            // 过期请求不再回落加载态，避免把新请求的转圈瞬间扑灭
             if request == generation {
+                isLoading = false
                 isRegenerating = false
             }
         }
@@ -101,12 +105,18 @@ final class ReviewModel {
 
     private func loadHealthIfNeeded(_ app: AppModel) async {
         guard health == nil else { return }
+        healthError = ""
         do {
             health = try await app.services.statistics.healthCheck()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             healthError = APIError.message(error)
         }
+    }
+
+    /// 体检失败后的手动重试入口
+    func retryHealth(_ app: AppModel) async {
+        await loadHealthIfNeeded(app)
     }
 
     // MARK: - 摘要元信息
@@ -199,6 +209,10 @@ struct ReviewView: View {
             await model.load(app, regenerate: false)
         }
         .refreshable { await model.load(app, regenerate: false) }
+        .onChange(of: app.revision) { _, _ in
+            // 账目在他处变动（记一笔 / 改账）后复盘数字自动跟上；AI 摘要仍只走手动重新生成
+            Task { await model.load(app, regenerate: false) }
+        }
         .contentMargins(.bottom, 96, for: .scrollContent)
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
@@ -258,6 +272,8 @@ struct ReviewView: View {
                               .font(.footnote.weight(.semibold))
                               .foregroundColor(Theme.primary)
                       }
+                      // 标题行空间紧张时不压缩按钮文案：保持完整宽度优先
+                      .fixedSize(horizontal: true, vertical: false)
                       .frame(minHeight: 44)
                       .contentShape(Rectangle())
                   }
@@ -268,6 +284,7 @@ struct ReviewView: View {
                         .font(.subheadline)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .privacyRedacted()
                 } else if let summaryError = data.summaryError {
                     Text(summaryError + "（其余复盘内容不受影响）")
                         .font(.subheadline)
@@ -424,10 +441,23 @@ struct ReviewView: View {
     private var healthPanel: some View {
         PanelCard(title: "财务体检", caption: "静态规则 · 口径与净资产/统计一致") {
             if !model.healthError.isEmpty {
-                Text("体检暂时没算出来：" + model.healthError)
-                    .font(.subheadline)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("体检暂时没算出来：" + model.healthError)
+                        .font(.subheadline)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Task { await model.retryHealth(app) }
+                    } label: {
+                        Text("重试")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -12)
+                }
             } else if let health = model.health {
                 VStack(alignment: .leading, spacing: 10) {
                     healthCards(health)

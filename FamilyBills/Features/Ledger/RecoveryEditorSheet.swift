@@ -127,9 +127,11 @@ final class RecoveryEditorModel {
             if api?.code == "DUPLICATE_RECOVERY_SUSPECTED" {
                 confirmDuplicate = true
             } else if api?.code == "RECOVERY_LIMIT_EXCEEDED" {
+                errorTick += 1
                 app.toast.show(api?.message ?? APIError.message(error))
                 await loadSettlement(app)
             } else if api?.code == "VERSION_CONFLICT" {
+                errorTick += 1
                 app.toast.show("这笔支出刚被修改过，正在刷新额度…")
                 await loadSettlement(app)
             } else {
@@ -223,6 +225,12 @@ final class RecoveryEditorModel {
                     .disabled(model.submitting || model.acting)
                     .accessibilityLabel("关闭")
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        dismissKeyboard()
+                    }
+                }
             }
         }
         .presentationDetents([.medium, .large])
@@ -280,6 +288,14 @@ final class RecoveryEditorModel {
         } message: {
             Text("这笔历史收入将恢复为普通收入，现金流和余额不变。")
         }
+    }
+
+    // MARK: - 键盘
+
+    /// 收起数字键盘（金额 .decimalPad 没有回车键）
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     // MARK: - 来源摘要

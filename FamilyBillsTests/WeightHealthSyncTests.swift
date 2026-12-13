@@ -89,4 +89,26 @@ struct WeightHealthSyncTests {
         )
         #expect(planned.map(\.recordedOn) == ["2026-12-10", "2026-12-11", "2026-12-12"])
     }
+
+    @Test("未来的体重样本不进导入计划（今天的照常导入）")
+    func skipsFutureDatedSamples() {
+        let today = LedgerDate.today()
+        let yesterday = LedgerDate.shiftDays(today, -1)
+        let tomorrow = LedgerDate.shiftDays(today, 1)
+        let planned = HealthWeightService.planImport(
+            samples: [
+                sample("71.0", tomorrow, hour: 8),
+                sample("72.0", today, hour: 8),
+                sample("73.0", yesterday, hour: 8),
+            ],
+            existing: [],
+            userID: 1
+        )
+        // 明天的样本被过滤（健康库可能预录了计划数据），今天和昨天的按日期升序保留
+        #expect(planned.map(\.recordedOn) == [yesterday, today])
+        #expect(planned.map(\.weightKg) == [
+            Decimal(string: "73.0", locale: nil)!,
+            Decimal(string: "72.0", locale: nil)!,
+        ])
+    }
 }

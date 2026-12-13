@@ -19,12 +19,16 @@ final class AccountsModel {
     private(set) var hasData = false
     /// 离线降级数据的时间；nil = 当前展示在线数据
     private(set) var offlineSince: Date?
+    /// 无缓存可用时的加载失败信息（空列表 + loadError → 错误态 + 重试）
+    private(set) var loadError = ""
 
     var isInitialPending: Bool {
         !hasData && (isLoading || !hasAttemptedLoad)
     }
     var successTick = 0
     var errorTick = 0
+    /// 删除 / 恢复进行中的行级互斥锁（双击不再连发两个请求）
+    private(set) var isMutating = false
 
     @ObservationIgnored private var generation = 0
 
@@ -76,6 +80,7 @@ final class AccountsModel {
         let request = generation
         hydrateFromCache(app)
         isLoading = true
+        loadError = ""
         defer {
             if request == generation {
                 isLoading = false
@@ -118,13 +123,18 @@ final class AccountsModel {
                 rebuildDerived()
             } else {
                 offlineSince = nil
-                app.toast.show(APIError.message(error))
+                // 无缓存兜底：把失败写进 loadError，视图据此展示错误态 + 重试（不再只弹一条会消失的 toast）
+                loadError = APIError.message(error)
+                errorTick += 1
             }
         }
     }
 
     /// 删除（无流水物理删除、有流水转归档）/ 恢复；成功后重载 + dataChanged
     @MainActor func deleteOrRestore(_ app: AppModel, _ account: Account) async {
+        guard !isMutating else { return }
+        isMutating = true
+        defer { isMutating = false }
         do {
             if account.archived {
                 _ = try await app.services.accounts.restore(id: account.id)
@@ -177,13 +187,21 @@ struct AccountsSettingsView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 0, trailing: 16))
             } else if model.accounts.isEmpty {
                 Section {
-                    AsyncStateView(kind: .empty, title: "还没有资金账户",
-                                   message: "把常用的微信、支付宝、储蓄卡加进来，记账时可以选择，也能记录账户间转账。",
-                                   actionTitle: "添加账户",
-                                   action: {
-                                       editingAccount = nil
-                                       showForm = true
-                                   })
+                    if !model.loadError.isEmpty {
+                        // 无缓存且加载失败：错误态 + 重试（不再是空态文案误导「还没有账户」）
+                        AsyncStateView(kind: .error, title: "账户还没加载出来",
+                                       message: model.loadError,
+                                       actionTitle: "重试",
+                                       action: { Task { await model.load(app) } })
+                    } else {
+                        AsyncStateView(kind: .empty, title: "还没有资金账户",
+                                       message: "把常用的微信、支付宝、储蓄卡加进来，记账时可以选择，也能记录账户间转账。",
+                                       actionTitle: "添加账户",
+                                       action: {
+                                           editingAccount = nil
+                                           showForm = true
+                                       })
+                    }
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
@@ -351,6 +369,8 @@ struct AccountsSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.danger)
                     Text("¥" + Money.format(account.balance.absolute))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.danger)
@@ -361,6 +381,8 @@ struct AccountsSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.textMuted)
                     Text(Money.signed(account.balance))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(account.balance < 0 ? Theme.danger : Theme.textHeading)

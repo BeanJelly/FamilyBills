@@ -29,6 +29,9 @@ private struct DemoDayGroup: Identifiable {
         }
         .buttonStyle(.plain)
         .glassCapsule()
+        // 命中区拉到 44pt 高，视觉胶囊保持紧凑
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
         .accessibilityLabel("退出示例模式")
     }
 }
@@ -52,6 +55,7 @@ private struct DemoDayGroup: Identifiable {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle("示例账本")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top) {
@@ -196,6 +200,7 @@ private struct DemoDayGroup: Identifiable {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle("示例统计")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top) {

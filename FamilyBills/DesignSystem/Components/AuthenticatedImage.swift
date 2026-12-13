@@ -36,6 +36,12 @@ private final class ImageCache {
         cache.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
     }
 
+    /// 清空缓存与在途任务（登出 / 换服务器 / 切身份时调用，避免跨身份串图）
+    func removeAll() {
+        cache.removeAll()
+        inflight.removeAll()
+    }
+
     /// 缓存命中直接返回；否则并入相同 key 的在途任务，都没有才发起新的加载
     func deduplicatedLoad(forKey key: String,
                           loader: @escaping @MainActor () async -> AuthenticatedImageResult) async -> AuthenticatedImageResult {
@@ -92,17 +98,25 @@ private final class ImageCache {
     }
 
     /// 聊天图片：GET chat/attachments/{id}/content?user=[&thumb=true]
+    /// user 不放进 query 字典：APIClient 会按 chatUser 自动补 user 查询参数，
+    /// 再传一次会出现重复的 user=；缓存键里仍显式带上 user，跨身份不串图
     init(chatAttachmentID: String, user: Int, thumb: Bool = true,
          contentMode: ContentMode = .fill) {
         let thumbText = thumb ? "true" : ""
         let path = "chat/attachments/\(chatAttachmentID)/content"
         self.init(
             path: path,
-            query: ["user": String(user), "thumb": thumbText],
+            query: ["thumb": thumbText],
             chatUser: user,
             contentMode: contentMode,
-            cacheKey: path + "|thumb=" + thumbText + "&user=" + String(user) + "|" + String(user)
+            cacheKey: path + "|thumb=" + thumbText + "|user=" + String(user)
         )
+    }
+
+    /// 清空共享内存缓存：登出、更换服务器地址或切换登录身份后，
+    /// 同一路径可能指向不同账号的资源，缓存必须整体作废
+    static func clearCache() {
+        ImageCache.shared.removeAll()
     }
 
     var body: some View {

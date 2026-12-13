@@ -23,12 +23,13 @@ import SwiftUI
             .navigationTitle("识别出 \(String(items.count)) 笔")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("关闭")
                 }
             }
         }
@@ -39,10 +40,12 @@ import SwiftUI
     private func row(_ item: RecognizedItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("¥" + (item.amount ?? "")).privacyRedacted()
-                    .font(.headline)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textHeading)
+                if let amount = item.amount, !amount.isEmpty {
+                    Text("¥" + amount).privacyRedacted()
+                        .font(.headline)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textHeading)
+                }
                 Text(item.note ?? item.categoryName ?? "未识别备注")
                     .font(.subheadline)
                     .foregroundStyle(Theme.text)

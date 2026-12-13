@@ -32,7 +32,7 @@ import SwiftUI
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 9)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -79,7 +79,7 @@ import SwiftUI
                         onSync()
                     } label: {
                         Text(isSyncing ? "同步中…" : "立即同步")
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -113,7 +113,7 @@ import SwiftUI
                         onDismissFailure(failure)
                     } label: {
                         Text("知道了")
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -177,25 +177,26 @@ import SwiftUI
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    chip("改家庭名", style: .normal, action: onRenameFamily)
-                    chip("记第一笔", style: .primary, action: onFirstEntry)
-                    chip("邀请对方", style: .normal, action: onInvite)
-                }
-                HStack(spacing: 8) {
-                    chip("先看看示例", style: .ghost, action: onDemo)
-                    Button {
-                        onSkip()
-                    } label: {
-                        Text("跳过引导")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textMuted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(minHeight: 32)
-                            .contentShape(Capsule())
+                // 375pt 屏一行放不下五个胶囊：放不下时自动落到两行排布，不再截断
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        chip("改家庭名", style: .normal, action: onRenameFamily)
+                        chip("记第一笔", style: .primary, action: onFirstEntry)
+                        chip("邀请对方", style: .normal, action: onInvite)
+                        chip("先看看示例", style: .ghost, action: onDemo)
+                        skipChip(action: onSkip)
                     }
-                    .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            chip("改家庭名", style: .normal, action: onRenameFamily)
+                            chip("记第一笔", style: .primary, action: onFirstEntry)
+                            chip("邀请对方", style: .normal, action: onInvite)
+                        }
+                        HStack(spacing: 8) {
+                            chip("先看看示例", style: .ghost, action: onDemo)
+                            skipChip(action: onSkip)
+                        }
+                    }
                 }
             }
         }
@@ -213,9 +214,25 @@ import SwiftUI
                 .foregroundColor(foreground(style))
                 .lineLimit(1)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(minHeight: 32)
+                .frame(minHeight: 44)
                 .background(Capsule().fill(background(style)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 「跳过引导」胶囊：与 chip 同款 44pt 热区
+    private func skipChip(action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+        } label: {
+            Text("跳过引导")
+                .font(.footnote)
+                .foregroundColor(Theme.textMuted)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(Capsule().fill(Theme.subtleBackground.opacity(0.6)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

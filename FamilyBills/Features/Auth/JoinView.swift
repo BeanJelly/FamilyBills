@@ -39,9 +39,12 @@ import SwiftUI
                                 Button("关闭") {
                                     app.sheets.dismiss()
                                 }
+                                // 提交进行中不允许顺手关掉 Sheet（会中断建号流程）
+                                .disabled(busy || joiningExisting)
                             }
                         }
                 }
+                .interactiveDismissDisabled(busy || joiningExisting)
             }
         }
         .sensoryFeedback(.success, trigger: successTick)
@@ -329,6 +332,19 @@ import SwiftUI
     /// 未登录：创建新账号加入
     private func join() async {
         guard !busy else { return }
+        // 客户端先校验（同 RegisterView 口径），省一次必败请求
+        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedUsername.isEmpty || trimmedNickname.isEmpty || password.isEmpty || confirm.isEmpty {
+            error = "请填写昵称、用户名和密码"
+            errorTick += 1
+            return
+        }
+        if password.count < 8 {
+            error = "密码至少 8 位"
+            errorTick += 1
+            return
+        }
         if password != confirm {
             error = "两次输入的密码不一致"
             errorTick += 1

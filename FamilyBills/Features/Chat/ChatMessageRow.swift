@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 // 任务 B9 · 聊天消息行（iMessage 风格改版）：
 // 居中时间头（首条 / 跨日 / 间隔 > 5 分钟）、「以下为新消息」分隔、SYSTEM 居中卡片（机器人 /本月 回复）、
@@ -170,9 +169,38 @@ struct ChatBubbleShape: InsettableShape {
     }
 }
 
+/// 左滑露出时刻的共享状态：偏移量收进独立小对象，拖动每帧只有「时刻」这个最小子视图
+/// 失效重绘；列表 body 不再读它，回执锚点 / nextSeqMap 的 O(N) 预计算不会被逐帧拖着重算
+@MainActor @Observable final class ChatTimeRevealState {
+    /// 当前露出宽度（0…56pt）
+    var offset: CGFloat = 0
+    /// 拖动宽度收边：只允许向左露出（右拖平滑收回，不做负值位移）
+    static let maxReveal: CGFloat = 56
+
+    nonisolated static func clampedOffset(_ translationWidth: CGFloat) -> CGFloat {
+        max(0, min(ChatTimeRevealState.maxReveal, -translationWidth))
+    }
+}
+
+/// 时刻标签（左滑露出）：独立子视图持有唯一的 offset 读取点，拖动帧不牵动整行
+@MainActor private struct ChatTimeRevealLabel: View {
+    let item: ChatMessageRowItem
+    let state: ChatTimeRevealState
+
+    var body: some View {
+        Text(item.timeLabel)
+            .font(.caption2)
+            .monospacedDigit()
+            .foregroundColor(Theme.textMuted)
+            .padding(.leading, 8)
+            .frame(width: max(0, state.offset), alignment: .trailing)
+            .clipped()
+            .padding(.bottom, 6)
+    }
+}
+
 /// 一条已入库的消息（USER 或 SYSTEM）
 @MainActor struct ChatMessageRow: View {
-    @Environment(AppModel.self) private var app
     let item: ChatMessageRowItem
     let isMine: Bool
     /// 对方已读到的最后一条自己消息是这条（气泡下显示「已读」）
@@ -180,15 +208,21 @@ struct ChatBubbleShape: InsettableShape {
     /// 自己最后一条入库消息且还有未被读完的更晚消息（气泡下显示「已送达」）
     let isDelivered: Bool
     let isFirstUnread: Bool
-    /// 左滑列表露出的时刻宽度（0…56pt），由 ChatMessageListView 统一驱动
-    let timeRevealOffset: CGFloat
+    /// 左滑露出时刻的共享状态（读写都只在最小子视图内）
+    let timeReveal: ChatTimeRevealState
     /// 有效分组标记（渲染层在「以下为新消息」隔断处强制断开分组）
     let groupedWithPrevious: Bool
     let groupedWithNext: Bool
+    /// 当前用户 id（附件缓存 key；列表层传入标量，行内不读全局）
+    let userId: Int
+    let loadContent: ChatAttachmentContentLoader
+    let onDownload: ChatAttachmentDownloader
     let onAcknowledge: () -> Void
     let onPreview: (ChatAttachment) -> Void
     /// 长按菜单「分享」：由列表把附件落盘后弹系统分享
     let onShare: () -> Void
+    /// 长按菜单「复制」：粘贴板 + toast 在列表层统一处理（行内不再持有 AppModel）
+    let onCopy: (String) -> Void
 
     private var message: ChatMessage { item.message }
     private var files: [ChatAttachment] { message.attachments ?? [] }
@@ -308,6 +342,7 @@ struct ChatBubbleShape: InsettableShape {
             }
             if !files.isEmpty {
                 ChatAttachmentsView(files: files, pureImage: false, onPrimarySurface: isMine,
+                                    userId: userId, loadContent: loadContent, onDownload: onDownload,
                                     onPreview: onPreview)
             }
         }
@@ -324,19 +359,13 @@ struct ChatBubbleShape: InsettableShape {
     /// 纯图片消息：直接 18pt 圆角缩略图（多张纵向 4pt 间距），没有文字气泡的底色和内边距
     private var pureImageArea: some View {
         ChatAttachmentsView(files: files, pureImage: true, onPrimarySurface: false,
+                            userId: userId, loadContent: loadContent, onDownload: onDownload,
                             onPreview: onPreview)
     }
 
     /// 左滑露出的时刻：宽度随拖动增长（0 时整体收起，不占空间）
     private var revealTime: some View {
-        Text(item.timeLabel)
-            .font(.caption2)
-            .monospacedDigit()
-            .foregroundColor(Theme.textMuted)
-            .padding(.leading, 8)
-            .frame(width: max(0, timeRevealOffset), alignment: .trailing)
-            .clipped()
-            .padding(.bottom, 6)
+        ChatTimeRevealLabel(item: item, state: timeReveal)
     }
 
     // MARK: - 长按菜单
@@ -345,8 +374,7 @@ struct ChatBubbleShape: InsettableShape {
     private var contextMenuItems: some View {
         if !message.content.isEmpty {
             Button {
-                UIPasteboard.general.string = message.content
-                app.toast.success("已复制")
+                onCopy(message.content)
             } label: {
                 Label("复制内容", systemImage: "doc.on.doc")
             }
@@ -393,6 +421,10 @@ struct ChatBubbleShape: InsettableShape {
 /// 长按菜单：可重试 → 重新发送 / 删除草稿，不可重试 → 重新编辑 / 删除草稿
 @MainActor struct ChatPendingMessageRow: View {
     let item: PendingMessage
+    /// 当前用户 id 与附件加载闭包（缩略图渲染用；行内不持有 AppModel）
+    let userId: Int
+    let loadContent: ChatAttachmentContentLoader
+    let onDownload: ChatAttachmentDownloader
     let onRetry: () -> Void
     let onEdit: () -> Void
     /// 清除这条失败草稿（ChatStore.discardFailed）
@@ -419,6 +451,7 @@ struct ChatBubbleShape: InsettableShape {
             }
             if !item.attachments.isEmpty {
                 ChatAttachmentsView(files: item.attachments, pureImage: false, onPrimarySurface: true,
+                                    userId: userId, loadContent: loadContent, onDownload: onDownload,
                                     onPreview: { _ in })
             }
         }
@@ -440,24 +473,24 @@ struct ChatBubbleShape: InsettableShape {
             Button(action: onEdit) {
                 Text("发送未完成 · 重新编辑")
                     .font(.caption2)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.danger)
-            .padding(.top, 5)
+            .padding(.top, 0)
             .padding(.horizontal, 3)
             .accessibilityHint(item.error ?? "")
         } else {
             Button(action: onRetry) {
                 Text("发送待确认 · 点击重试")
                     .font(.caption2)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.danger)
-            .padding(.top, 5)
+            .padding(.top, 0)
             .padding(.horizontal, 3)
             .accessibilityHint(item.error ?? "")
         }

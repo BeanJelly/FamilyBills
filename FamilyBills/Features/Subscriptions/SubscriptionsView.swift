@@ -47,10 +47,13 @@ private func weekdayIndex(_ date: String) -> Int {
 }
 
 /// 生效中规则在指定月份的扣款日。与 RecurringMath.plan 同口径
-/// （起始 / 截止齐全才算；扣款日须严格晚于今天、落在首期到末期区间内），
-/// 但直接在月份内推算候选日，不再逐期生成 200 条计划再按月过滤
+/// （扣款日须严格晚于今天、落在首期到末期区间内），
+/// 但直接在月份内推算候选日，不再逐期生成 200 条计划再按月过滤。
+/// 未填起始 / 截止的长期订阅按无限期（"0000-01-01" / "9999-12-31"）参与日历，不再被隐藏
 private func recurringDues(in rule: Recurring, month: String, today: String) -> [String] {
-    guard rule.active, let start = rule.startDate, let end = rule.endDate else { return [] }
+    guard rule.active else { return [] }
+    let start = rule.startDate ?? "0000-01-01"
+    let end = rule.endDate ?? "9999-12-31"
     let monthStart = month + "-01"
     var dues: [String] = []
 
@@ -76,20 +79,28 @@ private func recurringDues(in rule: Recurring, month: String, today: String) -> 
             }
         }
     case APIConstants.frequencyInterval:
-        // 周期以起始日为锚点：先把游标用除法快进到今天之后（不逐期循环）
+        // 与 RecurringMath.nextDue 同锚点：lastGeneratedOn ?? startDate ?? today；
+        // 先把游标除法快进到今天之后，再整周期跳到目标月份（跨月导航不逐期循环）
+        let anchor = rule.lastGeneratedOn ?? rule.startDate ?? today
         let days = max(rule.intervalDays ?? 2, 1)
-        var due = start
-        if let parsedStart = LedgerDate.parse(start), let parsedToday = LedgerDate.parse(today) {
+        var due = anchor
+        if let parsedAnchor = LedgerDate.parse(anchor), let parsedToday = LedgerDate.parse(today) {
             var gregorian = Calendar(identifier: .gregorian)
             gregorian.timeZone = LedgerDate.shanghai
-            let diff = gregorian.dateComponents([.day], from: parsedStart, to: parsedToday).day ?? 0
-            if diff >= 0 {
+            let diffToToday = gregorian.dateComponents([.day], from: parsedAnchor, to: parsedToday).day ?? 0
+            if diffToToday >= 0 {
                 // 第一个严格晚于今天的扣款日（恰好在今天的当期视为已扣）
-                due = LedgerDate.shiftDays(start, (diff / days + 1) * days)
+                due = LedgerDate.shiftDays(anchor, (diffToToday / days + 1) * days)
+            }
+            if let parsedDue = LedgerDate.parse(due), let parsedMonthStart = LedgerDate.parse(monthStart),
+               parsedDue < parsedMonthStart {
+                // 游标还在目标月份之前：整周期跳进当月再逐期走
+                let diffToMonth = gregorian.dateComponents([.day], from: parsedDue, to: parsedMonthStart).day ?? 0
+                due = LedgerDate.shiftDays(due, (diffToMonth / days + 1) * days)
             }
         }
         while due.hasPrefix(month) {
-            if due > today, due <= end {
+            if due > today, due >= start, due <= end {
                 dues.append(due)
             }
             due = LedgerDate.shiftDays(due, days)

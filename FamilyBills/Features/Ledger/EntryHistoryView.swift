@@ -48,7 +48,7 @@ import SwiftUI
             Label(expanded ? "收起变更历史" : "查看变更历史",
                   systemImage: "clock.arrow.circlepath")
                 .font(.footnote)
-                .frame(minHeight: 32)
+                .frame(minHeight: 44)
                 .foregroundColor(Theme.textSecondary)
                 .contentShape(Rectangle())
         }
@@ -86,7 +86,7 @@ import SwiftUI
                 Text(loading ? "正在加载…" : "加载更多历史")
                     .font(.footnote)
                     .foregroundColor(Theme.primary)
-                    .frame(minHeight: 32)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -117,6 +117,7 @@ import SwiftUI
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
+                        .privacyRedacted()
                 }
             }
         }

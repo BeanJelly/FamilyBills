@@ -23,6 +23,12 @@ import SwiftUI
         .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.snappy, value: app.toast.current)
+        // VoiceOver 用户看不到视觉胶囊：每条新 Toast 出现时播报一次 announcement
+        .onChange(of: app.toast.current) { _, toast in
+            if let toast {
+                AccessibilityNotification.Announcement(toast.message).post()
+            }
+        }
         .allowsHitTesting(false)
     }
 

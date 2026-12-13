@@ -49,27 +49,31 @@ final class QuickEntryStore {
 
     // MARK: - 分类频次
 
-    /// 每次保存成功后累计（type → categoryId → 次数），用于打开时预选最常用分类
+    /// 每次保存成功后累计（type → categoryId → 次数），用于打开时预选最常用分类。
+    /// 只读一次 UserDefaults：整体载入后内存里整理再落回（未登录时短路，不读写任何键）
     func bumpCategory(_ type: EntryType, categoryID: Int) {
         let scope = scopeProvider()
-        var freq: [String: [String: Int]] = [:]
-        for entryType in [EntryType.expense, EntryType.income] {
-            var counts: [String: Int] = [:]
-            for (id, count) in categoryCounts(entryType, scope: scope) {
-                counts[String(id)] = count
+        guard !scope.isEmpty else { return }
+        let key = QuickEntryStore.freqKeyPrefix + ":" + scope
+        var freq = KeyValueStore.load([String: [String: Int]].self, key: key) ?? [:]
+        // 与 categoryCounts 相同的口径：id 必须是正整数、次数 > 0，其余丢弃后再累计
+        var byType: [String: Int] = [:]
+        for (id, count) in freq[type.rawValue] ?? [:] where count > 0 {
+            if let parsedID = Int(id), parsedID > 0 {
+                byType[id] = count
             }
-            freq[entryType.rawValue] = counts
         }
-        var byType = freq[type.rawValue] ?? [:]
         let idText = String(categoryID)
         byType[idText] = (byType[idText] ?? 0) + 1
         freq[type.rawValue] = byType
-        KeyValueStore.save(freq, key: QuickEntryStore.freqKeyPrefix + ":" + scope)
+        KeyValueStore.save(freq, key: key)
     }
 
     /// 该类型下最常用的分类（无记录返回 nil，由调用方回退到首个分类）
     func topCategory(_ type: EntryType) -> Int? {
-        let counts = categoryCounts(type, scope: scopeProvider())
+        let scope = scopeProvider()
+        guard !scope.isEmpty else { return nil }
+        let counts = categoryCounts(type, scope: scope)
         let best = counts.sorted { lhs, rhs in
             if lhs.value != rhs.value { return lhs.value > rhs.value }
             return lhs.key < rhs.key
@@ -82,6 +86,7 @@ final class QuickEntryStore {
     /// 保存成功后累计最近组合；已有置顶状态保留（pushRecent 不改变 pinned）
     func pushRecent(type: EntryType, amount: String, categoryID: Int, note: String) {
         let scope = scopeProvider()
+        guard !scope.isEmpty else { return }
         let list = recent(scope)
         let key = Self.templateKey(type: type, amount: amount, categoryID: categoryID, note: note)
         let existing = list.first { $0.key == key }
@@ -93,19 +98,24 @@ final class QuickEntryStore {
 
     /// 编辑器「最近」胶囊：全部置顶 + 最近未置顶（默认 8 条，置顶超 8 条则全部展示）
     func recentTemplates(limit: Int = 8) -> [RecentTemplate] {
-        let list = recent(scopeProvider())
+        let scope = scopeProvider()
+        guard !scope.isEmpty else { return [] }
+        let list = recent(scope)
         let pinnedCount = list.filter { $0.pinned }.count
         return Array(list.prefix(max(limit, pinnedCount)))
     }
 
     /// 管理面板里的全部组合（最多 20 条，置顶优先）
     func allTemplates() -> [RecentTemplate] {
-        recent(scopeProvider())
+        let scope = scopeProvider()
+        guard !scope.isEmpty else { return [] }
+        return recent(scope)
     }
 
     /// 切换置顶状态：置顶后常驻最前且不会被新记账挤掉；取消置顶回到原时间位
     func togglePinTemplate(key: String) {
         let scope = scopeProvider()
+        guard !scope.isEmpty else { return }
         let list = recent(scope)
         let next = QuickEntryStore.capTemplates(list.map { item -> RecentTemplate in
             guard item.key == key else { return item }
@@ -122,6 +132,7 @@ final class QuickEntryStore {
     /// 删除指定组合
     func removeTemplate(key: String) {
         let scope = scopeProvider()
+        guard !scope.isEmpty else { return }
         let next = recent(scope).filter { $0.key != key }
         write(next, scope: scope)
     }

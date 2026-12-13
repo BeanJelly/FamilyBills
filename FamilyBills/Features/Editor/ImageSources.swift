@@ -70,12 +70,18 @@ final class CameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, 
     @MainActor
     func imagePickerController(_ picker: UIImagePickerController,
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-        if let image = info[.originalImage] as? UIImage {
-            // 全尺寸照片转 JPEG 要上百毫秒，挪到后台；回到主线程再交给调用方
-            Task { @MainActor in
-                if let data = await ImageCompression.jpegDataInBackground(image) {
-                    self.picker.onImage(data)
-                }
+        guard let image = info[.originalImage] as? UIImage else {
+            // 没取到原图（系统偶发只回元数据）：按取消收场，相机页不再挂死
+            self.picker.onCancel()
+            return
+        }
+        // 全尺寸照片转 JPEG 要上百毫秒，挪到后台；回到主线程再交给调用方
+        Task { @MainActor in
+            if let data = await ImageCompression.jpegDataInBackground(image) {
+                self.picker.onImage(data)
+            } else {
+                // JPEG 压缩失败同样按取消收场
+                self.picker.onCancel()
             }
         }
     }

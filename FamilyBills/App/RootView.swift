@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    /// 聊天未读数的首次变化是冷启动水合（0 → 缓存值），不算新消息；之后增量上升才发横幅
+    @State private var chatUnreadHydrated = false
 
     var body: some View {
         ZStack {
@@ -23,9 +25,9 @@ import SwiftUI
         }
         .overlay {
             // 兜底：真正的应用锁在顶层窗口 PrivacyShield 里（盖得住弹层）；
-            // 这里只保证万一窗口没起来，根视图上也不留明文
+            // 这里渲染完整的应用锁界面，保证万一顶层窗口没起来也不卡在空白屏上
             if app.isLocked {
-                Theme.pageBackground.ignoresSafeArea()
+                AppLockView()
             }
         }
         .overlay(alignment: .top) {
@@ -55,6 +57,12 @@ import SwiftUI
         .preferredColorScheme(app.settings.colorScheme)
         .task { await app.bootstrap() }
         .onChange(of: scenePhase) { _, phase in
+            // .active / .inactive 也要显式刷新遮罩：shieldMode 数值可能不变
+            //（例如未开应用锁时一直是 .hidden），onChange(of: shieldMode) 不会触发，
+            // 冷启动时 PrivacyShield 内部窗口未就绪被跳过后，靠这里兜底同步
+            if phase == .active || phase == .inactive {
+                PrivacyShield.shared.update(shieldMode, app: app)
+            }
             switch phase {
             case .active:
                 app.didBecomeActive()
@@ -66,10 +74,7 @@ import SwiftUI
         }
         // 隐私模式开关即时联动：已排期的本地通知按新口径重建（金额 / 预览显隐）
         .onChange(of: app.settings.privacyOn) { _, _ in
-            Task {
-                await app.notifications.syncDailyReminders(settings: app.settings)
-                await app.syncNotifications(forceBills: true)
-            }
+            Task { await app.syncNotifications(forceBills: true) }
         }
         .onChange(of: app.session.scope, initial: false) { oldScope, newScope in
             app.identityChanged(from: oldScope, to: newScope)
@@ -97,6 +102,9 @@ import SwiftUI
             if phase == .signedIn {
                 app.consumePendingQuickActionIfReady()
                 app.consumePendingNotificationIfReady()
+            } else {
+                // 登出后再登录是新一轮未读水合：重新按「首次变化不横幅」处理
+                chatUnreadHydrated = false
             }
         }
         // 根级 Sheet 开关：聊天面板开着时，前台聊天通知不再弹横幅
@@ -109,27 +117,33 @@ import SwiftUI
                 app.consumePendingNotificationIfReady()
             }
         }
-        // 家庭聊天未读数：同步主屏角标；新消息到达且不在示例模式时发本地横幅
+        // 家庭聊天未读数：同步主屏角标；首次变化是冷启动水合（0 → 缓存未读）不发横幅，
+        // 之后增量上升且不在示例模式时才发本地横幅
         .onChange(of: app.chat.unread) { oldValue, newValue in
             Task { await app.notifications.updateBadge(count: newValue) }
-            if newValue > oldValue, app.session.phase == .signedIn, !app.demo {
+            if chatUnreadHydrated, newValue > oldValue,
+               app.session.phase == .signedIn, !app.demo {
                 Task {
                     await app.notifications.notifyIncomingChat(
                         unreadCount: newValue,
                         settings: app.settings)
                 }
             }
+            chatUnreadHydrated = true
         }
     }
 
     /// 顶层遮罩窗口该显示什么：
-    /// 上锁 → 应用锁；没上锁但即将离开前台（inactive）且开了应用锁或隐私模式 → 纯色遮罩
-    /// （进后台前系统会抓快照，多任务切换器里不露金额）；其余不遮
+    /// 上锁 → 应用锁；已登录且即将离开前台（inactive）且开了应用锁或隐私模式 → 纯色遮罩
+    /// （进后台前系统会抓快照，多任务切换器里不露金额）；未登录页本身没有账目内容，不遮；
+    /// 其余不遮
     private var shieldMode: PrivacyShield.Mode {
         if app.isLocked {
             return .lock
         }
-        if scenePhase != .active && (app.settings.biometricLockEnabled || app.settings.privacyOn) {
+        if app.session.phase == .signedIn,
+           scenePhase != .active,
+           app.settings.biometricLockEnabled || app.settings.privacyOn {
             return .cover
         }
         return .hidden

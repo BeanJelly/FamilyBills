@@ -236,7 +236,13 @@ final class SessionStore {
     func setSession(_ next: Session) {
         revision += 1
         resetBudgetMemory()
+        // 旧身份的在途请求全部取消置空：响应回来也会因 revision 变化作废
+        initInFlight?.cancel()
+        initInFlight = nil
+        categoryInFlight?.cancel()
         categoryInFlight = nil
+        budgetInFlight?.cancel()
+        budgetInFlight = nil
         categoriesAt = nil
         useIdentity(next)
         initialized = true
@@ -251,7 +257,13 @@ final class SessionStore {
         revision += 1
         let familyId = current?.family.id
         resetBudgetMemory()
+        // 在途请求一并取消置空：响应回来也会因 revision 变化作废，不能让它挂在旧会话上
+        initInFlight?.cancel()
+        initInFlight = nil
+        categoryInFlight?.cancel()
         categoryInFlight = nil
+        budgetInFlight?.cancel()
+        budgetInFlight = nil
         categoriesAt = nil
         current = nil
         categories = []

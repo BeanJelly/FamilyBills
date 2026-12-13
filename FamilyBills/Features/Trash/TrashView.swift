@@ -126,8 +126,14 @@ final class TrashModel {
         }
     }
 
-    /// 点击行：拉最新详情后打开弹层
+    /// 点击行：拉最新详情后打开弹层（detailLoadingID 忙锁防重复点击重复请求）
+    /// 正在拉详情的条目 id（非 nil = 详情请求进行中）
+    private(set) var detailLoadingID: Int?
+
     @MainActor func openDetail(_ app: AppModel, entry: TrashEntry) async {
+        guard detailLoadingID == nil else { return }
+        detailLoadingID = entry.id
+        defer { detailLoadingID = nil }
         do {
             selected = try await app.services.entries.trashEntry(id: entry.id)
         } catch {
@@ -473,6 +479,22 @@ final class TrashModel {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         } else {
+            if !model.error.isEmpty {
+                // 有列表时错误以提示条叠加，不顶掉已加载的行
+                ErrorBanner(message: model.error,
+                            actionTitle: "重试",
+                            action: {
+                                Task {
+                                    if model.hasMore {
+                                        await model.load(app, more: true)
+                                    } else {
+                                        await model.load(app)
+                                    }
+                                }
+                            })
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16))
+            }
             ForEach(model.rows) { row in
                 Button {
                     Task { await model.openDetail(app, entry: row.entry) }
@@ -484,23 +506,35 @@ final class TrashModel {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(Theme.text)
+                .disabled(model.detailLoadingID != nil)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
             if model.hasMore {
+                // 自动续拉：行出现即拉下一页；失败后按文案点按重试
                 Button {
                     Task { await model.load(app, more: true) }
                 } label: {
-                    Text(model.isLoadingMore ? "正在加载…" : "查看更多")
-                        .font(.footnote)
-                        .foregroundColor(Theme.primary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 8) {
+                        if model.isLoadingMore {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(model.isLoadingMore ? "正在加载更多…"
+                                : (model.error.isEmpty ? "加载更多" : "加载失败，点此重试"))
+                            .font(.footnote)
+                            .foregroundColor(model.error.isEmpty ? Theme.primary : Theme.danger)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.isLoadingMore)
+                .disabled(model.isLoadingMore || model.isLoading)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
+                .task {
+                    await model.load(app, more: true)
+                }
             }
         }
     }
@@ -645,19 +679,19 @@ final class TrashModel {
     }
 
     // MARK: - 恢复 / 彻底删除确认文案（普通与特殊回款不同）
+    // 规则 13：系统弹窗不吃 privacyRedacted，确认文案不含具体金额
 
     private var restoreDialogMessage: String {
-        let amount = "¥" + Money.format(entry.amount)
         if entry.businessKind != .normal {
-            return entry.businessKind.label + " " + amount + "（" + entry.occurredOn
+            return entry.businessKind.label + "（" + entry.occurredOn
                 + "）将重新占用可退额度，并计入到账期间的消费统计。"
         }
-        return entry.categoryName + " " + amount + "（" + entry.occurredOn
+        return entry.categoryName + "（" + entry.occurredOn
             + "）将恢复并计入发生日期所在期间的统计。"
     }
 
     private var purgeDialogMessage: String {
-        return entry.categoryName + " ¥" + Money.format(entry.amount) + "（" + entry.occurredOn
+        return entry.categoryName + "（" + entry.occurredOn
             + "）及其操作历史将被永久删除，无法再恢复。"
     }
 

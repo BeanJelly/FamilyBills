@@ -419,7 +419,12 @@ final class ReceivablesModel {
     // MARK: - 列表行
 
     private func receivableRow(_ item: ReceivableListItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        // 金额格式化一次成型，行重渲染时不重复算
+        let sourceAmountText = Money.format(item.sourceAmount)
+        let expectedText = Money.format(item.expectedAmount)
+        let receivedText = Money.format(item.receivedAmount)
+        let outstandingText = Money.format(item.outstandingAmount)
+        return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 6) {
                     Text(item.counterparty)
@@ -430,18 +435,14 @@ final class ReceivablesModel {
                         StatusChip("已逾期", background: Theme.dangerBackground, foreground: Theme.danger)
                     }
                 }
-                Text(item.sourceCategoryName + " ¥" + Money.format(item.sourceAmount)
+                Text(item.sourceCategoryName + " ¥" + sourceAmountText
                         + " · " + item.sourceOccurredOn + " · 付款 " + item.sourceMemberNickname).privacyRedacted()
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）
-                (Text("约定 ¥" + Money.format(item.expectedAmount)
-                        + " · 已收 ¥" + Money.format(item.receivedAmount) + " · 待收 ")
-                    .foregroundColor(Theme.textMuted)
-                    + Text("¥" + Money.format(item.outstandingAmount))
-                    .fontWeight(.semibold)
-                    .foregroundColor(Theme.textHeading))
+                Text("\(Text("约定 ¥" + expectedText
+                        + " · 已收 ¥" + receivedText + " · 待收 ").foregroundColor(Theme.textMuted))\(Text("¥" + outstandingText).font(.caption.weight(.semibold)).foregroundColor(Theme.textHeading))")
                     .privacyRedacted()
                     .font(.caption)
                     .monospacedDigit()
@@ -455,6 +456,7 @@ final class ReceivablesModel {
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
                 }
             }
             Image(systemName: "chevron.right")

@@ -45,6 +45,8 @@ final class AccountFlowModel {
     private(set) var isTruncated = false
     private(set) var isLoading = false
     private(set) var loadError = ""
+    /// 已加载流水对应的月份：切月先清旧数据，避免上个月的流水在新月份标题下闪现
+    private(set) var loadedMonth = ""
 
     @ObservationIgnored private var generation = 0
 
@@ -62,19 +64,29 @@ final class AccountFlowModel {
         return (account.balance < 0 ? "当前欠款" : "当前余额") + " ¥" + Money.format(account.balance.absolute)
     }
 
-    func load(_ app: AppModel) async {
+    /// refreshAccount：下拉刷新时顺带重取账户余额（平时只在首次进页取一次）
+    func load(_ app: AppModel, refreshAccount: Bool = false) async {
         generation += 1
         let request = generation
         isLoading = true
         loadError = ""
+        if month != loadedMonth {
+            // 切月先清掉旧月份的流水与合计：骨架接管，旧数据不在新月份下闪现
+            dayGroups = []
+            entryTotals = nil
+            transferIn = 0
+            transferOut = 0
+            isTruncated = false
+        }
         defer {
             if request == generation {
                 isLoading = false
             }
         }
         do {
-            if account == nil {
+            if account == nil || refreshAccount {
                 let list = try await app.services.accounts.list()
+                guard request == generation else { return }
                 account = list.first { $0.id == accountID }
                 if account == nil {
                     loadError = "账户不存在或已被删除"
@@ -106,6 +118,7 @@ final class AccountFlowModel {
     }
 
     private func apply(entries: EntriesPage, transfers: TransferPage) {
+        loadedMonth = month
         entryTotals = entries.totals
         // 转账方向按本账户视角：转入 +、转出 −（转出实际扣减 = amount + fee）
         transferIn = transfers.items
@@ -228,7 +241,10 @@ struct AccountFlowView: View {
         .task(id: model.month) {
             await model.load(app)
         }
-        .refreshable { await model.load(app) }
+        .refreshable {
+            // 下拉刷新顺带重取账户余额：他处转入转出后余额不再滞后
+            await model.load(app, refreshAccount: true)
+        }
         .contentMargins(.bottom, 96, for: .scrollContent)
     }
 
@@ -259,11 +275,12 @@ struct AccountFlowView: View {
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundColor(Theme.textSecondary)
+                            .privacyRedacted()
                     }
                 }
                 Spacer(minLength: 8)
             }
-            .privacyRedacted()
+            // 余额文字已单独脱敏：账户名与标签保持可读
             summaryGrid
         }
         .padding(16)
@@ -272,11 +289,13 @@ struct AccountFlowView: View {
 
     /// 四格：本月支出 / 本月收入 / 本月转入 / 本月转出
     private var summaryGrid: some View {
+        // 合计未到达前显示占位「—」，不误报 ¥0.00
+        let dash = "—"
         let cells: [(String, String, Color)] = [
-            ("本月支出", "¥" + Money.format(model.entryTotals?.expense ?? 0), Theme.text),
-            ("本月收入", "¥" + Money.format(model.entryTotals?.income ?? 0), Theme.income),
-            ("本月转入", "+¥" + Money.format(model.transferIn), Theme.income),
-            ("本月转出", "−¥" + Money.format(model.transferOut), Theme.text),
+            ("本月支出", model.entryTotals == nil ? dash : "¥" + Money.format(model.entryTotals?.expense ?? 0), Theme.text),
+            ("本月收入", model.entryTotals == nil ? dash : "¥" + Money.format(model.entryTotals?.income ?? 0), Theme.income),
+            ("本月转入", model.entryTotals == nil ? dash : "+¥" + Money.format(model.transferIn), Theme.income),
+            ("本月转出", model.entryTotals == nil ? dash : "−¥" + Money.format(model.transferOut), Theme.text),
         ]
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 8) {
@@ -295,7 +314,6 @@ struct AccountFlowView: View {
                 }
             }
         }
-        .privacyRedacted()
     }
 
     private func summaryCell(_ label: String, value: String, color: Color) -> some View {
@@ -309,6 +327,7 @@ struct AccountFlowView: View {
                 .foregroundColor(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
+                .privacyRedacted()
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -375,6 +394,7 @@ struct AccountFlowView: View {
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundColor(row.positive ? Theme.income : Theme.text)
+                .privacyRedacted()
         }
         .padding(.vertical, 9)
         // 行间细分隔线：左缩进到文字起点（图标 18×1.7 + 间距 12 ≈ 43）
@@ -385,7 +405,7 @@ struct AccountFlowView: View {
                 .padding(.leading, 43)
                 .opacity(showSeparator ? 1 : 0)
         }
-        .privacyRedacted()
+        // 金额已单独脱敏：分类 / 备注 / 时刻保持读屏可读
         .accessibilityElement(children: .combine)
     }
 

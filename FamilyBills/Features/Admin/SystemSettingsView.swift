@@ -462,6 +462,8 @@ struct SystemSettingsView: View {
                                     .controlSize(.small)
                             }
                             Text(model.inviteCode.isEmpty ? "生成邀请码" : "重新生成")
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                     }
                     .buttonStyle(.glass)
@@ -471,6 +473,8 @@ struct SystemSettingsView: View {
                             Task { await model.clearInviteCode(app) }
                         } label: {
                             Text("清除")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.glass)
                         .foregroundStyle(Theme.danger)
@@ -555,9 +559,7 @@ struct SystemSettingsView: View {
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    (Text("最近一次成功：").foregroundColor(Theme.textSecondary)
-                        + Text(heartbeatHead).foregroundColor(Theme.textHeading)
-                        + Text("（断档超 26 小时会推送告警）").foregroundColor(Theme.textSecondary))
+                    Text("\(Text("最近一次成功：").foregroundColor(Theme.textSecondary))\(Text(heartbeatHead).foregroundColor(Theme.textHeading))\(Text("（断档超 26 小时会推送告警）").foregroundColor(Theme.textSecondary))")
                         .font(.footnote)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -576,22 +578,19 @@ struct SystemSettingsView: View {
         String(model.backupHeartbeat.prefix(16)).replacingOccurrences(of: "T", with: " ")
     }
 
+    /// iOS 26 起弃用 Text + Text 拼接：各段保留配色，合成单条 Text 插值
     private var drillLine: Text {
         let lead = Text("恢复演练：每周日自动把最新备份恢复到临时库验证——")
             .foregroundColor(Theme.textSecondary)
         guard let drill = model.restoreDrill else {
-            return lead + Text("还没有演练记录（周日 04:35 首跑）").foregroundColor(Theme.textSecondary)
+            return Text("\(lead)\(Text("还没有演练记录（周日 04:35 首跑）").foregroundColor(Theme.textSecondary))")
         }
         if drill.status == "ok" {
             let dateText = String((drill.date ?? "").prefix(8))
             let entriesText = drill.entries.map { String($0) } ?? "?"
-            return lead
-                + Text("上次成功（" + dateText + "，" + entriesText + " 条）").foregroundColor(Theme.income)
-                + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+            return Text("\(lead)\(Text("上次成功（" + dateText + "，" + entriesText + " 条）").foregroundColor(Theme.income))\(Text("，失败会推送告警").foregroundColor(Theme.textSecondary))")
         }
-        return lead
-            + Text("上次失败：" + (drill.error ?? "未知原因")).foregroundColor(Theme.danger)
-            + Text("，失败会推送告警").foregroundColor(Theme.textSecondary)
+        return Text("\(lead)\(Text("上次失败：" + (drill.error ?? "未知原因")).foregroundColor(Theme.danger))\(Text("，失败会推送告警").foregroundColor(Theme.textSecondary))")
     }
 
     // MARK: - 自动化任务

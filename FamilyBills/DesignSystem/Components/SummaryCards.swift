@@ -106,6 +106,7 @@ import SwiftUI
 /// 净支出预算条：可用 = 预算 + 结转；≥80% 预警（warning）、≥100% 超支（danger）；
 /// 点击展开「已用 / 可用」详情与「调整预算」；仅当 budget > 0 渲染
 @MainActor struct BudgetBar: View {
+    @Environment(AppModel.self) private var app
     private let budget: Decimal
     private let spent: Decimal
     private let carry: Decimal
@@ -159,6 +160,8 @@ import SwiftUI
                         ProgressBar(progress: currentPct / 100,
                                     tint: fillColor(over: over, warn: warn), height: 7)
                             .frame(maxWidth: .infinity)
+                            // 隐私模式下进度比例也算敏感信息：VoiceOver 一并跳过
+                            .accessibilityHidden(app.settings.privacyOn)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())

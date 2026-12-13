@@ -18,9 +18,12 @@ final class GoalFormModel {
     var errorTick = 0
 
     let editing: SavingsGoal?
+    /// 打开表单时既有的目标日期：逾期目标编辑时日期下限取它，保证原日期仍可选
+    let originalTargetDate: Date
 
     init(goal: SavingsGoal?) {
         self.editing = goal
+        self.originalTargetDate = goal?.targetOn.flatMap { LedgerDate.parse($0) } ?? Date()
         guard let goal else { return }
         name = goal.name
         targetAmount = Money.compact(goal.targetAmount)
@@ -213,7 +216,8 @@ struct GoalFormSheet: View {
                 DateField("目标日期", date: Binding(
                     get: { model.targetDate },
                     set: { model.targetDate = $0 }
-                ), in: todayDate ... Date.distantFuture)
+                // 下限取「今天 / 原日期」较早者：逾期目标的原日期不被顶掉
+                ), in: min(todayDate, model.originalTargetDate) ... Date.distantFuture)
             }
         }
     }
@@ -270,15 +274,8 @@ struct GoalFormSheet: View {
             }
             .buttonStyle(.glassProminent)
             .tint(Theme.primary)
-            .disabled(model.isSaving || trimmedName.isEmpty || !Money.isValidAmount(trimmedAmount))
+            // 只锁保存进行中；空名称 / 非法金额交给 save() 的校验给 formError，按钮禁死会让错误提示永远出不来
+            .disabled(model.isSaving)
         }
-    }
-
-    private var trimmedName: String {
-        model.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var trimmedAmount: String {
-        model.targetAmount.trimmingCharacters(in: .whitespaces)
     }
 }

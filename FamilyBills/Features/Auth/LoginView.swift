@@ -368,6 +368,7 @@ import UIKit
             }
             .navigationTitle("服务器")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
@@ -394,6 +395,8 @@ import UIKit
             return
         }
         app.updateServerURL(trimmed)
+        // 换了服务器：公开 features（注册入口 / 上限等）立即按新地址重取
+        Task { _ = try? await app.features.get() }
         dismiss()
     }
 }

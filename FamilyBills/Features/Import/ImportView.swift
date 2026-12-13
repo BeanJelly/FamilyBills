@@ -187,14 +187,15 @@ final class ImportModel {
         fileName = url.lastPathComponent
         failures = []
         progress = ImportProgress()
-        step = .preview
-        // 预览阶段就需要账户列表（匹配列展示）；分类走 session 缓存已就绪
+        // 预览阶段就需要账户列表（匹配列展示）：账户拉齐并重建派生数据后再切预览，
+        // 避免先落预览态却渲染不出映射列
         if accounts.isEmpty {
             if let options = try? await app.services.accounts.options() {
                 accounts = options
             }
         }
         rebuildDerived(app)
+        step = .preview
     }
 
     /// 「换个文件」/「再导一份」：回到第一步
@@ -264,7 +265,15 @@ final class ImportModel {
 
         for row in rows {
             if aborted { break }
-            guard let type = row.type else { continue }
+            // 类型无法识别的行也计入进度并留下失败明细，不再静默跳过
+            guard let type = row.type else {
+                progress.failed += 1
+                failures.append(ImportFailure(line: row.line,
+                                              note: failureNote(row),
+                                              reason: "收支类型无法识别"))
+                progress.done += 1
+                continue
+            }
             guard let category = index.matchCategory(row) else {
                 progress.failed += 1
                 failures.append(ImportFailure(line: row.line,
@@ -363,6 +372,11 @@ struct ImportView: View {
                       allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let url = urls.first {
                 Task { await model.loadFile(url, app) }
+            } else if case .failure(let error) = result {
+                // 用户主动取消不打扰；其余失败给出提示
+                if let cocoa = error as? CocoaError, cocoa.code == .userCancelled { return }
+                app.toast.show("文件选择失败，请重试")
+                model.errorTick += 1
             }
         }
         .confirmationDialog("导入 \(String(model.importableRows.count)) 条？", isPresented: $showConfirm,

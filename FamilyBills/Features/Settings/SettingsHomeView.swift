@@ -25,6 +25,8 @@ final class SettingsHomeModel {
     @ObservationIgnored private var loadedOnce = false
     /// 上次拉计数的 revision：页面重新可见但 revision 没变时不重复两笔请求
     @ObservationIgnored private var loadedRevision: Int?
+    /// 竞态守卫：旧一轮 load 未返回时不允许它覆盖新一轮的结果
+    @ObservationIgnored private var generation = 0
 
     /// 从离线缓存同步预填昵称与入口计数（SWR：切到「我的」即显，不闪「加载中」）
     @MainActor func hydrateFromCache(_ app: AppModel) {
@@ -48,6 +50,8 @@ final class SettingsHomeModel {
     /// 初次与 app.revision 变化时刷新摘要值（task(id:) 首次出现也会执行）
     @MainActor func load(_ app: AppModel) async {
         guard app.session.current != nil else { return }
+        generation += 1
+        let request = generation
         hydrateFromCache(app)
         var categoriesTask: Task<Void, Never>?
         var budgetTask: Task<Void, Never>?
@@ -62,16 +66,23 @@ final class SettingsHomeModel {
             let recurringTask = Task { try await app.services.recurring.list() }
             let accountsTask = Task { try await app.services.accounts.list() }
             let recurringList = try? await recurringTask.value
+            guard request == generation else { return }
             if let list = recurringList {
                 recurringCount = list.filter { $0.active }.count
             }
             let accountList = try? await accountsTask.value
+            guard request == generation else { return }
             if let list = accountList {
                 accountCount = list.filter { !$0.archived }.count
             }
-            if let recurringCount, let accountCount, let familyId = app.session.family?.id {
+            // 两笔请求本轮都拿到结果才回写离线缓存，
+            // 避免把「旧缓存 + 半新值」的混合当成最新计数存回去
+            if let recurring = recurringList, let accounts = accountList,
+               let familyId = app.session.family?.id {
                 app.offlineCache.save(
-                    SettingsCountsCacheFile(recurringCount: recurringCount, accountCount: accountCount),
+                    SettingsCountsCacheFile(
+                        recurringCount: recurring.filter { $0.active }.count,
+                        accountCount: accounts.filter { !$0.archived }.count),
                     key: "settings-counts:\(String(familyId))"
                 )
             }

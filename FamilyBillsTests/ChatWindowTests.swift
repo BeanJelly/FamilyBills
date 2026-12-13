@@ -184,3 +184,21 @@ struct ChatMessageRowItemTests {
         #expect(!rows[1].showsTimeHeader)
     }
 }
+
+/// 左滑显示时刻的位移钳制（ChatMessageRow.swift 里的 ChatTimeRevealState.clampedOffset：
+/// 右滑不打开展示；左滑按位移量跟随，钳在 0…maxReveal）
+@Suite("时刻左滑位移钳制")
+struct ChatTimeRevealClampTests {
+    @Test("右滑与零位移不显示；左滑取正值跟随手指")
+    func directionAndMagnitude() {
+        #expect(ChatTimeRevealState.clampedOffset(0) == 0)
+        #expect(ChatTimeRevealState.clampedOffset(120) == 0)
+        #expect(ChatTimeRevealState.clampedOffset(-40) == 40)
+    }
+
+    @Test("大幅左滑钳制在 maxReveal")
+    func clampsToMax() {
+        #expect(ChatTimeRevealState.maxReveal == 56)
+        #expect(ChatTimeRevealState.clampedOffset(-10_000) == ChatTimeRevealState.maxReveal)
+    }
+}
