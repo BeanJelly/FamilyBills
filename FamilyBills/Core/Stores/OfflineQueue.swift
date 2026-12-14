@@ -55,8 +55,8 @@ struct ReplayResult: Hashable, Sendable {
 @MainActor
 @Observable
 final class OfflineQueue {
-    static let maxItems = 100
-    static let maxFailures = 20
+    nonisolated static let maxItems = 100
+    nonisolated static let maxFailures = 20
 
     /// 异步闭包类型必须显式标 @MainActor：闭包在主线程上下文创建，转成非隔离的 async 函数类型会「loses global actor」编译失败
     private let send: @MainActor (QueuedWrite) async throws -> Void

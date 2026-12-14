@@ -31,11 +31,11 @@ private struct MemoryCacheEntry {
 /// 登出时由 SessionStore.clear() 调 clearAll() 同步清内存并物理清空磁盘，避免共享设备残留。
 @MainActor
 final class OfflineCache {
-    static let currentSchemaVersion = 2
+    nonisolated static let currentSchemaVersion = 2
     /// 默认缓存最长有效期（30 天）；过期后视为失效并清理磁盘文件
-    static let defaultTTL: TimeInterval = 30 * 24 * 3_600
+    nonisolated static let defaultTTL: TimeInterval = 30 * 24 * 3_600
     /// 内存层最多保留条数（防止长会话内存无限增长）
-    static let maxMemoryEntries = 80
+    nonisolated static let maxMemoryEntries = 80
 
     /// 可选自定义目录（单元测试指到临时目录，生产为 nil 使用 Application Support）
     private let customDirectory: URL?
