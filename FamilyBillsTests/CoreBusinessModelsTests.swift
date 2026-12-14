@@ -2,14 +2,14 @@ import Foundation
 import Testing
 @testable import FamilyBills
 
+private struct MockOrderedRow: Identifiable, Equatable, Sendable {
+    let id: Int
+    let title: String
+}
+
 /// 核心公共原语与跨账号安全隔离测试
 @Suite("核心原语与跨账号隔离")
 struct CoreBusinessModelsTests {
-    private struct MockRow: Identifiable, Equatable {
-        let id: Int
-        let title: String
-    }
-
     @Test("GenerationGate 正确递增与判定最新令牌")
     func generationGateBehavior() {
         var gate = GenerationGate()
@@ -24,13 +24,13 @@ struct CoreBusinessModelsTests {
 
     @Test("OrderedPageMerger 遇重复 ID 原地更新并保持原有顺序")
     func orderedPageMergerUpdatesInPlace() {
-        let existing = [MockRow(id: 1, title: "旧1"), MockRow(id: 2, title: "旧2")]
-        let incoming = [MockRow(id: 2, title: "新2"), MockRow(id: 3, title: "新3")]
+        let existing = [MockOrderedRow(id: 1, title: "旧1"), MockOrderedRow(id: 2, title: "旧2")]
+        let incoming = [MockOrderedRow(id: 2, title: "新2"), MockOrderedRow(id: 3, title: "新3")]
         let merged = OrderedPageMerger.merge(existing: existing, incoming: incoming)
         #expect(merged == [
-            MockRow(id: 1, title: "旧1"),
-            MockRow(id: 2, title: "新2"),
-            MockRow(id: 3, title: "新3"),
+            MockOrderedRow(id: 1, title: "旧1"),
+            MockOrderedRow(id: 2, title: "新2"),
+            MockOrderedRow(id: 3, title: "新3"),
         ])
     }
 
@@ -58,7 +58,7 @@ struct CoreBusinessModelsTests {
             .appendingPathComponent("FamilyBillsQueueIsolation-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let queue = OfflineQueue(send: { _ in
+        let queue = OfflineQueue(send: { @MainActor _ in
             throw APIError(status: 400, code: "INVALID", message: "校验失败", existing: nil)
         }, directory: dir)
 

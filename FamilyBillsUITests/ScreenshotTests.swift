@@ -63,6 +63,7 @@ final class ScreenshotTests: XCTestCase {
         return list
     }
 
+    @MainActor
     func testScreenshots() throws {
         let environment = ProcessInfo.processInfo.environment
         let directory = environment["SCREENSHOT_DIR"] ?? NSTemporaryDirectory() + "/screenshots"
@@ -90,6 +91,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertGreaterThan(written, 0, "一张截图都没有写出来")
     }
 
+    @MainActor
     @discardableResult
     private func shoot(_ name: String, to directory: String) -> Bool {
         let png = XCUIScreen.main.screenshot().pngRepresentation

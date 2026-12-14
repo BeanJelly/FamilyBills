@@ -3,29 +3,55 @@ import os
 import Testing
 @testable import FamilyBills
 
+private struct MockHTTPStubResponse: Sendable {
+    let status: Int
+    let contentType: String
+    let data: Data
+}
+
+private struct MockHTTPHandlerBox: Sendable {
+    var handler: (@Sendable (URLRequest) throws -> MockHTTPStubResponse)?
+}
+
 /// 线程安全的 URLProtocol 拦截器（使用 OSAllocatedUnfairLock 满足 Swift 6 严格并发）
 private final class MockHTTPProtocol: URLProtocol {
-    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+    typealias Handler = @Sendable (URLRequest) throws -> MockHTTPStubResponse
 
-    private static let handlerLock = OSAllocatedUnfairLock<Handler?>(initialState: nil)
+    private static let handlerLock = OSAllocatedUnfairLock<MockHTTPHandlerBox>(
+        initialState: MockHTTPHandlerBox())
 
     static func setHandler(_ handler: Handler?) {
-        handlerLock.withLock { $0 = handler }
+        handlerLock.withLock { $0.handler = handler }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let handler = Self.handlerLock.withLock { $0 }
+        let handler = Self.handlerLock.withLock { $0.handler }
         guard let handler else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
         do {
-            let (response, data) = try handler(request)
+            let stub = try handler(request)
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: stub.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": stub.contentType]
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
+            if !stub.data.isEmpty {
+                client?.urlProtocol(self, didLoad: stub.data)
+            }
             client?.urlProtocolDidFinishLoading(self)
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
@@ -59,7 +85,7 @@ struct APIClientTests {
     @Test("TLS 证书错误归类为非离线致命错误，不误触离线队列")
     func tlsErrorIsNotOfflineNetworkError() async {
         let client = makeClient()
-        MockHTTPProtocol.setHandler { _ in
+        MockHTTPProtocol.setHandler { @Sendable _ in
             throw URLError(.serverCertificateUntrusted)
         }
         defer { MockHTTPProtocol.setHandler(nil) }

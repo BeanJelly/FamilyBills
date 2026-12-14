@@ -115,6 +115,8 @@ enum NotificationDestination: String, Hashable, Sendable, CaseIterable {
             return .openAccounts
         case NotificationDestination.openReceivables.rawValue:
             return .openReceivables
+        case NotificationDestination.openSubscriptions.rawValue:
+            return .openSubscriptions
         default:
             return fallback
         }

@@ -147,7 +147,7 @@ struct LedgerModelDayGroupsTests {
 
 /// 聊天消息行的渲染输入预计算：首行必有日期分隔、跨日切换处分隔、非分隔行文案为空
 @Suite("聊天消息行渲染输入预计算")
-struct ChatMessageRowItemTests {
+struct PerfChatMessageRowItemTests {
     @Test("首条必有日期分隔；同一天后续行不再分隔")
     func sameDayShowsDividerOnlyOnce() {
         let rows = ChatMessageRowItem.buildRows([
