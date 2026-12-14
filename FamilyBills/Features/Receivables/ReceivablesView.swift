@@ -49,8 +49,6 @@ final class ReceivablesModel {
     private(set) var loaded = false
 
     @ObservationIgnored private var generation = 0
-    /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
-    @ObservationIgnored private var seenIDs: Set<Int> = []
 
     var hasMore: Bool { nextCursor != nil }
 
@@ -86,24 +84,8 @@ final class ReceivablesModel {
             totals = page.totals
             nextCursor = page.nextCursor
             loaded = true
-            // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
-            if more {
-                var appended: [ReceivableListItem] = []
-                for item in page.items where !seenIDs.contains(item.id) {
-                    seenIDs.insert(item.id)
-                    appended.append(item)
-                }
-                items.append(contentsOf: appended)
-            } else {
-                var fresh: [ReceivableListItem] = []
-                var ids: Set<Int> = []
-                for item in page.items where !ids.contains(item.id) {
-                    ids.insert(item.id)
-                    fresh.append(item)
-                }
-                seenIDs = ids
-                items = fresh
-            }
+            items = more ? OrderedPageMerger.merge(existing: items, incoming: page.items)
+                         : OrderedPageMerger.merge(existing: [], incoming: page.items)
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -114,7 +96,6 @@ final class ReceivablesModel {
     /// 筛选变化：清空列表与汇总后重新加载（同 Web 端 switchFilter）
     @MainActor func switchFilter(_ app: AppModel) async {
         items = []
-        seenIDs = []
         nextCursor = nil
         totals = ReceivableTotals(count: 0, outstanding: 0, overdueOutstanding: 0)
         await load(app)
@@ -162,7 +143,7 @@ final class ReceivablesModel {
         .onChange(of: model.overdueOnly) { _, _ in
             Task { await model.switchFilter(app) }
         }
-        .onChange(of: app.revision) { _, _ in
+        .onChange(of: String(app.revisions.receivables) + ":" + String(app.revisions.entries)) { _, _ in
             Task { await model.reloadIfLoaded(app) }
         }
         .sheet(item: $selectedItem) { item in

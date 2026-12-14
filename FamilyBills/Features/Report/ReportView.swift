@@ -1,227 +1,19 @@
 import SwiftUI
 
-// 任务 B5 · 年度报告（移植 Web 端 views/ReportView.vue）
-// 全年收支三卡 + 较去年对比 + 月度节奏 + TOP5 + 对账网格 + 成员贡献 + 一些数字；
-// 「分享年度账单」用 ReportCardRenderer 把 ReportCardView 渲成 PNG 后走系统分享（本地 Sheet）。
-
-/// 分享卡就绪后的本地 Sheet 数据（文件名 + 临时目录 URL）
-struct ReportShareFile: Identifiable {
-    let fileName: String
-    let url: URL
-
-    var id: String { fileName }
-}
-
-/// 月度节奏的单根柱（12 个月补零后的展示数据）
-struct ReportMonthBar: Identifiable {
-    let month: Int
-    let expense: Decimal
-
-    var id: Int { month }
-}
-
-/// 「较去年」对比数据（去年无收支数据时不产出）
-struct ReportYearDeltas {
-    let expensePct: Int?
-    let incomePct: Int?
-    let balanceDelta: Decimal
-}
-
-/// 年度对账网格的单格（该月无对账单 → row = nil）
-struct ReportStatementCell: Identifiable {
-    let month: Int
-    let row: StatementRow?
-
-    var id: Int { month }
-
-    var isClosed: Bool {
-        row?.status == APIConstants.statementClosed
-    }
-
-    var confirmedText: String? {
-        guard let row else { return nil }
-        return String(row.confirmedCount) + "/" + String(row.memberCount)
-    }
-}
-
-/// 年报页三张数字卡的数据
-struct ReportTotalCard: Identifiable {
-    let label: String
-    let value: Decimal
-    let color: Color
-
-    var id: String { label }
-}
-
-/// 对比 chip 的方向语义：positive = 对家庭有利（收入色）、negative = 不利（危险色）、neutral = 持平。
-/// 注意方向 ≠ 涨跌：支出上升是不利（negative），收入上升才是有利（positive）。
-enum ChipDirection: Hashable {
-    case positive
-    case negative
-    case neutral
-}
-
-/// 「较去年」对比 chip（文本 + 方向）
-struct ReportDeltaChip: Identifiable {
-    let text: String
-    let direction: ChipDirection
-
-    var id: String { text }
-}
-
-/// TOP5 行（序号 + 分类；enumerated 的元组不能直接做 ForEach id，先落成行模型）
-struct ReportRankRow: Identifiable {
-    let index: Int
-    let category: ReportData.TopCategory
-
-    /// 同名分类可并存：拼上序号保证 id 唯一，避免 ForEach 复用错行
-    var id: String { category.name + "#" + String(index) }
-}
-
-/// 成员贡献行（序号 + 成员）
-struct ReportMemberRow: Identifiable {
-    let index: Int
-    let member: ReportData.MemberSummary
-
-    /// 成员可重名：拼上序号保证 id 唯一
-    var id: String { member.nickname + "#" + String(index) }
-}
-
-@MainActor
-@Observable
-final class ReportModel {
-    let year: Int
-    private(set) var data: ReportData?
-    /// 去年数据（失败忽略，仅用于对比条）
-    private(set) var previous: ReportData?
-    private(set) var isLoading = false
-    private(set) var loadError = ""
-    private(set) var statementsEnabled = false
-    private(set) var statements: [StatementRow] = []
-    private(set) var isSharing = false
-    /// 首次加载已发起：骨架态借它覆盖「进场第一帧」，避免骨架与错误态之间的空白闪帧
-    private(set) var hasAttemptedLoad = false
-    /// 分享成功计数（驱动触感反馈）
-    var shareTick = 0
-    var sharedFile: ReportShareFile?
-
-    // —— 派生缓存（数据 / 对账单到达时重建一次，渲染不再逐帧拼 12 个月）——
-    /// 12 根柱（服务端不足 12 个月的补零）
-    private(set) var monthBars: [ReportMonthBar] = []
-    /// 月度柱峰值（下限 1，避免除零；同原计算属性口径）
-    private(set) var maxMonthExpense: Decimal = 1
-    /// 支出最高的月份（并列取第一个；全部为 0 时 = nil）
-    private(set) var topMonth: ReportMonthBar?
-    /// 该年 12 个月的对账单格（无对账单 → row = nil）
-    private(set) var yearStatementCells: [ReportStatementCell] = []
-
-    init(year: Int) {
-        // 年份合法范围 2000…当前年：未来年不进年度报告（副标题会错标「全年记录」），
-        // 越界一律收敛到上界（同 Web 端 year computed 的收敛思路）
-        let upper = max(2000, LedgerDate.currentYear())
-        self.year = (2000...upper).contains(year) ? year : upper
-    }
-
-    func load(_ app: AppModel) async {
-        hasAttemptedLoad = true
-        isLoading = true
-        loadError = ""
-        defer { isLoading = false }
-        do {
-            // 两年并发请求。不用 Swift 的并发绑定（async-let）：它的子任务是 @Sendable 非隔离闭包，捕获不了 MainActor 隔离的 app；
-            // Task { } 继承当前的主线程隔离，请求挂起在网络 await 上，两年仍是并行的。
-            let currentTask = Task { try await app.services.statistics.report(year: year) }
-            let lastTask = Task { try await app.services.statistics.report(year: year - 1) }
-            let current = try await currentTask.value
-            // 去年失败忽略：只影响「较去年」对比条
-            let last = try? await lastTask.value
-            data = current
-            previous = last
-            rebuildDerived()
-        } catch {
-            if (error as? APIError)?.isCancelled == true { return }
-            loadError = APIError.message(error)
-        }
-    }
-
-    /// 月度对账时间线：仅 features.statement.read 开启时拉取，过滤出本年 12 个月
-    func prepareStatements(_ app: AppModel) async {
-        if let features = try? await app.features.get() {
-            statementsEnabled = features.statement.read
-        }
-        guard statementsEnabled else { return }
-        let rows = (try? await app.services.statements.list()) ?? []
-        statements = rows.filter { $0.yearMonth.hasPrefix(String(year)) }
-        rebuildDerived()
-    }
-
-    /// 渲染分享长图 → PNG 写临时目录 → 本地 Sheet 分享；失败 toast（不打断页面）。
-    /// 视图光栅化在主线程，PNG 编码与落盘在后台（ReportCardRenderer.render 内部完成）。
-    func share(_ app: AppModel) async {
-        guard let report = data, !isSharing else { return }
-        isSharing = true
-        defer { isSharing = false }
-        if let url = await ReportCardRenderer.render(report: report, year: year) {
-            sharedFile = ReportShareFile(fileName: "小家账本_\(String(year))年度账单.png", url: url)
-            shareTick += 1
-        } else {
-            app.toast.show("当前设备无法生成图片")
-        }
-    }
-
-    // MARK: - 派生数据
-
-    var isCurrentYear: Bool {
-        year == LedgerDate.currentYear()
-    }
-
-    var currentMonthNumber: Int {
-        LedgerDate.monthNumber(of: LedgerDate.currentMonth())
-    }
-
-    /// 数据 / 对账单变化后重建月度柱、峰值、最高月与对账网格（一次遍历）
-    private func rebuildDerived() {
-        var byMonth: [Int: ReportData.MonthExpense] = [:]
-        for item in data?.months ?? [] {
-            byMonth[item.month] = item
-        }
-        let bars = (1...12).map { month in
-            ReportMonthBar(month: month, expense: byMonth[month]?.expense ?? 0)
-        }
-        monthBars = bars
-        let peak = max(bars.map(\.expense).max() ?? 0, 1)
-        maxMonthExpense = peak
-        topMonth = bars.first(where: { $0.expense == peak })
-
-        var rowByMonth: [Int: StatementRow] = [:]
-        for row in statements {
-            rowByMonth[Int(row.yearMonth.suffix(2)) ?? 0] = row
-        }
-        yearStatementCells = (1...12).map { month in
-            ReportStatementCell(month: month, row: rowByMonth[month])
-        }
-    }
-
-    var yearDeltas: ReportYearDeltas? {
-        guard let last = previous, let now = data,
-              !(last.totals.expense <= 0 && last.totals.income <= 0) else { return nil }
-        func pct(_ nowValue: Decimal, _ lastValue: Decimal) -> Int? {
-            guard lastValue > 0 else { return nil }
-            return ((nowValue - lastValue) / lastValue * 100).rounded(toPlaces: 0).intValue
-        }
-        return ReportYearDeltas(
-            expensePct: pct(now.totals.expense, last.totals.expense),
-            incomePct: pct(now.totals.income, last.totals.income),
-            balanceDelta: now.totals.balance - last.totals.balance
-        )
-    }
-}
+// 任务 B5 · 年度报告视图（Model 与辅助结构体已拆出至 ReportModel.swift）
 
 @MainActor
 struct ReportView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ReportModel
+
+    private var reportRevisionKey: String {
+        String(app.revisions.entries) + ":"
+            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.statements) + ":"
+            + String(app.revisions.receivables)
+    }
 
     init(year: Int) {
         _model = State(initialValue: ReportModel(year: year))
@@ -237,7 +29,7 @@ struct ReportView: View {
                 } else if !model.loadError.isEmpty && model.data == nil {
                     AsyncStateView(kind: .error, title: "报告暂时没加载出来", message: model.loadError,
                                    actionTitle: "重新加载",
-                                   action: { Task { await model.load(app) } })
+                                   action: { Task { await model.loadAll(app) } })
                 } else if let data = model.data {
                     hero
                     if let deltas = model.yearDeltas {
@@ -272,16 +64,18 @@ struct ReportView: View {
             }
         }
         .task(id: model.year) {
-            await model.load(app)
-            await model.prepareStatements(app)
+            await model.loadAll(app)
         }
         .refreshable {
-            await model.load(app)
-            // 下拉刷新同样补拉对账状态，开关切换 / 新对账单都能跟上
-            await model.prepareStatements(app)
+            await model.loadAll(app)
+        }
+        .onChange(of: reportRevisionKey) { _, _ in
+            Task { await model.loadAll(app) }
         }
         .contentMargins(.bottom, 96, for: .scrollContent)
-        .sheet(item: $model.sharedFile) { file in
+        .sheet(item: $model.sharedFile, onDismiss: {
+            model.closeSharedFile()
+        }) { file in
             ReportShareSheet(file: file)
         }
         .sensoryFeedback(.success, trigger: model.shareTick)

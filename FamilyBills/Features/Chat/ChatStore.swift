@@ -28,7 +28,8 @@ struct AttachmentDraft: Identifiable, Hashable, Sendable {
     let fileName: String
     let size: Int
     let mimeType: String
-    let fileData: Data
+    /// 上传变为 .ready 后立即置 nil，释放最多 50 MB 的本地附件内存
+    var fileData: Data?
     /// 0…1（上传中被钳到 ≤ 0.99，成功后置 1）
     var progress: Double
     var status: DraftStatus
@@ -127,8 +128,8 @@ final class ChatStore {
     private(set) var hasOlder = false
     private(set) var hasNewer = false
     private(set) var initialized = false
-    /// 面板内联错误条；附件选择失败等本地错误由视图直接写入（Web 端 chat.error = …）
-    var error = ""
+    /// 面板内联错误条；同步路径走 setSyncError，本地操作/校验/附件读取统一走 setLocalError
+    private(set) var error = ""
     /// 当前 error 是否来自同步 / 翻页路径：只有这类错误才允许被成功的轮询清掉，
     /// 附件选择失败、本地校验提示等用户刚触发的错误不能被后台轮询悄悄抹掉
     @ObservationIgnored private var errorIsSync = false
@@ -138,6 +139,25 @@ final class ChatStore {
     private func setSyncError(_ message: String) {
         error = message
         errorIsSync = true
+    }
+
+    /// 本地校验 / 发送 / 附件操作统一写错误：显式标记非同步错误，避免被轮询成功静默抹掉
+    func setLocalError(_ message: String) {
+        error = message
+        errorIsSync = false
+    }
+
+    private func clearError() {
+        error = ""
+        errorIsSync = false
+    }
+
+    private func setConnection(_ next: ChatConnection) {
+        guard connection != next else { return }
+        connection = next
+        if userId != nil {
+            schedulePoll()
+        }
     }
     /// 拉取游标：只被状态机内部读写，不驱动 UI
     @ObservationIgnored private(set) var through = ChatSeq.zero
@@ -258,6 +278,7 @@ final class ChatStore {
         readTarget = ChatSeq.zero
         attempts = 0
         seen.removeAll()
+        lastAcknowledged = nil
         state = nil
         messages = []
         messageRows = []
@@ -277,14 +298,15 @@ final class ChatStore {
         viewRevision += 1
         followingLatest = true
         unread = 0
-        error = ""
-        errorIsSync = false
+        connection = .connecting
+        clearError()
     }
 
-    /// 回到前台：重连并同步
+    /// 回到前台：重连、重新调度轮询并同步
     func resume() {
         active = true
         guard userId != nil else { return }
+        schedulePoll()
         Task { [weak self] in
             await self?.synchronizeNow()
         }
@@ -293,28 +315,32 @@ final class ChatStore {
         }
     }
 
-    /// 进入后台：断流（轮询循环对 active = false 自动跳过）
+    /// 进入后台：断流并取消轮询，避免 300s 死睡无法及时响应
     func pause() {
         active = false
         disconnectStream()
+        schedulePoll()
     }
 
-    /// 打开面板：open = true + loadInitial（重复打开只做一次同步）
-    func show(_ app: AppModel) async {
+    /// 打开面板：open = true + 重新调度轮询 + loadInitial（重复打开只做一次同步）
+    func show() async {
         if open {
-            await synchronize(app)
+            schedulePoll()
+            await synchronize()
             return
         }
         open = true
         seen.removeAll()
+        schedulePoll()
         refreshAttachmentConfig()
-        await loadInitial(app)
+        await loadInitial()
     }
 
     /// 关闭面板
     func hide() {
         open = false
         seen.removeAll()
+        schedulePoll()
     }
 
     // MARK: - 状态同步
@@ -381,7 +407,7 @@ final class ChatStore {
     }
 
     /// 面板 / 视图入口的在途合并（Web 端 synchronize）
-    func synchronize(_ app: AppModel) async {
+    func synchronize() async {
         await synchronizeNow()
     }
 
@@ -448,13 +474,12 @@ final class ChatStore {
     // MARK: - 首次加载与翻页
 
     /// 首次加载（Web 端 loadInitial）：有未读 → 从 lastReadSeq 之后向前翻；否则取最新 50 条
-    func loadInitial(_ app: AppModel) async {
+    func loadInitial() async {
         guard let userId, !isLoading else { return }
         let rev = generation
         let range = viewRevision
         isLoading = true
-        error = ""
-        errorIsSync = false
+        clearError()
         isLoadingOlder = false
         isLoadingNewer = false
         seen.removeAll()
@@ -502,7 +527,7 @@ final class ChatStore {
     }
 
     /// 查看更早的消息（带 generation / viewRevision 校验）
-    func loadOlder(_ app: AppModel) async {
+    func loadOlder() async {
         if isLoading || isLoadingOlder || isLoadingNewer || !hasOlder || messages.isEmpty { return }
         guard let userId else { return }
         let rev = generation
@@ -526,7 +551,7 @@ final class ChatStore {
     }
 
     /// 继续阅读新消息（面板入口；带 generation / viewRevision 校验）
-    func loadNewer(_ app: AppModel) async {
+    func loadNewer() async {
         await loadNewerNow()
     }
 
@@ -647,22 +672,22 @@ final class ChatStore {
 
     /// 发送（Web 端 send）：内容归一换行后 trim；校验空内容 / NUL / 超长 / 附件未就绪 / 待确认超量；
     /// 成功 merge + 同步；失败标记 failed 与可重试性
-    func send(_ app: AppModel, existing: PendingMessage? = nil) async {
+    func send(existing: PendingMessage? = nil) async {
         guard let userId, state?.available == true else { return }
         if let existing, existing.status == .sending { return }
         if existing == nil && pending.count >= ChatWindowState.maxPendingMessages {
-            error = "待确认消息较多，请先重试已有消息"
+            setLocalError("待确认消息较多，请先重试已有消息")
             return
         }
         let content = existing?.content ?? normalizedContent(draft)
         if existing == nil && attachmentDrafts.contains(where: { $0.status != .ready }) {
-            error = "请等待附件上传完成，或移除上传失败的附件"
+            setLocalError("请等待附件上传完成，或移除上传失败的附件")
             return
         }
         let attachments = existing?.attachments ?? attachmentDrafts.compactMap { $0.attachment }
         if (content.isEmpty && attachments.isEmpty) || content.contains("\0")
             || content.count > maxDraftLength {
-            error = "请填写消息或添加附件，文字最多 2000 字"
+            setLocalError("请填写消息或添加附件，文字最多 2000 字")
             return
         }
         var item: PendingMessage
@@ -687,11 +712,19 @@ final class ChatStore {
                 content: content,
                 attachmentIds: attachments.map(\.id)))
             guard rev == generation else { return }
-            merge([saved])
-            error = ""
-            errorIsSync = false
-            Task { [weak self] in
-                await self?.synchronizeNow()
+            clearError()
+            if hasNewer {
+                // 用户正停在历史窗口：不把最新消息直接拼到旧窗口尾部制造 seq 断层，
+                // 消掉待确认项并重载最新窗口
+                pending.removeAll { $0.clientMessageId == item.clientMessageId }
+                Task { [weak self] in
+                    await self?.loadInitial()
+                }
+            } else {
+                merge([saved])
+                Task { [weak self] in
+                    await self?.synchronizeNow()
+                }
             }
         } catch {
             guard rev == generation else { return }
@@ -711,9 +744,9 @@ final class ChatStore {
                 let status = apiError?.status ?? 0
                 pending[index].retryable = ![400, 403, 404, 409].contains(status)
                 pending[index].error = APIError.message(error)
-                self.error = apiError?.code == "CHAT_ATTACHMENT_UNAVAILABLE"
+                setLocalError(apiError?.code == "CHAT_ATTACHMENT_UNAVAILABLE"
                     ? "附件已过期或不可用，请重新选择附件发送"
-                    : "发送结果待确认，请点击消息重试；不会重复发送"
+                    : "发送结果待确认，请点击消息重试；不会重复发送")
             }
         }
     }
@@ -722,14 +755,14 @@ final class ChatStore {
     func editFailed(_ item: PendingMessage) {
         guard item.status == .failed, item.retryable == false else { return }
         if !draft.isEmpty || !attachmentDrafts.isEmpty {
-            error = "请先发送或清空当前草稿，再重新编辑这条消息"
+            setLocalError("请先发送或清空当前草稿，再重新编辑这条消息")
             return
         }
         draft = item.content
         pending.removeAll { $0.clientMessageId == item.clientMessageId }
-        error = item.attachments.isEmpty
+        setLocalError(item.attachments.isEmpty
             ? "消息已放回输入框，请修改后发送"
-            : "文字已放回输入框，请重新选择附件后发送"
+            : "文字已放回输入框，请重新选择附件后发送")
     }
 
     /// 清除一条发送失败的待确认消息（气泡长按菜单「删除草稿」）：仅失败状态可清
@@ -758,22 +791,21 @@ final class ChatStore {
 
     /// 添加待发送附件并串行上传（Web 端 addAttachments）；
     /// 限制：每条 ≤ 5 个、单个 1 字节–20MB、合计 ≤ 50MB（超限提示文案照 chat.ts）
-    func addAttachments(_ app: AppModel,
-                        files: [(data: Data, fileName: String, mimeType: String)]) async {
+    func addAttachments(files: [(data: Data, fileName: String, mimeType: String)]) async {
         guard userId != nil, attachmentsEnabled, state?.available == true else { return }
         var accepted: [String] = []
         var total = attachmentDrafts.reduce(0) { $0 + $1.size }
         for file in files {
             if attachmentDrafts.count >= Self.maxAttachments {
-                error = "每条消息最多 5 个附件"
+                setLocalError("每条消息最多 5 个附件")
                 break
             }
             if file.data.isEmpty || file.data.count > Self.maxAttachmentBytes {
-                error = "单个附件须为 1 字节至 20 MB"
+                setLocalError("单个附件须为 1 字节至 20 MB")
                 continue
             }
             if total + file.data.count > Self.maxMessageAttachmentBytes {
-                error = "每条消息的附件总大小不能超过 50 MB"
+                setLocalError("每条消息的附件总大小不能超过 50 MB")
                 continue
             }
             let item = AttachmentDraft(uploadID: Self.newRequestID(), fileName: file.fileName,
@@ -798,8 +830,12 @@ final class ChatStore {
     }
 
     /// 重试某个失败 / 在途附件的上传（Web 端面板的 chat.uploadAttachment(file)）
-    func retryUpload(_ app: AppModel, id: String) async {
-        guard attachmentDrafts.contains(where: { $0.uploadID == id }) else { return }
+    func retryUpload(id: String) async {
+        guard let index = attachmentDrafts.firstIndex(where: { $0.uploadID == id }) else { return }
+        guard attachmentDrafts[index].fileData != nil else {
+            setLocalError("本地附件数据已释放，请重新选择附件")
+            return
+        }
         startUpload(id)
         if let task = uploadTasks[id] {
             await task.value
@@ -826,8 +862,14 @@ final class ChatStore {
         guard let userId else { return }
         guard let index = attachmentDrafts.firstIndex(where: { $0.uploadID == uploadID }) else { return }
         guard attachmentDrafts[index].status != .ready else { return }
+        guard let fileData = attachmentDrafts[index].fileData else {
+            updateDraft(uploadID) { draft in
+                draft.status = .failed
+                draft.error = "本地附件数据已释放，请重新选择"
+            }
+            return
+        }
         let rev = generation
-        let fileData = attachmentDrafts[index].fileData
         let fileName = attachmentDrafts[index].fileName
         let mimeType = attachmentDrafts[index].mimeType
         updateDraft(uploadID) { draft in
@@ -853,6 +895,7 @@ final class ChatStore {
             guard rev == generation else { return }
             updateDraft(uploadID) { draft in
                 draft.attachment = file
+                draft.fileData = nil
                 draft.progress = 1
                 draft.status = .ready
             }
@@ -892,41 +935,31 @@ final class ChatStore {
         guard userId != nil, active else { return }
         let rev = generation
         let clientID = clientId
-        connection = .connecting
+        setConnection(.connecting)
         streamTask = Task { [weak self] in
-            await self?.runEventStream(rev: rev, clientID: clientID)
+            _ = await self?.runEventStream(rev: rev, clientID: clientID)
         }
     }
 
-    /// 读取一整段 SSE 流；帧以空行分隔，`:` 开头为注释行（服务端每 5 分钟主动断流属正常）
+    /// 读取一整段 SSE 流；按原始 UTF-8 字节保留空行作为帧边界（服务端每 5 分钟主动断流属正常）
     private func runEventStream(rev: Int, clientID: String) async {
         do {
             let bytes = try await chat.eventStream(clientID: clientID)
-            var eventName = ""
-            for try await line in bytes.lines {
+            var parser = ChatSSEParser()
+            for try await byte in bytes {
                 if Task.isCancelled { return }
                 if rev != generation { return }
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty {
-                    // 帧结束：按累积的事件名分发
-                    switch eventName {
-                    case "chat.ready":
-                        attempts = 0
-                        connection = .connected
-                        await synchronizeNow()
-                    case "chat.changed":
-                        await synchronizeNow()
-                    default:
-                        break
-                    }
-                    eventName = ""
-                    continue
+                guard let eventName = parser.feed(byte) else { continue }
+                switch eventName {
+                case "chat.ready":
+                    attempts = 0
+                    setConnection(.connected)
+                    await synchronizeNow()
+                case "chat.changed":
+                    await synchronizeNow()
+                default:
+                    break
                 }
-                if trimmed.hasPrefix(":") { continue }
-                if trimmed.hasPrefix("event:") {
-                    eventName = String(trimmed.dropFirst("event:".count)).trimmingCharacters(in: .whitespaces)
-                }
-                // data / id / retry 帧字段用不到：状态一律走 synchronize 拉取
             }
             await handleStreamEnd(rev: rev)
         } catch is CancellationError {
@@ -941,7 +974,7 @@ final class ChatStore {
     private func handleStreamEnd(rev: Int) async {
         guard rev == generation, active, !Task.isCancelled else { return }
         streamTask = nil
-        connection = .offline
+        setConnection(.offline)
         await synchronizeNow()
         guard rev == generation, active else { return }
         let exponent = min(attempts, 5)
@@ -954,9 +987,11 @@ final class ChatStore {
         }
     }
 
-    /// 轮询兜底：已连接且面板未开 300 秒，否则 30 秒；后台（active = false）跳过同步（Web 端 schedulePoll）
+    /// 轮询兜底：已连接且面板未开 300 秒，否则 30 秒；每次状态切换取消旧睡眠重排，避免 300s 死睡
     private func schedulePoll() {
         pollTask?.cancel()
+        pollTask = nil
+        guard userId != nil, active else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 let delay: Int

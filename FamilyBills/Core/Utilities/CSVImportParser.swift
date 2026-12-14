@@ -69,32 +69,30 @@ enum CSVImportParser {
 
     // MARK: - 解析
 
-    /// 解析整份 CSV 文本；微信/支付宝前 16 行表头区（户名、时间范围等）自动跳到列头行
+    /// 解析整份 CSV 文本；支持引号内换行与转义，微信/支付宝前 16 行表头区自动跳到列头行
     static func parse(_ text: String) -> ImportParseResult {
         var clean = text
         if clean.hasPrefix("\u{FEFF}") { clean = String(clean.dropFirst()) }
-        let lines = clean.replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n")
-            .filter { $0.trimmingCharacters(in: .whitespaces) != "" }
-        if lines.isEmpty {
+        let records = splitCsvRecords(clean)
+        if records.isEmpty {
             return ImportParseResult(format: .unknown, rows: [], totalLines: 0, skipped: 0)
         }
-        // 本站导出第一行即列头；微信/支付宝有多行元信息——扫前 20 行找含「,」最多的行作列头
+        // 本站导出第一行即列头；微信/支付宝有多行元信息——扫前 20 条记录找列数最多的行作列头
         var headerIndex = 0
         var best = -1
-        for index in 0..<min(lines.count, 20) {
-            let columns = splitCsvLine(lines[index]).count
+        for index in 0..<min(records.count, 20) {
+            let columns = records[index].count
             if columns > best { best = columns; headerIndex = index }
         }
-        let header = splitCsvLine(lines[headerIndex])
+        let header = records[headerIndex]
         let format = detectFormat(header)
         if format == .unknown {
-            return ImportParseResult(format: format, rows: [], totalLines: lines.count, skipped: 0)
+            return ImportParseResult(format: format, rows: [], totalLines: records.count, skipped: 0)
         }
         var rows: [ImportRow] = []
         var skipped = 0
-        for index in (headerIndex + 1)..<lines.count {
-            let cells = splitCsvLine(lines[index])
+        for index in (headerIndex + 1)..<records.count {
+            let cells = records[index]
             if cells.count < 3 { continue }
             let parsed: ParsedRow?
             switch format {
@@ -113,19 +111,90 @@ enum CSVImportParser {
             if let amountValue = Decimal(string: parsed.amount), amountValue > 0 {
                 amountValid = true
             }
-            let dateValid = parsed.occurredOn.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) != nil
+            let normalizedDate = normalizeDate(parsed.occurredOn)
+            let dateValid = LedgerDate.isValidDate(normalizedDate)
             if parsed.amount.isEmpty || !amountValid || !dateValid {
                 skipped += 1
                 rows.append(row(from: parsed, type: nil, skipReason: "金额或日期无法识别", line: index + 1))
                 continue
             }
-            rows.append(row(from: parsed, type: parsed.type, skipReason: nil, line: index + 1))
+            let normalizedRow = ParsedRow(
+                type: parsed.type,
+                amount: parsed.amount,
+                occurredOn: normalizedDate,
+                occurredTime: parsed.occurredTime,
+                note: parsed.note,
+                categoryName: parsed.categoryName,
+                accountName: parsed.accountName,
+                memberName: parsed.memberName,
+                skipReason: nil)
+            rows.append(row(from: normalizedRow, type: parsed.type, skipReason: nil, line: index + 1))
         }
         return ImportParseResult(format: format, rows: rows,
-                                 totalLines: lines.count - headerIndex - 1, skipped: skipped)
+                                 totalLines: records.count - headerIndex - 1, skipped: skipped)
     }
 
     // MARK: - CSV 单元格切分
+
+    /// RFC 4180 状态机单遍扫描整份文本：正确处理引号内换行与 `""` 转义，跳过全空白记录
+    static func splitCsvRecords(_ text: String) -> [[String]] {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var records: [[String]] = []
+        var currentRow: [String] = []
+        var currentCell = ""
+        var quoted = false
+        var hasContentInRow = false
+        let characters = Array(normalized)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if quoted {
+                if character == "\"" {
+                    if index + 1 < characters.count, characters[index + 1] == "\"" {
+                        currentCell.append("\"")
+                        index += 1
+                    } else {
+                        quoted = false
+                    }
+                } else {
+                    currentCell.append(character)
+                }
+            } else if character == "\"" {
+                quoted = true
+                hasContentInRow = true
+            } else if character == "," {
+                currentRow.append(currentCell.trimmingCharacters(in: .whitespacesAndNewlines))
+                currentCell = ""
+                hasContentInRow = true
+            } else if character == "\n" {
+                let trimmedCell = currentCell.trimmingCharacters(in: .whitespacesAndNewlines)
+                if hasContentInRow || !trimmedCell.isEmpty {
+                    currentRow.append(trimmedCell)
+                    if currentRow.contains(where: { !$0.isEmpty }) {
+                        records.append(currentRow)
+                    }
+                }
+                currentRow = []
+                currentCell = ""
+                hasContentInRow = false
+            } else {
+                currentCell.append(character)
+                if !character.isWhitespace {
+                    hasContentInRow = true
+                }
+            }
+            index += 1
+        }
+        let trailingCell = currentCell.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasContentInRow || !trailingCell.isEmpty {
+            currentRow.append(trailingCell)
+            if currentRow.contains(where: { !$0.isEmpty }) {
+                records.append(currentRow)
+            }
+        }
+        return records
+    }
 
     /// 引号转义的 CSV 单行切分（"a,""b,c"",d" → ["a", "b,c", "d"]）
     static func splitCsvLine(_ line: String) -> [String] {
@@ -244,9 +313,30 @@ enum CSVImportParser {
         return value.isEmpty ? nil : value
     }
 
-    /// "yyyy/M/d HH:mm" → 日期部分把 / 换成 -（微信/支付宝用 / 分隔）
+    /// "yyyy/M/d" / "yyyy-M-d" → 标准化补零 "yyyy-MM-dd"（兼容微信/支付宝/Excel 导出）
+    static func normalizeDate(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ".", with: "-")
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts[0].count == 4,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              year >= 1900, year <= 9999,
+              month >= 1, month <= 12,
+              day >= 1, day <= 31 else {
+            return trimmed
+        }
+        let monthText = month < 10 ? "0" + String(month) : String(month)
+        let dayText = day < 10 ? "0" + String(day) : String(day)
+        return String(year) + "-" + monthText + "-" + dayText
+    }
+
+    /// "yyyy/M/d HH:mm" → 日期部分标准化补零（微信/支付宝用 / 分隔）
     private static func slashToDate(_ date: String) -> String {
-        date.replacingOccurrences(of: "/", with: "-")
+        normalizeDate(date)
     }
 
     /// 交易时间拆日期与时刻（按空白切段；无时刻 → nil）

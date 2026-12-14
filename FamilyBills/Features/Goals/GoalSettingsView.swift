@@ -42,6 +42,7 @@ final class GoalsModel {
     var busy = false
     var successTick = 0
     var errorTick = 0
+    @ObservationIgnored private var gate = GenerationGate()
 
     /// goals 的三个变更点（load / replaceGoal / delete）之后调用
     private func rebuildDerived() {
@@ -51,13 +52,21 @@ final class GoalsModel {
     }
 
     @MainActor func load(_ app: AppModel) async {
+        let request = gate.next()
         isLoading = true
         loadError = ""
-        defer { isLoading = false }
+        defer {
+            if gate.isCurrent(request) {
+                isLoading = false
+            }
+        }
         do {
-            goals = try await app.services.savings.list()
+            let loaded = try await app.services.savings.list()
+            guard gate.isCurrent(request) else { return }
+            goals = loaded
             rebuildDerived()
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
             loadError = APIError.message(error)
@@ -233,7 +242,7 @@ struct GoalSettingsView: View {
                 newGoalButton
             }
         }
-        .task(id: app.revision) {
+        .task(id: app.revisions.goals) {
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

@@ -128,6 +128,16 @@ final class SettingsHomeModel {
     @State private var model = SettingsHomeModel()
     @State private var profileOpen = false
     @State private var showLogoutConfirm = false
+    /// 后台 Tab 收到领域变更时仅打脏标记，切回「我的」Tab 再拉计数，避免记账时后台多打 2 路请求
+    @State private var needsRefreshWhenVisible = false
+
+    private var settingsRevisionKey: String {
+        String(app.revisions.entries) + ":"
+            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.recurring) + ":"
+            + String(app.revisions.goals) + ":"
+            + String(app.revisions.receivables)
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -214,9 +224,26 @@ final class SettingsHomeModel {
         }
         .onAppear {
             model.hydrateFromCache(app)
+            if needsRefreshWhenVisible {
+                needsRefreshWhenVisible = false
+                Task { await model.load(app) }
+            }
         }
-        .task(id: app.revision) {
+        .task {
             await model.load(app)
+        }
+        .onChange(of: settingsRevisionKey) { _, _ in
+            if app.router.selectedTab == .settings {
+                Task { await model.load(app) }
+            } else {
+                needsRefreshWhenVisible = true
+            }
+        }
+        .onChange(of: app.router.selectedTab) { _, tab in
+            if tab == .settings, needsRefreshWhenVisible {
+                needsRefreshWhenVisible = false
+                Task { await model.load(app) }
+            }
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)

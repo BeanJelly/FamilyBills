@@ -164,6 +164,78 @@ enum RecurringMath {
         }
     }
 
+    /// 规则在指定月份（"yyyy-MM"）内所有严格晚于 today 且落在 [startDate, endDate] 内的扣款日列表（升序）。
+    /// 供财务日历（SubscriptionsView）等场景复用，全部复用 LedgerDate.shanghaiCalendar。
+    static func recurringDues(for rule: Recurring, in month: String,
+                              today: String = LedgerDate.today()) -> [String] {
+        guard LedgerDate.isValidMonth(month) else { return [] }
+        let start = rule.startDate ?? "0000-01-01"
+        let end = rule.endDate ?? "9999-12-31"
+        let monthStart = month + "-01"
+        let daysInMonth = LedgerDate.daysInMonth(month)
+        let monthEnd = makeDate(year: LedgerDate.year(of: month),
+                                month: LedgerDate.monthNumber(of: month),
+                                day: daysInMonth)
+        guard start <= monthEnd, end >= monthStart else { return [] }
+
+        var dues: [String] = []
+        switch rule.frequency {
+        case APIConstants.frequencyWeekly:
+            let wanted = rule.dayOfWeek ?? 1
+            let firstWeekday = isoWeekday(of: monthStart)
+            let offset = (wanted - firstWeekday + 7) % 7
+            var day = 1 + offset
+            while day <= daysInMonth {
+                let due = makeDate(year: LedgerDate.year(of: month),
+                                   month: LedgerDate.monthNumber(of: month),
+                                   day: day)
+                if due > today, due >= start, due <= end {
+                    dues.append(due)
+                }
+                day += 7
+            }
+        case APIConstants.frequencyYearly:
+            let ruleMonth = rule.monthOfYear ?? 1
+            let ruleDay = rule.dayOfMonth ?? 1
+            if ruleMonth == LedgerDate.monthNumber(of: month), ruleDay >= 1, ruleDay <= daysInMonth {
+                let due = makeDate(year: LedgerDate.year(of: month), month: ruleMonth, day: ruleDay)
+                if due > today, due >= start, due <= end {
+                    dues.append(due)
+                }
+            }
+        case APIConstants.frequencyInterval:
+            // 与 nextDue 同锚点：lastGeneratedOn ?? startDate ?? today；
+            // 先把游标快进到严格晚于今天，再向上取整整周期跳到 >= monthStart（不会跳过恰好落在 1 号的扣款日）
+            let anchor = rule.lastGeneratedOn ?? rule.startDate ?? today
+            let days = max(rule.intervalDays ?? 2, 1)
+            var due = anchor
+            if let diffToToday = daysBetween(anchor, today), diffToToday >= 0 {
+                due = LedgerDate.shiftDays(anchor, (diffToToday / days + 1) * days)
+            }
+            if due < monthStart, let diffToMonth = daysBetween(due, monthStart), diffToMonth > 0 {
+                let steps = (diffToMonth + days - 1) / days
+                due = LedgerDate.shiftDays(due, steps * days)
+            }
+            while due.hasPrefix(month) {
+                if due > today, due >= start, due <= end {
+                    dues.append(due)
+                }
+                due = LedgerDate.shiftDays(due, days)
+            }
+        default:
+            let day = rule.dayOfMonth ?? 1
+            if day >= 1, day <= daysInMonth {
+                let due = makeDate(year: LedgerDate.year(of: month),
+                                   month: LedgerDate.monthNumber(of: month),
+                                   day: day)
+                if due > today, due >= start, due <= end {
+                    dues.append(due)
+                }
+            }
+        }
+        return dues
+    }
+
     // MARK: - 周期区间（lib/recurring.ts periodRange）
 
     private struct PeriodRange {
@@ -175,6 +247,30 @@ enum RecurringMath {
 
     private static func periodRange(_ item: Recurring, today: String) -> PeriodRange? {
         guard let start = item.startDate, let end = item.endDate else { return nil }
+        // INTERVAL 周期锚定于 startDate，不能对 end/today 用四舍五入，必须按整周期向下取整对齐
+        if item.frequency == APIConstants.frequencyInterval {
+            guard start <= end else {
+                return PeriodRange(first: start, last: end, totalPeriods: 0, paidPeriods: 0)
+            }
+            let step = max(item.intervalDays ?? 2, 1)
+            guard let totalDays = daysBetween(start, end), totalDays >= 0 else {
+                return PeriodRange(first: start, last: start, totalPeriods: 0, paidPeriods: 0)
+            }
+            let lastSteps = totalDays / step
+            let last = LedgerDate.shiftDays(start, lastSteps * step)
+            let totalPeriods = lastSteps + 1
+            let paidPeriods: Int
+            if today < start {
+                paidPeriods = 0
+            } else if today >= last {
+                paidPeriods = totalPeriods
+            } else if let elapsedDays = daysBetween(start, today), elapsedDays >= 0 {
+                paidPeriods = min(elapsedDays / step + 1, totalPeriods)
+            } else {
+                paidPeriods = 0
+            }
+            return PeriodRange(first: start, last: last, totalPeriods: totalPeriods, paidPeriods: paidPeriods)
+        }
         // 首期：起始日所在周期的扣款日，早于起始日则顺延一周期；末期：截止日所在周期的扣款日，晚于截止日则提前一周期
         var first = dueOfPeriod(start, item: item)
         if first < start { first = shiftPeriod(first, item: item, periods: 1) }
@@ -224,13 +320,13 @@ enum RecurringMath {
     private static func periodsBetween(_ from: String, _ to: String, item: Recurring) -> Int {
         switch item.frequency {
         case APIConstants.frequencyWeekly:
-            guard let days = daysBetween(from, to) else { return 0 }
-            return Int((Double(days) / 7).rounded())
+            guard let days = daysBetween(from, to), days >= 0 else { return 0 }
+            return days / 7
         case APIConstants.frequencyYearly:
             return year(ofDate: to) - year(ofDate: from)
         case APIConstants.frequencyInterval:
-            guard let days = daysBetween(from, to) else { return 0 }
-            return Int((Double(days) / Double(item.intervalDays ?? 2)).rounded())
+            guard let days = daysBetween(from, to), days >= 0 else { return 0 }
+            return days / max(item.intervalDays ?? 2, 1)
         default:
             return (year(ofDate: to) * 12 + monthNumber(ofDate: to))
                 - (year(ofDate: from) * 12 + monthNumber(ofDate: from))

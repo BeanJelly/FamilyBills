@@ -75,19 +75,7 @@ final class TransferManagerModel {
             let data = try await app.services.accounts.transfers(
                 start: range.start, end: range.end, page: nextPage, size: 20)
             guard request == generation else { return }
-            // 按 id 去重合并，保持出现顺序
-            let previous = more ? transfers : []
-            var order: [Int] = []
-            var byID: [Int: Transfer] = [:]
-            for item in previous {
-                if byID[item.id] == nil { order.append(item.id) }
-                byID[item.id] = item
-            }
-            for item in data.items {
-                if byID[item.id] == nil { order.append(item.id) }
-                byID[item.id] = item
-            }
-            transfers = order.compactMap { byID[$0] }
+            transfers = more ? OrderedPageMerger.merge(existing: transfers, incoming: data.items) : data.items
             totalAmount = data.totalAmount
             total = data.total
             page = data.page
@@ -125,7 +113,7 @@ final class TransferManagerModel {
             total = max(0, total - 1)
             totalAmount = max(0, totalAmount - transfer.amount)
             suppressRevisionReload = true
-            app.dataChanged()
+            app.dataChanged(domains: .accounts)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))

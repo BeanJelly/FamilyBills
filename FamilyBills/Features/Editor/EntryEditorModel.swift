@@ -409,19 +409,23 @@ final class EntryEditorModel {
         await submit(app)
     }
 
-    /// 手续费归一：非法值清空并提示（Web 端在输入失焦时做，iOS 移到保存前统一校验）
-    func normalizeFee() {
+    /// 手续费校验：非法格式返回错误文案（由保存流阻断提交，不再静默清零按 0 入账）
+    func validateFee() -> String? {
         let raw = feeAmount.trimmingCharacters(in: .whitespaces)
-        guard !raw.isEmpty else { return }
+        guard !raw.isEmpty else { return nil }
         if !Money.isValidAmount(raw) {
-            app.toast.show("手续费须为大于 0 的数，最多两位小数")
-            feeAmount = ""
+            return "手续费须为大于 0 的数，最多两位小数"
         }
+        return nil
     }
 
-    /// 转账保存：校验账户 → createTransfer / updateTransfer；新建遇网络错误入离线队列
+    /// 转账保存：校验手续费与账户 → createTransfer / updateTransfer；新建遇网络错误入离线队列
     @MainActor private func saveTransfer(_ app: AppModel) async {
-        normalizeFee()
+        if let feeError = validateFee() {
+            errorTick += 1
+            formError = feeError
+            return
+        }
         let fee = feeAmount.trimmingCharacters(in: .whitespaces)
         let editing = editingTransfer
         if editing == nil && activeAccountCount < 2 {
@@ -465,7 +469,7 @@ final class EntryEditorModel {
             app.editor.isDirty = false
             app.editor.isBusy = false
             app.sheets.dismiss()
-            app.dataChanged()
+            app.dataChanged(domains: .accounts)
             app.toast.success(editing != nil ? "转账已更新" : "转账已记录")
             successTick += 1
         } catch {
@@ -529,7 +533,7 @@ final class EntryEditorModel {
                 app.editor.isDirty = false
                 app.editor.isBusy = false
                 app.sheets.dismiss()
-                app.dataChanged()
+                app.dataChanged(domains: .entriesAndAccounts)
                 app.toast.success("账目已更新")
                 successTick += 1
                 return
@@ -549,7 +553,7 @@ final class EntryEditorModel {
         }
         app.usage.track(.entryCreate)
         uploadRecognizedImageIfNeeded(app, entryID: saved.id)
-        app.dataChanged(saved)
+        app.dataChanged(saved, domains: .entriesAndAccounts)
         notifyBudget(app, saved: saved)
         openMarkEditorIfNeeded(saved)
         savedOnce = true
@@ -602,10 +606,10 @@ final class EntryEditorModel {
                     note: note
                 ))
                 // 离线入队同样消费票据存档与报销标记——否则它们会挂到联网后的下一笔无关账目上。
-                // 附件无法随队列走（离线不可上传），明确提示手动补传
-                if recognizedImage != nil {
+                // 含识别票据时合并为单条提示，避免后续成功 Toast 顶掉「需手动补传」提醒
+                let hadRecognizedImage = recognizedImage != nil
+                if hadRecognizedImage {
                     clearRecognizedImage()
-                    app.toast.show("已暂存；票据图无法随离线队列同步，请联网后手动补传")
                 }
                 markAfterSave = nil
                 app.usage.track(.offlineEnqueue)
@@ -617,7 +621,11 @@ final class EntryEditorModel {
                     focusTick += 1
                 }
                 app.editor.isDirty = false
-                app.toast.success("已暂存，联网后自动同步")
+                if hadRecognizedImage {
+                    app.toast.show("已暂存；票据图无法随离线队列同步，请联网后手动补传", style: .warning, duration: 4)
+                } else {
+                    app.toast.success("已暂存，联网后自动同步")
+                }
                 return
             } catch {
                 errorTick += 1
@@ -673,6 +681,7 @@ final class EntryEditorModel {
             }
             formError = ""
             isConflict = false
+            originalSnapshot = snapshot()
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             formError = APIError.message(error)
@@ -769,7 +778,9 @@ final class EntryEditorModel {
         if item.type == .income {
             beneficiary = APIConstants.beneficiaryHome
         }
-        amount = item.amount ?? ""
+        if let recognizedAmount = item.amount, !recognizedAmount.isEmpty {
+            amount = recognizedAmount
+        }
         if let recognizedCategory = item.categoryId, recognizedCategory != 0 {
             categoryID = recognizedCategory
         }
@@ -818,17 +829,22 @@ final class EntryEditorModel {
         )
     }
 
-    /// 保存成功后的票据自动附上（后台执行，失败只提示）
+    /// 保存成功后的票据自动附上：成功后广播 .entries 刷新附件角标；失败保留提示，可立即补传
     @MainActor private func uploadRecognizedImageIfNeeded(_ app: AppModel, entryID: Int) {
         guard let image = recognizedImage else { return }
         clearRecognizedImage()
-        Task {
+        Task { [weak self] in
             do {
                 _ = try await app.services.entries.uploadAttachment(
                     entryID: entryID, fileData: image, fileName: "票据.jpg", mimeType: "image/jpeg")
+                app.dataChanged(domains: .entries)
                 app.toast.success("识别图已自动附到这笔账目")
             } catch {
-                app.toast.show("票据自动附上失败，可在账单详情手动补传")
+                // 若编辑器仍打开且尚未加载新识别图，把原图保留回来便于继续使用或提示
+                if let self, self.recognizedImage == nil {
+                    self.recognizedImage = image
+                }
+                app.toast.show("票据自动附上失败，可在账单详情手动补传", style: .warning, duration: 4)
             }
         }
     }

@@ -89,7 +89,7 @@ final class AccountFormModel {
                 app.toast.success("账户已添加")
             }
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .accounts)
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }

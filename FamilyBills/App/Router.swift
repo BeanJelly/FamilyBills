@@ -128,6 +128,14 @@ final class Router {
         paths[tab] = []
     }
 
+    /// 登出 / 401 / 切换账号时清空全部二级路由栈与挂起跨页指令，避免前账号页面残留
+    func reset() {
+        selectedTab = .ledger
+        paths = [.ledger: [], .statistics: [], .settings: []]
+        ledgerStatementMonth = nil
+        ledgerFilterRequest = nil
+    }
+
     func goLedger() {
         selectedTab = .ledger
     }

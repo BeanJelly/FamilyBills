@@ -53,7 +53,7 @@ final class CategoriesModel {
             successTick += 1
             app.toast.success("已删除")
             await refreshQuietly(app)
-            app.dataChanged()
+            app.dataChanged(domains: .categories)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1

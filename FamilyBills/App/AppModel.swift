@@ -29,8 +29,10 @@ final class AppModel {
     let notifications: NotificationScheduler
 
     // —— 变更通知 ——
-    /// 任一写操作成功后 +1；列表 / 统计页据此重载
-    private(set) var revision: Int = 0
+    /// 领域级数据版本号（新页面按需订阅 entries/accounts/budget/...，避免跨 Tab 请求风暴）
+    let revisions = DataRevisions()
+    /// 全局兼容版本号（等于 revisions.all；旧订阅点平滑兼容）
+    var revision: Int { revisions.all }
     /// 最近一次新建成功的账目
     private(set) var recentEntry: Entry?
     /// 切回前台超过 30 秒时 +1
@@ -96,8 +98,9 @@ final class AppModel {
 
     // MARK: - 启动与前后台
 
-    /// 启动：连通性监听 → 会话初始化 → 已登录则启动聊天、并发刷新分类/预算/离线重放/通知
+    /// 启动：清理残留临时文件 → 连通性监听 → 会话初始化 → 已登录则启动聊天、并发刷新分类/预算/离线重放/通知
     func bootstrap() async {
+        Task { await StorageProtection.cleanupTemporaryArtifactsInBackground() }
         connectivity.start()
         await session.initialize()
         guard session.phase == .signedIn else {
@@ -153,32 +156,46 @@ final class AppModel {
 
     // MARK: - 变更通知与登录态
 
-    /// 写操作成功后调用：revision + 1；entry 非空时记为 recentEntry
-    func dataChanged(_ entry: Entry? = nil) {
-        revision += 1
+    /// 写操作成功后调用：按领域递增版本号、定向失效受影响缓存分组，并仅在相关领域变更时检查通知
+    func dataChanged(_ entry: Entry? = nil, domains: DataDomain = .all) {
+        revisions.bump(domains)
         if let entry {
             recentEntry = entry
         }
-        // 记账 / 改预算后预算占比可能跨过 80% / 100% 档：顺手做一次预警检查（有去抖）
-        Task { await syncNotifications() }
+        invalidateOfflineCaches(for: domains)
+        if domains.intersects(.notificationRelevant) {
+            Task { await syncNotifications() }
+        }
+    }
+
+    /// 写操作后定向失效离线缓存分组，防止离线降级继续展示修改前的旧快照
+    private func invalidateOfflineCaches(for domains: DataDomain) {
+        guard let familyId = session.family?.id else { return }
+        let fid = String(familyId)
+        if domains.contains(.entries) || domains.contains(.receivables) || domains.contains(.tags) {
+            offlineCache.clearGroup("ledger:" + fid + ":")
+            offlineCache.clearGroup("stats:" + fid + ":")
+            offlineCache.clear(key: "settings-counts:" + fid)
+        }
+        if domains.contains(.accounts) {
+            offlineCache.clear(key: "accounts:" + fid)
+            offlineCache.clear(key: "networth:" + fid)
+            offlineCache.clear(key: "settings-counts:" + fid)
+        }
+        if domains.contains(.recurring) || domains.contains(.goals) {
+            offlineCache.clear(key: "settings-counts:" + fid)
+        }
+        if domains.contains(.weights) {
+            offlineCache.clear(key: "weights:" + fid)
+        }
     }
 
     /// 任意请求 401：清会话。编辑器里没保存的新建账目会被存成草稿（EditorState.parkedDraft），
     /// 同一账号重新登录后自动恢复；这里只负责提示一次
     func handleUnauthorized() {
-        // 主动退出登录触发的 401（logout 接口本身 / 并发请求）不算「登录已过期」
         guard !isSigningOut else { return }
         let wasSignedIn = session.current != nil
-        isLocked = false
-        QuickActionBridge.shared.clear()
-        NotificationCoordinator.shared.clear()
-        chat.stop()
-        Task { await notifications.clearAllOnSignOut() }
-        editor.parksDraftOnSignOut = true
-        // 冷启动 hasBootstrapped == false 时也可能已经打开过 Sheet（缓存登录态首帧）：一并关掉
-        sheets.dismissAll()
-        AuthenticatedImage.clearCache()
-        session.clear()
+        resetLocalState(preserveDraft: true)
         if wasSignedIn {
             toast.show("登录已过期，请重新登录", style: .warning, duration: 3.5)
         }
@@ -188,27 +205,41 @@ final class AppModel {
     func signOut() async {
         isSigningOut = true
         defer { isSigningOut = false }
+        // 先清掉需要阻止 401 重入与保留草稿的本地状态，再调 logout
+        resetLocalState(preserveDraft: false, clearSessionAfterLogout: true)
+        try? await services.auth.logout()
+        clearSessionCookies()
+        session.clear()
+    }
+
+    /// 统一登出与 401 清理路径：消除两处清理状态漂移（补齐 Cookie、demo、路由栈、临时文件与图片缓存清理）
+    private func resetLocalState(preserveDraft: Bool, clearSessionAfterLogout: Bool = false) {
         isLocked = false
+        lastBillReminderSyncAt = nil
+        lastBudgetCheckAt = nil
         QuickActionBridge.shared.clear()
         NotificationCoordinator.shared.clear()
-        // 先清本地状态再调 logout：若 logout 返回 401，不能让它触发 handleUnauthorized()
-        // 再弹一次「登录已过期」、把编辑器表单误存成草稿
-        sheets.dismissAll()
-        editor.parksDraftOnSignOut = false
-        editor.parkedDraft = nil
-        AuthenticatedImage.clearCache()
-        Task { await notifications.clearAllOnSignOut() }
-        try? await services.auth.logout()
-        // 注销请求可能没到达服务器（断网 / 超时）：本地会话 Cookie 也必须删掉，
-        // 否则下次启动 GET /auth/me 带着旧 Cookie 又自动登录
-        clearSessionCookies()
-        editor.isDirty = false
-        editor.isBusy = false
-        editor.ownerUserID = nil
+        chat.stop()
+        Task {
+            await notifications.clearAllOnSignOut()
+            await StorageProtection.cleanupTemporaryArtifactsInBackground()
+        }
+        editor.parksDraftOnSignOut = preserveDraft
+        if !preserveDraft {
+            editor.parkedDraft = nil
+            editor.isDirty = false
+            editor.isBusy = false
+            editor.ownerUserID = nil
+        }
         editor.pendingScreenshot = nil
         demo = false
-        chat.stop()
-        session.clear()
+        sheets.dismissAll()
+        router.reset()
+        AuthenticatedImage.clearCache()
+        if !clearSessionAfterLogout {
+            clearSessionCookies()
+            session.clear()
+        }
     }
 
     /// 删掉本服务器地址下的全部 Cookie（会话 Cookie family_session 在其中）
@@ -257,31 +288,27 @@ final class AppModel {
         }
     }
 
-    /// 联网恢复 / 回到前台 / 启动时尝试重放离线队列（1 秒去抖由调用方保证）
+    /// 联网恢复 / 回到前台 / 启动 / 账单页手动同步时尝试重放离线队列
     func replayPending() async {
-        guard connectivity.isOnline, offlineQueue.pendingCount > 0,
+        guard connectivity.isOnline, offlineQueue.pendingCount(for: currentMemberID) > 0,
               offlineQueue.belongsToCurrent(userId: currentMemberID) else { return }
         let outcome = await offlineQueue.replay()
         if outcome.synced > 0 {
             usage.track(.offlineReplay)
             toast.success("已同步 \(String(outcome.synced)) 笔离线记账")
-            dataChanged()
+            dataChanged(domains: .entriesAndAccounts)
         }
         if !outcome.failures.isEmpty {
             toast.show("有 \(String(outcome.failures.count)) 笔离线记账未能同步，请在账单页处理", style: .warning)
         }
     }
 
-    /// RootView 在 `session.scope` 变化时调用：换账号 / 被登出时关闭全部根级 Sheet；
-    /// 登录过期前没保存的新建账目会在编辑器消失时存成草稿，同一账号重新登录后自动恢复
+    /// RootView 在 `session.scope` 变化时调用：换账号 / 被登出时关闭全部根级 Sheet 与旧路由栈
     func identityChanged(from oldScope: String, to newScope: String) {
-        // bootstrap() 里的 session.initialize() 也会造成一次 scope 变化：
-        // 那条路径已由 bootstrap 自己调 didSignIn()，这里提前返回避免聊天 / 预载分类 /
-        // 离线重放跑两遍。启动完成后的登录 / 重登 / 登出仍走下面的完整逻辑。
         guard hasBootstrapped else { return }
         if !oldScope.isEmpty, oldScope != newScope {
-            // 换身份 / 换家庭：旧身份缓存里的票据图片不再可见，一并清掉
             AuthenticatedImage.clearCache()
+            router.reset()
             if editor.ownerUserID != currentMemberID {
                 editor.isDirty = false
                 editor.isBusy = false
@@ -424,26 +451,11 @@ final class AppModel {
 
         switch action {
         case .addEntry:
-            if sheets.current == .editor(.newEntry) {
-                return
-            }
-            guard ensureNoUnsavedEditor() else { return }
-            presentOrReplaceSheet(.editor(.newEntry))
-
+            openSheetDestination(.editor(.newEntry))
         case .recordWeight:
-            guard ensureNoUnsavedEditor() else { return }
-            if sheets.current != nil {
-                sheets.dismissAll()
-            }
-            router.open(.weight)
-
+            openRouteDestination(.weight)
         case .openChat:
-            if sheets.current == .chat {
-                return
-            }
-            guard ensureNoUnsavedEditor() else { return }
-            presentOrReplaceSheet(.chat)
-
+            openSheetDestination(.chat)
         case .openStatistics:
             guard ensureNoUnsavedEditor() else { return }
             if sheets.current != nil {
@@ -452,6 +464,20 @@ final class AppModel {
             router.popToRoot(.statistics)
             router.selectedTab = .statistics
         }
+    }
+
+    private func openSheetDestination(_ sheet: AppSheet) {
+        if sheets.current == sheet { return }
+        guard ensureNoUnsavedEditor() else { return }
+        presentOrReplaceSheet(sheet)
+    }
+
+    private func openRouteDestination(_ route: Route) {
+        guard ensureNoUnsavedEditor() else { return }
+        if sheets.current != nil {
+            sheets.dismissAll()
+        }
+        router.open(route)
     }
 
     private func ensureNoUnsavedEditor() -> Bool {
@@ -472,9 +498,7 @@ final class AppModel {
 
     // MARK: - 通知与提醒
 
-    /// 通知排期总入口（自带去抖，见 docs/specs/ios-notifications-spec.md）：
-    /// 每日习惯提醒每次都重排（本地操作，开销极小）；到期账单 10 分钟内不重复拉接口；
-    /// 预算预警检查 1 分钟内不重复执行。forceBills 用于登录后立即拿最新列表。
+    /// 通知排期总入口（自带去抖，仅在对应步骤真正成功后推进去抖时间戳，避免断网失败锁死 10 分钟不重试）
     func syncNotifications(forceBills: Bool = false) async {
         await notifications.syncDailyReminders(settings: settings)
         var shouldSyncBills = true
@@ -482,16 +506,20 @@ final class AppModel {
             shouldSyncBills = Date().timeIntervalSince(last) > 600
         }
         if shouldSyncBills {
-            lastBillReminderSyncAt = Date()
-            await notifications.syncBillReminders(app: self)
+            let ok = await notifications.syncBillReminders(app: self)
+            if ok {
+                lastBillReminderSyncAt = Date()
+            }
         }
         var shouldCheckBudget = true
         if let last = lastBudgetCheckAt {
             shouldCheckBudget = Date().timeIntervalSince(last) > 60
         }
         if shouldCheckBudget {
-            lastBudgetCheckAt = Date()
-            await checkBudgetAlert()
+            let checked = await checkBudgetAlert()
+            if checked {
+                lastBudgetCheckAt = Date()
+            }
         }
     }
 
@@ -506,9 +534,7 @@ final class AppModel {
     func performNotification(_ destination: NotificationDestination) {
         if demo {
             if destination == .openChat {
-                if sheets.current == .chat {
-                    return
-                }
+                if sheets.current == .chat { return }
                 presentOrReplaceSheet(.chat)
             } else {
                 toast.show("示例模式下暂不支持该跳转", style: .warning)
@@ -518,61 +544,32 @@ final class AppModel {
 
         switch destination {
         case .addEntry:
-            if sheets.current == .editor(.newEntry) {
-                return
-            }
-            guard ensureNoUnsavedEditor() else { return }
-            presentOrReplaceSheet(.editor(.newEntry))
-
+            openSheetDestination(.editor(.newEntry))
         case .recordWeight:
-            guard ensureNoUnsavedEditor() else { return }
-            if sheets.current != nil {
-                sheets.dismissAll()
-            }
-            router.open(.weight)
-
+            openRouteDestination(.weight)
         case .openChat:
-            if sheets.current == .chat {
-                return
-            }
-            guard ensureNoUnsavedEditor() else { return }
-            presentOrReplaceSheet(.chat)
-
+            openSheetDestination(.chat)
         case .openRecurring:
-            performNotificationNavigation(.recurring)
-
+            openRouteDestination(.recurring)
         case .openAccounts:
-            performNotificationNavigation(.accounts)
-
+            openRouteDestination(.accounts)
         case .openReceivables:
-            performNotificationNavigation(.receivables)
-
+            openRouteDestination(.receivables)
         case .openBudget:
-            performNotificationNavigation(.budget)
-
+            openRouteDestination(.budget)
         case .openSubscriptions:
-            performNotificationNavigation(.subscriptions)
+            openRouteDestination(.subscriptions)
         }
     }
 
-    /// 关掉当前弹层后推入对应页面
-    private func performNotificationNavigation(_ route: Route) {
-        guard ensureNoUnsavedEditor() else { return }
-        if sheets.current != nil {
-            sheets.dismissAll()
-        }
-        router.open(route)
-    }
-
-    /// 当月预算预警：净支出（扣除退款冲抵，不为负）达到可用预算（预算 + 结转）的
-    /// 80% / 100% 时各提醒一次；档位去重与实际发送在 NotificationScheduler
-    private func checkBudgetAlert() async {
-        guard session.phase == .signedIn, !demo, settings.budgetAlertEnabled else { return }
+    /// 当月预算预警：仅在已登录、非示例、拉到统计数据且成功评估后返回 true
+    private func checkBudgetAlert() async -> Bool {
+        guard session.phase == .signedIn, !demo, settings.budgetAlertEnabled else { return false }
         let month = LedgerDate.currentMonth()
         let query = StatisticsQuery(year: LedgerDate.year(of: month), month: LedgerDate.monthNumber(of: month))
-        guard let totals = try? await services.statistics.statistics(query).totals else { return }
+        guard let totals = try? await services.statistics.statistics(query).totals else { return false }
         let spent = max(totals.expense - (totals.refundIncome ?? 0), 0)
-        await notifications.checkBudgetAlert(
+        return await notifications.checkBudgetAlert(
             familyId: session.current?.family.id ?? 0,
             month: month,
             budget: session.budgetTotal,

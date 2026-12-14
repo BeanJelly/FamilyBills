@@ -36,6 +36,10 @@ import SwiftUI
             toolbar
         }
         .presentationDetents([.large])
+        .onDisappear {
+            StorageProtection.removeTemporaryFile(downloadedURL)
+            downloadedURL = nil
+        }
     }
 
     // MARK: - 图片与手势
@@ -225,17 +229,12 @@ import SwiftUI
         chatDownloadError = ""
         do {
             let file = try await app.services.chat.downloadAttachment(id: attachment.id, user: user)
-            downloadedURL = try await Self.writeInBackground(file)
+            downloadedURL = try await file.writeToTempInBackground()
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 chatDownloadError = APIError.message(error)
             }
         }
         downloading = false
-    }
-
-    /// 落盘写临时目录移出主线程（可能几 MB，Rule 12）
-    nonisolated private static func writeInBackground(_ file: DownloadedFile) async throws -> URL {
-        try file.writeToTemporaryDirectory()
     }
 }

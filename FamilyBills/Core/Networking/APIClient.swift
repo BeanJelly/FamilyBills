@@ -10,32 +10,31 @@ struct DownloadedFile: Sendable {
     let data: Data
     let fileName: String
 
-    /// 写入临时目录并返回 URL（供 ShareLink、预览使用；同名覆盖）
+    /// 写入临时目录并返回 URL（启用系统文件保护；同名覆盖）
     func writeToTemporaryDirectory() throws -> URL {
         var safeName = (fileName as NSString).lastPathComponent
         if safeName.isEmpty || safeName == "." || safeName == ".." {
             safeName = "download.bin"
         }
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
-        try data.write(to: destination, options: .atomic)
+        try data.write(to: destination, options: StorageProtection.strictTemporaryWriteOptions)
         return destination
+    }
+
+    /// 后台写入临时目录（非隔离 async，自动离开主线程）
+    nonisolated func writeToTempInBackground() async throws -> URL {
+        try writeToTemporaryDirectory()
     }
 }
 
 /// 上传进度载体（唯一允许的 NSObject 委托）；回调经 Task 切回主线程。
-/// 注意：NSObject 的子类不要声明 `Sendable`（超类非 Sendable，严格并发下可能无法通过检查）；
-/// 该对象只在 `upload` 方法内创建并直接交给 `session.upload(for:from:delegate:)`，不跨隔离域传递。
-/// 可变状态收进锁里的 Sendable struct，类本身只剩 let 属性，严格并发下无告警。
 private struct UploadProgressState: Sendable {
-    /// 上一次上报的时刻。didSendBodyData 来得很密（传 20MB 附件时每秒上百次），
-    /// 每次都要切回主线程改状态、刷新界面，所以最多每 100 毫秒上报一次；发完的那一次一定上报。
     var lastReportedAt = Date.distantPast
     var reportedFinish = false
 }
 
 final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
     let onProgress: @Sendable (Double) -> Void
-    /// 委托回调跑在 URLSession 自己的队列上（不是主线程），节流状态用不公平锁保护
     private let lock = OSAllocatedUnfairLock<UploadProgressState>(
         initialState: UploadProgressState())
 
@@ -67,7 +66,7 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
 }
 
 /// 非 2xx 的响应正文（缺键时上层回退默认文案）
-private struct ServerErrorBody: Decodable {
+private struct ServerErrorBody: Decodable, Sendable {
     let code: String?
     let message: String?
     let existing: [Entry]?
@@ -79,31 +78,59 @@ final class APIClient {
     typealias Query = [String: String?]
 
     let session: URLSession
+    /// 独立流式长连接 Session（避免 SSE 与普通 API 共用超时配置）
+    let sseSession: URLSession
     var baseURL: URL
-    /// 任何请求遇到 401 时在主线程调用
+    /// 任何请求遇到 401 时在主线程调用（内置 0.5s 去抖防止并发多路 401 重复触发）
     var onUnauthorized: (() -> Void)?
 
-    init(baseURL: URL) {
+    private var lastUnauthorizedAt: Date = .distantPast
+
+    /// 支持注入自定义 URLSessionConfiguration（单元测试可通过 URLProtocol 拦截请求，无需侵入生产代码）
+    init(baseURL: URL, configuration: URLSessionConfiguration? = nil) {
         var text = baseURL.absoluteString
         while text.hasSuffix("/") {
             text.removeLast()
         }
         self.baseURL = URL(string: text) ?? baseURL
-        // .default 配置共享全局 Cookie 存储（httpShouldSetCookies 默认开启），登录会话随请求自动携带
-        let configuration = URLSessionConfiguration.default
-        #if DEBUG
-        if UITestSupport.isActive {
-            // 截图模式：所有请求交给假数据，不访问网络（见 UITestSupport.swift）
-            configuration.protocolClasses = [UITestStubURLProtocol.self] + (configuration.protocolClasses ?? [])
+        let sessionConfig: URLSessionConfiguration
+        if let custom = configuration {
+            sessionConfig = custom
+        } else {
+            // .default 配置共享全局 Cookie 存储（httpShouldSetCookies 默认开启），显式禁用磁盘 URLCache 防止财务数据明文残留 Cache.db
+            let defaultConfig = URLSessionConfiguration.default
+            defaultConfig.urlCache = nil
+            #if DEBUG
+            if UITestSupport.isActive {
+                defaultConfig.protocolClasses = [UITestStubURLProtocol.self] + (defaultConfig.protocolClasses ?? [])
+            }
+            #endif
+            sessionConfig = defaultConfig
         }
-        #endif
-        self.session = URLSession(configuration: configuration)
+        self.session = URLSession(configuration: sessionConfig)
+
+        let streamConfig: URLSessionConfiguration
+        if let custom = configuration {
+            streamConfig = (custom.copy() as? URLSessionConfiguration) ?? custom
+        } else {
+            let defaultStream = URLSessionConfiguration.default
+            defaultStream.urlCache = nil
+            #if DEBUG
+            if UITestSupport.isActive {
+                defaultStream.protocolClasses = [UITestStubURLProtocol.self] + (defaultStream.protocolClasses ?? [])
+            }
+            #endif
+            streamConfig = defaultStream
+        }
+        streamConfig.timeoutIntervalForRequest = 360
+        streamConfig.timeoutIntervalForResource = 604_800
+        self.sseSession = URLSession(configuration: streamConfig)
     }
 
     /// 末尾多余的 "/" 会被归一化
-    convenience init(baseURLString: String) {
+    convenience init(baseURLString: String, configuration: URLSessionConfiguration? = nil) {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(baseURL: URL(string: trimmed) ?? URL(fileURLWithPath: "/"))
+        self.init(baseURL: URL(string: trimmed) ?? URL(fileURLWithPath: "/"), configuration: configuration)
     }
 
     /// path 不含 "/api" 前缀，例如 "entries"、"entries/12/attachments"
@@ -113,13 +140,13 @@ final class APIClient {
             // /chat/attachments/{id}/content 服务端要求 user 查询参数；其余接口会忽略它
             items.append(URLQueryItem(name: "user", value: String(chatUser)))
         }
-        for (name, value) in query {
+        for (name, value) in query.sorted(by: { $0.key < $1.key }) {
+            if chatUser != nil, name == "user" { continue }
             guard let value, !value.isEmpty else { continue }
             items.append(URLQueryItem(name: name, value: value))
         }
         let trimmedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        // 同一语句里读写 components?.path 是排他性访问冲突，先取出来再拼
         let basePath = components?.path ?? ""
         components?.path = basePath + "/api/" + trimmedPath
         if !items.isEmpty {
@@ -132,29 +159,14 @@ final class APIClient {
         return components?.url ?? baseURL
     }
 
-    func request<T: Decodable>(_ method: HTTPMethod, _ path: String, query: Query = [:],
-                               body: Data? = nil, chatUser: Int? = nil,
-                               timeout: TimeInterval = 20) async throws -> T {
+    func request<T: Decodable & Sendable>(_ method: HTTPMethod, _ path: String, query: Query = [:],
+                                          body: Data? = nil, chatUser: Int? = nil,
+                                          timeout: TimeInterval = 20) async throws -> T {
         let httpRequest = makeRequest(method, path, query: query, body: body, chatUser: chatUser, timeout: timeout)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: httpRequest)
-        } catch {
-            throw networkFailure(error, method: method)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw invalidResponseError()
-        }
-        guard isSuccessful(http.statusCode) else {
-            #if DEBUG
-            UITestSupport.logHTTPStatus(path: path, status: http.statusCode, body: data)
-            #endif
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
-        }
+        let (data, _) = try await executeWithRetry(httpRequest, method: method, path: path)
         guard !data.isEmpty else { throw invalidResponseError() }
         do {
-            return try APIJSON.decoder.decode(T.self, from: data)
+            return try await APIJSON.decodeInBackground(T.self, from: data)
         } catch {
             #if DEBUG
             UITestSupport.logDecodeFailure(String(describing: T.self), path: path, error: error)
@@ -167,19 +179,7 @@ final class APIClient {
     func requestEmpty(_ method: HTTPMethod, _ path: String, query: Query = [:],
                       body: Data? = nil, timeout: TimeInterval = 20) async throws {
         let httpRequest = makeRequest(method, path, query: query, body: body, chatUser: nil, timeout: timeout)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: httpRequest)
-        } catch {
-            throw networkFailure(error, method: method)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw invalidResponseError()
-        }
-        guard isSuccessful(http.statusCode) else {
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
-        }
+        _ = try await executeWithRetry(httpRequest, method: method, path: path)
     }
 
     func encode<T: Encodable>(_ value: T) throws -> Data {
@@ -190,19 +190,7 @@ final class APIClient {
     func download(_ path: String, query: Query = [:], chatUser: Int? = nil,
                   timeout: TimeInterval = 120) async throws -> DownloadedFile {
         let httpRequest = makeRequest(.get, path, query: query, body: nil, chatUser: chatUser, timeout: timeout)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: httpRequest)
-        } catch {
-            throw networkFailure(error, method: .get)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw invalidResponseError()
-        }
-        guard isSuccessful(http.statusCode) else {
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
-        }
+        let (data, http) = try await executeWithRetry(httpRequest, method: .get, path: path)
         let mimeType = (http.mimeType ?? "").lowercased()
         let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         let acceptable = mimeType.contains("text/csv") || mimeType.contains("spreadsheetml") || mimeType.contains("json")
@@ -217,31 +205,20 @@ final class APIClient {
     func data(_ path: String, query: Query = [:], chatUser: Int? = nil,
               timeout: TimeInterval = 60) async throws -> Data {
         let httpRequest = makeRequest(.get, path, query: query, body: nil, chatUser: chatUser, timeout: timeout)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: httpRequest)
-        } catch {
-            throw networkFailure(error, method: .get)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw invalidResponseError()
-        }
-        guard isSuccessful(http.statusCode) else {
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
-        }
+        let (data, _) = try await executeWithRetry(httpRequest, method: .get, path: path)
         return data
     }
 
-    /// multipart/form-data 上传；progress 在主线程回调 0…1
-    func upload<T: Decodable>(_ path: String, fileField: String, fileData: Data, fileName: String,
-                              mimeType: String, formFields: [String: String] = [:],
-                              chatUser: Int? = nil,
-                              progress: (@MainActor (Double) -> Void)? = nil,
-                              timeout: TimeInterval = 120) async throws -> T {
+    /// multipart/form-data 上传；大附件拼装与响应解码均在后台完成，progress 在主线程回调 0…1
+    func upload<T: Decodable & Sendable>(_ path: String, fileField: String, fileData: Data, fileName: String,
+                                         mimeType: String, formFields: [String: String] = [:],
+                                         chatUser: Int? = nil,
+                                         progress: (@MainActor (Double) -> Void)? = nil,
+                                         timeout: TimeInterval = 120) async throws -> T {
         let boundary = "FamilyLedger." + UUID().uuidString
-        let body = MultipartBody.build(boundary: boundary, fields: formFields, fileField: fileField,
-                                       fileName: fileName, mimeType: mimeType, fileData: fileData)
+        let body = await MultipartBody.buildInBackground(
+            boundary: boundary, fields: formFields, fileField: fileField,
+            fileName: fileName, mimeType: mimeType, fileData: fileData)
         var httpRequest = makeRequest(.post, path, query: [:], body: nil, chatUser: chatUser, timeout: timeout)
         httpRequest.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
         var delegate: UploadProgressDelegate?
@@ -265,20 +242,20 @@ final class APIClient {
         }
         guard !data.isEmpty else { throw invalidResponseError() }
         do {
-            return try APIJSON.decoder.decode(T.self, from: data)
+            return try await APIJSON.decodeInBackground(T.self, from: data)
         } catch {
             throw invalidResponseError()
         }
     }
 
-    /// SSE 事件流（聊天）：GET + `Accept: text/event-stream`
+    /// SSE 事件流（聊天）：GET + `Accept: text/event-stream`，使用独立长超时 Session
     func eventStream(_ path: String, query: Query = [:], chatUser: Int? = nil) async throws -> URLSession.AsyncBytes {
-        var httpRequest = makeRequest(.get, path, query: query, body: nil, chatUser: chatUser, timeout: 120)
+        var httpRequest = makeRequest(.get, path, query: query, body: nil, chatUser: chatUser, timeout: 360)
         httpRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (bytes, response) = try await session.bytes(for: httpRequest)
+            (bytes, response) = try await sseSession.bytes(for: httpRequest)
         } catch {
             throw networkFailure(error, method: .get)
         }
@@ -286,7 +263,6 @@ final class APIClient {
             throw invalidResponseError()
         }
         guard isSuccessful(http.statusCode) else {
-            // 错误响应没有事件语义，先把字节读出来还原正文再映射
             var collected = Data()
             do {
                 for try await byte in bytes {
@@ -301,6 +277,54 @@ final class APIClient {
     }
 
     // MARK: - 内部实现
+
+    /// 幂等 GET 遇到瞬时传输错误或 502/503/504 时轻量退避重试 1 次；写请求绝不自动重试
+    private func executeWithRetry(_ httpRequest: URLRequest, method: HTTPMethod,
+                                  path: String) async throws -> (Data, HTTPURLResponse) {
+        let maxAttempts = method == .get ? 2 : 1
+        var attempt = 0
+        while true {
+            attempt += 1
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: httpRequest)
+            } catch {
+                let mapped = networkFailure(error, method: method)
+                if attempt < maxAttempts, shouldRetryTransientNetworkError(error) {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    if Task.isCancelled { throw APIError.cancelled() }
+                    continue
+                }
+                throw mapped
+            }
+            guard let http = response as? HTTPURLResponse else {
+                throw invalidResponseError()
+            }
+            if isSuccessful(http.statusCode) {
+                return (data, http)
+            }
+            if attempt < maxAttempts, (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) {
+                try? await Task.sleep(for: .milliseconds(350))
+                if Task.isCancelled { throw APIError.cancelled() }
+                continue
+            }
+            #if DEBUG
+            UITestSupport.logHTTPStatus(path: path, status: http.statusCode, body: data)
+            #endif
+            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
+        }
+    }
+
+    private func shouldRetryTransientNetworkError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+            return true
+        default:
+            return false
+        }
+    }
 
     private func makeRequest(_ method: HTTPMethod, _ path: String, query: Query,
                              body: Data?, chatUser: Int?, timeout: TimeInterval) -> URLRequest {
@@ -328,16 +352,44 @@ final class APIClient {
         APIError(status: 502, code: "INVALID_RESPONSE", message: "服务返回了无法解析的数据，请稍后再试", existing: nil)
     }
 
-    /// URLError / CancellationError → 统一网络错误；写请求与读请求文案不同
+    /// 细化 URLError：区分取消、TLS/ATS/URL 配置类致命错误（不进离线队列）与常规断网/超时
     private func networkFailure(_ error: Error, method: HTTPMethod) -> Error {
-        let cancelled = (error as? URLError)?.code == .cancelled || error is CancellationError
-        return cancelled ? APIError.cancelled() : APIError.network(writing: method != .get)
+        if error is CancellationError {
+            return APIError.cancelled()
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cancelled:
+                return APIError.cancelled()
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired:
+                return APIError.fatalNetwork(
+                    code: "TLS_ERROR",
+                    message: "服务器安全证书校验失败，请检查服务器地址或系统时间。")
+            case .appTransportSecurityRequiresSecureConnection:
+                return APIError.fatalNetwork(
+                    code: "ATS_BLOCKED",
+                    message: "连接被系统安全策略阻止，请确认服务器使用受信任的 HTTPS 地址。")
+            case .badURL, .unsupportedURL:
+                return APIError.fatalNetwork(
+                    code: "INVALID_URL",
+                    message: "服务器地址格式不正确，请在设置中重新填写。")
+            default:
+                break
+            }
+        }
+        return APIError.network(writing: method != .get)
     }
 
-    /// 非 2xx：解析 {code, message, existing}；401 且不是登录接口先触发 onUnauthorized
+    /// 非 2xx：解析 {code, message, existing}；401 且不是登录接口先触发去抖的 onUnauthorized
     private func apiFailure(path: String, statusCode: Int, data: Data) -> APIError {
         if statusCode == 401 && path != "auth/login" {
-            onUnauthorized?()
+            let now = Date()
+            if now.timeIntervalSince(lastUnauthorizedAt) >= 0.5 {
+                lastUnauthorizedAt = now
+                onUnauthorized?()
+            }
         }
         let body = try? APIJSON.decoder.decode(ServerErrorBody.self, from: data)
         return APIError(
@@ -393,10 +445,10 @@ final class APIClient {
     }
 }
 
-/// 全局 JSON 编解码器（JSONDecoder / JSONEncoder 非 Sendable，只能挂在 MainActor 上）
+/// 全局 JSON 编解码器（主线程单例用于轻量本地读写；大响应通过非隔离 decodeInBackground 在后台解码）
 @MainActor
 enum APIJSON {
-    static let decoder: JSONDecoder = {
+    nonisolated static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -407,12 +459,19 @@ enum APIJSON {
             return date
         }
         return decoder
-    }()
+    }
 
-    static let encoder: JSONEncoder = {
+    nonisolated static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
-        // nil 的可选键默认省略；日期按 ISO 8601
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }()
+    }
+
+    /// 后台解码响应体（非隔离 async，自动离开主线程）
+    nonisolated static func decodeInBackground<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+        try makeDecoder().decode(T.self, from: data)
+    }
+
+    static let decoder: JSONDecoder = makeDecoder()
+    static let encoder: JSONEncoder = makeEncoder()
 }

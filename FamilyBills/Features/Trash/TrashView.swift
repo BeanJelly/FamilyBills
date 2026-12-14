@@ -168,7 +168,7 @@ final class TrashModel {
                 selected = nil
                 app.toast.success(response.replayed ? "已确认恢复状态" : "退款已恢复")
                 successTick += 1
-                app.dataChanged()
+                app.dataChanged(domains: .entriesAndAccounts)
                 await load(app)
             } catch {
                 if (error as? APIError)?.isCancelled == true { return }
@@ -226,7 +226,7 @@ final class TrashModel {
             } else {
                 app.toast.show("上次恢复已完成，但这笔账后来又被删除；已刷新当前状态")
             }
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
             await load(app)
         } catch {
             let api = error as? APIError
@@ -265,7 +265,7 @@ final class TrashModel {
             }
             app.toast.success("已彻底删除")
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -287,7 +287,7 @@ final class TrashModel {
                 app.toast.success("已清空 " + String(outcome.purged) + " 笔")
             }
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }

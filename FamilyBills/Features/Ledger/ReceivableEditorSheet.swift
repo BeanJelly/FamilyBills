@@ -195,6 +195,8 @@ final class ReceivableEditorModel {
                 successTick += 1
             }
             requestID = UUID().uuidString.lowercased()
+            // 统一广播数据变更：链式标记（记完标记）与根级弹层不再遗漏跨页刷新
+            app.dataChanged(domains: .entriesAccountsReceivables)
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }
@@ -385,8 +387,7 @@ final class ReceivableEditorModel {
 
     /// 收起数字键盘（金额 .decimalPad 没有回车键）
     private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        KeyboardHelper.dismiss()
     }
 
     /// 文本行（对象等）：左标题 + 右对齐输入框

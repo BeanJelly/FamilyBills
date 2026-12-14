@@ -39,6 +39,8 @@ struct ReceiptSummary: Codable, Hashable, Sendable, Identifiable {
 struct ReceivableBrief: Codable, Hashable, Sendable, Identifiable {
     let id: Int
     let version: Int
+    /// REIMBURSEMENT / ADVANCE（后端缺省时回退为报销）
+    let kind: String?
     let counterparty: String
     let expectedAmount: Decimal
     let receivedAmount: Decimal
@@ -48,6 +50,14 @@ struct ReceivableBrief: Codable, Hashable, Sendable, Identifiable {
     let active: Bool
     let overdue: Bool
     let receipts: [ReceiptSummary]
+
+    var resolvedKind: String {
+        kind ?? APIConstants.receivableReimbursement
+    }
+
+    var isAdvance: Bool {
+        resolvedKind == APIConstants.receivableAdvance
+    }
 }
 
 struct SettlementView: Codable, Hashable, Sendable {

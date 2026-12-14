@@ -273,23 +273,35 @@ enum MonthPickerMath {
     }
 }
 
+/// 月份选择器外观：.glassPill 用于导航栏居中胶囊；.inline 用于预算/财务日历卡片内联步进条
+enum MonthPickerStyle: Hashable, Sendable {
+    case glassPill
+    case inline
+}
+
 @MainActor struct MonthPicker: View {
     @Binding private var month: String
     private let allowFuture: Bool
+    private let style: MonthPickerStyle
+    private let onRequestChange: ((String) -> Void)?
 
     @State private var showPicker = false
 
-    init(month: Binding<String>, allowFuture: Bool = false) {
+    init(month: Binding<String>, allowFuture: Bool = false,
+         style: MonthPickerStyle = .glassPill,
+         onRequestChange: ((String) -> Void)? = nil) {
         self._month = month
         self.allowFuture = allowFuture
+        self.style = style
+        self.onRequestChange = onRequestChange
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        let content = HStack(spacing: style == .inline ? 4 : 0) {
             stepButton("chevron.left", label: "上个月", disabled: prevDisabled) {
-                month = MonthPickerMath.step(month, by: -1,
-                                             allowFuture: allowFuture,
-                                             currentMonth: currentMonth)
+                commitChange(MonthPickerMath.step(month, by: -1,
+                                                  allowFuture: allowFuture,
+                                                  currentMonth: currentMonth))
             }
 
             Button {
@@ -306,8 +318,8 @@ enum MonthPickerMath {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.textSecondary)
                 }
-                .padding(.horizontal, 4)
-                .frame(minHeight: 34)
+                .padding(.horizontal, style == .inline ? 8 : 4)
+                .frame(minHeight: style == .inline ? 36 : 34)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -320,13 +332,35 @@ enum MonthPickerMath {
             }
 
             stepButton("chevron.right", label: "下个月", disabled: nextDisabled) {
-                month = MonthPickerMath.step(month, by: 1,
-                                             allowFuture: allowFuture,
-                                             currentMonth: currentMonth)
+                commitChange(MonthPickerMath.step(month, by: 1,
+                                                  allowFuture: allowFuture,
+                                                  currentMonth: currentMonth))
             }
         }
-        .glassPill()
         .sensoryFeedback(.selection, trigger: month)
+
+        if style == .inline {
+            content
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Theme.subtleBackground)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
+        } else {
+            content
+                .glassPill()
+        }
+    }
+
+    private func commitChange(_ next: String) {
+        if let onRequestChange {
+            onRequestChange(next)
+        } else {
+            month = next
+        }
     }
 
     /// 紧凑箭头钮：在导航栏有限宽度内留足中间日期显示空间，不再把「12月」挤成「1...」。
@@ -337,7 +371,7 @@ enum MonthPickerMath {
             Image(systemName: systemImage)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(disabled ? Theme.textFaint : Theme.text)
-                .frame(width: 28, height: 34)
+                .frame(width: style == .inline ? 34 : 28, height: style == .inline ? 36 : 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -349,7 +383,7 @@ enum MonthPickerMath {
 
     private var pickerPopover: some View {
         MonthPickerPopover(selectedMonth: month, allowFuture: allowFuture) { picked in
-            month = picked
+            commitChange(picked)
             showPicker = false
         }
     }

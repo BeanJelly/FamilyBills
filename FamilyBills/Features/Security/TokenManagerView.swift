@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // 任务 B10 · API Token 管理（移植 Web 端 components/TokenManager.vue，嵌入账号与安全页）。
 // 新 Token 只显示一次，复制走 UIPasteboard；未复制就再次生成需确认；撤销需确认。
@@ -63,11 +64,18 @@ final class TokenManagerModel {
         }
     }
 
+    /// 复制高敏 API Token：仅限本机剪贴板（不走通用剪贴板同步到其它设备）且 120 秒后自动过期
     func copyNewToken(_ app: AppModel) {
-        UIPasteboard.general.string = newToken
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: newToken]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(120),
+            ]
+        )
         copied = true
         successTick += 1
-        app.toast.success("已复制")
+        app.toast.success("已复制（仅本机有效，2 分钟后自动清除）")
     }
 
     @MainActor func revoke(_ app: AppModel, _ token: TokenRow) async {
@@ -194,6 +202,7 @@ struct TokenManagerView: View {
                     .font(.footnote)
                     .monospaced()
                     .foregroundStyle(Theme.text)
+                    .privacyRedacted()
                     .textSelection(.enabled)
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)

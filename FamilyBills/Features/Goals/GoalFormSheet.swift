@@ -67,7 +67,7 @@ final class GoalFormModel {
                 _ = try await app.services.savings.create(input)
                 app.toast.success("目标已创建")
             }
-            app.dataChanged()
+            app.dataChanged(domains: .goals)
             successTick += 1
             return true
         } catch {

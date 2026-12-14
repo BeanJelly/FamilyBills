@@ -76,7 +76,7 @@ final class CategoryFormModel {
                 app.toast.success("分类已添加")
             }
             await app.session.loadCategories(force: true)
-            app.dataChanged()
+            app.dataChanged(domains: .categories)
             successTick += 1
             return true
         } catch {

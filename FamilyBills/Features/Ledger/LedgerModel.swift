@@ -360,7 +360,7 @@ final class LedgerModel {
         }
     }
 
-    @MainActor func load(_ app: AppModel, more: Bool = false) async {
+    @MainActor func load(_ app: AppModel, more: Bool = false, force: Bool = false) async {
         var page = 1
         if more {
             guard !isLoading, !isLoadingMore, let result, items.count < result.total,
@@ -368,9 +368,9 @@ final class LedgerModel {
             page = result.page + 1
         }
         let pendingKey = queryKey
-        if !more, isLoading, loadingKey == pendingKey {
-            // 同条件重复触发（如 applyFilterRequest 改键后 onAppear 首载与 queryKey onChange 并发）
-            // 直接合并：在途请求拿的就是这份新条件，重复发起只会浪费一次请求并作废前一次结果
+        if !more, !force, isLoading, loadingKey == pendingKey {
+            // 非强制的同条件重复触发（如 applyFilterRequest 与 onAppear 首载并发）合并；
+            // 写后 revision / 下拉刷新传 force: true 必须强制递增代数重拉，防止吞掉新写入数据
             return
         }
         generation += 1
@@ -400,19 +400,7 @@ final class LedgerModel {
         do {
             let data = try await app.services.entries.list(listQuery(page: page))
             guard request == generation else { return }
-            // 按 id 去重合并，保持出现顺序（同 Web 端 Map 合并语义：已有条目位置不变、值取最新）
-            let previous = more ? items : []
-            var order: [Int] = []
-            var byID: [Int: Entry] = [:]
-            for entry in previous {
-                if byID[entry.id] == nil { order.append(entry.id) }
-                byID[entry.id] = entry
-            }
-            for entry in data.items {
-                if byID[entry.id] == nil { order.append(entry.id) }
-                byID[entry.id] = entry
-            }
-            let combined = order.compactMap { byID[$0] }
+            let combined = more ? OrderedPageMerger.merge(existing: items, incoming: data.items) : data.items
             let clipped = combined.count > ledgerMaxLoaded ? Array(combined.prefix(ledgerMaxLoaded)) : combined
             applyPage(items: clipped, result: data)
             loadedKey = key
@@ -442,9 +430,9 @@ final class LedgerModel {
         }
     }
 
-    /// 刷新 = 账单重载 + 会话刷新（吞错）+ 分类强刷 + 预算强刷 + 对账单并发执行
+    /// 刷新 = 账单重载 + 会话刷新（吞错）+ 分类强刷 + 预算强刷 + 对账单并发执行（支持取消传播）
     @MainActor func refresh(_ app: AppModel) async {
-        let entriesTask = Task { await load(app) }
+        let entriesTask = Task { await load(app, force: true) }
         let sessionTask = Task {
             do {
                 try await app.session.refresh()
@@ -455,6 +443,13 @@ final class LedgerModel {
         let categoriesTask = Task { await app.session.loadCategories(force: true) }
         let budgetTask = Task { await app.session.loadBudget(force: true) }
         let statementsTask = Task { await loadStatements(app) }
+        defer {
+            entriesTask.cancel()
+            sessionTask.cancel()
+            categoriesTask.cancel()
+            budgetTask.cancel()
+            statementsTask.cancel()
+        }
         await entriesTask.value
         await sessionTask.value
         await categoriesTask.value
@@ -477,6 +472,7 @@ final class LedgerModel {
                 await loadStatements(app)
             }
         }
+        defer { featuresTask.cancel() }
         await load(app)
         await featuresTask.value
     }
@@ -636,8 +632,8 @@ final class LedgerModel {
                 app.toast.success("已改 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因类型或变动跳过")
             }
             successTick += 1
-            app.dataChanged()
-            await load(app)
+            // 由领域变更驱动列表刷新，避免再手工 load(app) 触发双重请求
+            app.dataChanged(domains: .entriesAndAccounts)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -662,8 +658,8 @@ final class LedgerModel {
                 app.toast.success("已删除 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因变动跳过")
             }
             successTick += 1
-            app.dataChanged()
-            await load(app)
+            // 由领域变更驱动列表刷新，避免再手工 load(app) 触发双重请求
+            app.dataChanged(domains: .entriesAndAccounts)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -680,7 +676,7 @@ final class LedgerModel {
         defer { isExporting = false }
         do {
             let file = try await app.services.entries.export(listQuery(page: 1), format: format)
-            let url = try await Self.writeExportInBackground(file)
+            let url = try await file.writeToTempInBackground()
             exportedFile = ExportedFileItem(fileName: file.fileName, url: url)
             app.usage.track(.exportFile)
         } catch {
@@ -698,11 +694,6 @@ final class LedgerModel {
         exportTask?.cancel()
     }
 
-    /// 文件落盘移出主线程（写临时目录可能几 MB，Rule 12）
-    nonisolated static func writeExportInBackground(_ file: DownloadedFile) async throws -> URL {
-        try file.writeToTemporaryDirectory()
-    }
-
     /// 视图在确认弹层确认后调用：包一层可取消的 Task
     @MainActor func startExport(_ app: AppModel, format: EntryExportFormat) {
         exportTask = Task { await export(app, format: format) }
@@ -710,9 +701,7 @@ final class LedgerModel {
 
     /// 关闭导出面板：同时清理临时目录里的导出文件，避免 tmp 残留累积
     func closeExportedFile() {
-        if let url = exportedFile?.url {
-            try? FileManager.default.removeItem(at: url)
-        }
+        StorageProtection.removeTemporaryFile(exportedFile?.url)
         exportedFile = nil
     }
 
@@ -737,23 +726,20 @@ final class LedgerModel {
 
     // MARK: - 待同步条
 
-    /// 「立即同步」：队列属于另一账号时不得重放
+    /// 「立即同步」：统一复用 AppModel.replayPending()（含 usage 埋点与领域广播），队列属他人时提示
     @MainActor func syncNow(_ app: AppModel) async {
-        guard !isSyncing, !app.offlineQueue.items.isEmpty else { return }
+        guard !isSyncing, app.offlineQueue.pendingCount(for: app.currentMemberID) > 0 else { return }
         guard app.offlineQueue.belongsToCurrent(userId: app.currentMemberID) else {
             app.toast.show("队列由另一账号暂存，请换回该账号后同步")
             return
         }
         isSyncing = true
         defer { isSyncing = false }
-        let outcome = await app.offlineQueue.replay()
-        if outcome.synced > 0 {
-            app.toast.success("已同步 \(String(outcome.synced)) 笔")
+        let before = app.offlineQueue.pendingCount(for: app.currentMemberID)
+        await app.replayPending()
+        let after = app.offlineQueue.pendingCount(for: app.currentMemberID)
+        if after < before {
             successTick += 1
-            app.dataChanged()
-        }
-        if !outcome.failures.isEmpty {
-            app.toast.show("有 \(String(outcome.failures.count)) 笔未能同步，请在待同步条中处理")
         }
     }
 

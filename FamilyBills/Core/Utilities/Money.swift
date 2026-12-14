@@ -43,6 +43,13 @@ enum Money {
         return text
     }
 
+    /// 千分位紧凑展示：整数去掉 ".00"（"1,234" / "1,234.50"）
+    static func compactFormatted(_ value: Decimal) -> String {
+        let text = format(value)
+        if text.hasSuffix(".00") { return String(text.dropLast(3)) }
+        return text
+    }
+
     /// 合法记账金额：^\d{1,8}(\.\d{1,2})?$ 且 0 < x ≤ 99,999,999.99（纯 ASCII 字节校验，不走正则）
     static func isValidAmount(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)

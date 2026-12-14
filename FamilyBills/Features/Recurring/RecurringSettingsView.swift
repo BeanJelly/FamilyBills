@@ -4,13 +4,10 @@ import SwiftUI
 // 只显示 active 的规则；已完结的排在最后；立即记账 / 跳过本期 / 停用；
 // 日历计算（下次扣款日 / 还款进度 / 计划）全部走 RecurringMath，本页只做 UI。
 
-/// 金额紧凑展示：整数只留千分位（省宽度），非整数两位小数（同 Web 端 compactMoney）
+/// 金额紧凑展示（统一委托给 Money.compactFormatted）
 enum RecurringMoneyLabel {
     static func compact(_ value: Decimal) -> String {
-        if value == value.rounded(toPlaces: 0) {
-            return Money.format(value, digits: 0)
-        }
-        return Money.format(value)
+        Money.compactFormatted(value)
     }
 }
 
@@ -89,7 +86,7 @@ final class RecurringRulesModel {
         do {
             try await app.services.recurring.generateNow(id: item.id)
             app.usage.track(.recurringAdvance)
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
             await load(app)
             successTick += 1
             app.toast.success("已补记本期账目")
@@ -401,7 +398,14 @@ struct RecurringSettingsView: View {
             let days = row.daysUntil
             var emphasis = Text("")
             if days <= 3 {
-                let label = days == 1 ? "明天" : String(days) + " 天后"
+                let label: String
+                if days <= 0 {
+                    label = "今天"
+                } else if days == 1 {
+                    label = "明天"
+                } else {
+                    label = String(days) + " 天后"
+                }
                 emphasis = Text("（" + label + "）").bold().foregroundColor(Theme.primary)
             } else if days <= 7 {
                 emphasis = Text("（" + String(days) + " 天后）").foregroundColor(Theme.textSecondary)

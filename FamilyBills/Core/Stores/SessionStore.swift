@@ -271,12 +271,13 @@ final class SessionStore {
         needsLaunchRefresh = false
         checking = false
         connectionError = ""
-        // 离线快照与搜索历史含金额/备注——共享设备登出后必须一并清除
+        // 离线快照、全部分类/预算文件与搜索历史含金额/备注——共享设备登出后必须一并清除
         try? FileManager.default.removeItem(at: sessionFileURL)
         if let familyId {
             try? FileManager.default.removeItem(at: categoriesFileURL(familyId: familyId))
             try? FileManager.default.removeItem(at: budgetFileURL(familyId: familyId))
         }
+        removeAllScopedSupportFiles()
         cache.clearAll()
         KeyValueStore.removeAll(withPrefix: "jz-search-history:")
     }
@@ -390,12 +391,23 @@ final class SessionStore {
         return base.appendingPathComponent("FamilyBills", isDirectory: true)
     }
 
+    /// 清除历史切换家庭可能残留的所有 categories-*.json 与 budget-*.json
+    private func removeAllScopedSupportFiles() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: supportDirectory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            let name = file.lastPathComponent
+            if name.hasPrefix("categories-") || name.hasPrefix("budget-") {
+                try? fm.removeItem(at: file)
+            }
+        }
+    }
+
     private func write<T: Encodable>(_ value: T, to url: URL) {
         guard let data = try? APIJSON.encoder.encode(value) else { return }
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try StorageProtection.ensureProtectedDirectory(at: url.deletingLastPathComponent())
+            try data.write(to: url, options: StorageProtection.protectedWriteOptions)
         } catch {
             // 存储不可用（隐私模式/配额）时静默放弃
         }

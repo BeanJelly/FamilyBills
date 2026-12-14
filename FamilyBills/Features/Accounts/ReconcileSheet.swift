@@ -38,7 +38,7 @@ final class ReconcileModel {
         do {
             let updated = try await app.services.accounts.reconcile(id: account.id, currentBalance: text)
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .accounts)
             app.toast.success("已校准，当前 ¥" + Money.format(updated.balance))
             return true
         } catch {

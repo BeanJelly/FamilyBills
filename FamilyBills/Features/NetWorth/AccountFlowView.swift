@@ -106,6 +106,10 @@ final class AccountFlowModel {
                     start: range.start, end: range.end, accountID: accountID, size: 100
                 )
             }
+            defer {
+                entryTask.cancel()
+                transferTask.cancel()
+            }
             let entries = try await entryTask.value
             let transfers = try await transferTask.value
             guard request == generation else { return }
@@ -244,6 +248,9 @@ struct AccountFlowView: View {
         .refreshable {
             // 下拉刷新顺带重取账户余额：他处转入转出后余额不再滞后
             await model.load(app, refreshAccount: true)
+        }
+        .onChange(of: String(app.revisions.accounts) + ":" + String(app.revisions.entries)) { _, _ in
+            Task { await model.load(app, refreshAccount: true) }
         }
         .contentMargins(.bottom, 96, for: .scrollContent)
     }

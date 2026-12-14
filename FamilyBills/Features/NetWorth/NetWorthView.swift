@@ -1,110 +1,7 @@
 import SwiftUI
 import Charts
 
-// 任务 B5 · 家庭净资产（移植 Web 端 views/NetWorthView.vue）
-// 资产 − 信用卡负债 + 近 12 个月末回放曲线（按当前有效账目重算）+ 账户构成；
-// 失败可降级离线缓存（networth:<familyId>）。
-
-/// 走势图数据点（x = 点序号）
-private struct NetWorthTrendPoint: Identifiable {
-    let index: Int
-    let label: String
-    let month: String
-    let assets: Decimal
-    let liabilities: Decimal
-    let net: Decimal
-
-    var id: Int { index }
-}
-
-@MainActor
-@Observable
-final class NetWorthModel {
-    private(set) var data: NetWorth?
-    private(set) var isLoading = false
-    private(set) var hasAttemptedLoad = false
-    private(set) var loadError = ""
-    /// 离线降级数据的时间；nil = 当前展示在线数据
-    private(set) var offlineSince: Date?
-
-    var isInitialPending: Bool {
-        data == nil && loadError.isEmpty && (isLoading || !hasAttemptedLoad)
-    }
-    /// 走势数据点（数据到达时构建一次，图表 / 表格渲染不再逐帧 map）
-    fileprivate private(set) var trendPoints: [NetWorthTrendPoint] = []
-
-    @ObservationIgnored private var generation = 0
-
-    /// 从离线缓存同步预填净资产（SWR：进页即显，后台静默刷新）
-    func hydrateFromCache(_ app: AppModel) {
-        guard data == nil, let familyId = app.session.family?.id else { return }
-        guard let cached = app.offlineCache.load(NetWorth.self, key: "networth:\(String(familyId))") else {
-            return
-        }
-        data = cached.data
-        offlineSince = nil
-        loadError = ""
-        rebuildTrendPoints()
-    }
-
-    func load(_ app: AppModel) async {
-        generation += 1
-        let request = generation
-        hydrateFromCache(app)
-        isLoading = true
-        loadError = ""
-        defer {
-            if request == generation {
-                isLoading = false
-                hasAttemptedLoad = true
-            }
-        }
-        var cacheKey: String?
-        if let familyId = app.session.family?.id { cacheKey = "networth:\(String(familyId))" }
-        do {
-            let result = try await app.services.accounts.netWorth()
-            guard request == generation else { return }
-            data = result
-            offlineSince = nil
-            rebuildTrendPoints()
-            if let cacheKey {
-                // 形状校验（同 Web 端 Array.isArray）：Codable 保证 accounts / history 是数组，解码失败不会走到这里
-                app.offlineCache.save(result, key: cacheKey)
-            }
-        } catch {
-            guard request == generation else { return }
-            if (error as? APIError)?.isCancelled == true { return }
-            // 离线降级：有缓存则展示缓存数据并标注时间
-            if let cacheKey, let cached = app.offlineCache.load(NetWorth.self, key: cacheKey) {
-                data = cached.data
-                offlineSince = cached.savedAt
-                loadError = ""
-                rebuildTrendPoints()
-            } else {
-                offlineSince = nil
-                loadError = APIError.message(error)
-            }
-        }
-    }
-
-    private func rebuildTrendPoints() {
-        guard let data else {
-            trendPoints = []
-            return
-        }
-        trendPoints = data.history.enumerated().map { index, point in
-            NetWorthTrendPoint(
-                index: index,
-                // "2024-01" → "24/01"（同 Web 端 month.slice(2).replace('-', '/')）
-                label: String(point.month.dropFirst(2)).replacingOccurrences(of: "-", with: "/"),
-                month: point.month,
-                assets: point.assets,
-                liabilities: point.liabilities,
-                net: point.net
-            )
-        }
-    }
-}
+// 任务 B5 · 家庭净资产视图（Model 已拆出至 NetWorthModel.swift）
 
 @MainActor
 struct NetWorthView: View {
@@ -113,6 +10,10 @@ struct NetWorthView: View {
     @State private var model = NetWorthModel()
     /// 走势图点按 / 拖动的 x 选区（点序号）；nil = 未选中
     @State private var trendSelection: Double?
+
+    private var netWorthRevisionKey: String {
+        String(app.revisions.accounts) + ":" + String(app.revisions.entries)
+    }
 
     var body: some View {
         ScrollView {
@@ -148,6 +49,9 @@ struct NetWorthView: View {
         }
         .task {
             await model.load(app)
+        }
+        .onChange(of: netWorthRevisionKey) { _, _ in
+            Task { await model.load(app) }
         }
     }
 

@@ -684,7 +684,7 @@ final class StatisticsModel {
         }
     }
 
-    /// 页面首次出现：同步预填缓存后并发发起自定义对比 / 预算 / 主统计 / 同比 / 走势 / 年面板，消除串行等待
+    /// 页面首次出现：同步预填缓存后并发发起自定义对比 / 预算 / 主统计 / 同比 / 走势 / 年面板，支持取消传播
     func onAppear(_ app: AppModel) async {
         hydrateFromCache(app)
         let customDeltaTask = Task { await loadCustomDelta(app) }
@@ -694,6 +694,15 @@ final class StatisticsModel {
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
+        defer {
+            customDeltaTask.cancel()
+            budgetTask.cancel()
+            mainTask.cancel()
+            yoyTask.cancel()
+            trendsTask.cancel()
+            extrasTask.cancel()
+            visualsTask.cancel()
+        }
         await customDeltaTask.value
         await budgetTask.value
         rebuildBudgetPct(app.session.budgetCategories)
@@ -704,11 +713,9 @@ final class StatisticsModel {
         await visualsTask.value
     }
 
-    /// queryKey / revision 变化后的全量重载
-    func reloadAll(_ app: AppModel) async {
-        trendsLoadedKey = ""
-        extrasLoadedKey = ""
-        visualsLoadedKey = ""
+    /// 仅筛选/翻月变化时调用：保留 trendsLoadedKey / extrasLoadedKey / visualsLoadedKey，
+    /// 同年翻月直接复用全年 12 月趋势矩阵缓存，避免无谓击穿
+    func reloadForQueryChange(_ app: AppModel) async {
         hydrateFromCache(app)
         let customDeltaTask = Task { await loadCustomDelta(app) }
         let mainTask = Task { await load(app) }
@@ -716,12 +723,28 @@ final class StatisticsModel {
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
+        defer {
+            customDeltaTask.cancel()
+            mainTask.cancel()
+            yoyTask.cancel()
+            trendsTask.cancel()
+            extrasTask.cancel()
+            visualsTask.cancel()
+        }
         await customDeltaTask.value
         await mainTask.value
         await yoyTask.value
         await trendsTask.value
         await extrasTask.value
         await visualsTask.value
+    }
+
+    /// 领域变更 / 手动刷新后的全量重载（清空年/趋势缓存键强制重拉）
+    func reloadAll(_ app: AppModel) async {
+        trendsLoadedKey = ""
+        extrasLoadedKey = ""
+        visualsLoadedKey = ""
+        await reloadForQueryChange(app)
     }
 
     /// 主统计（SWR：先读缓存秒出，失败回退缓存并标 offlineSince）
@@ -800,9 +823,9 @@ final class StatisticsModel {
         }
     }
 
-    /// 自定义区间对比：等长紧邻上一区间支出，独立轻量请求
+    /// 自定义区间对比：等长紧邻上一区间支出，独立轻量请求（拦截倒挂区间）
     func loadCustomDelta(_ app: AppModel) async {
-        guard mode == .custom else {
+        guard mode == .custom, customStart <= customEnd else {
             previousRangeExpense = nil
             return
         }
@@ -899,18 +922,23 @@ final class StatisticsModel {
                 return .failure(error)
             }
         }
+        defer {
+            compareTask.cancel()
+            yearlyTask.cancel()
+        }
         let compareOutcome = await compareTask.value
         let yearlyOutcome = await yearlyTask.value
         guard request == extrasGeneration else { return }
 
         let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearExtrasCacheFile.self, key: $0)?.data }
-        var anySuccess = false
+        var compareSucceeded = false
+        var yearlySucceeded = false
 
         switch compareOutcome {
         case let .success(cmp):
             compare = cmp
             rebuildCompareVisible()
-            anySuccess = true
+            compareSucceeded = true
         case let .failure(err):
             if (err as? APIError)?.isCancelled != true {
                 compare = cachedFallback?.compare
@@ -921,21 +949,24 @@ final class StatisticsModel {
         switch yearlyOutcome {
         case let .success(yearly):
             yearlyBudget = yearly
-            anySuccess = true
+            yearlySucceeded = true
         case let .failure(err):
             if (err as? APIError)?.isCancelled != true {
                 yearlyBudget = cachedFallback?.yearlyBudget
             }
         }
 
-        // 仅在至少一路成功（或拿到缓存回退）时写 loaded 键：全部失败时保留重试机会
-        if anySuccess {
+        // 仅在两路全部成功时锁定 extrasLoadedKey，半失败保留下次自动重试机会
+        if compareSucceeded && yearlySucceeded {
             extrasLoadedKey = key
             extrasHydratedKey = key
         }
-        if anySuccess, let familyId, let cacheKey {
+        // 写盘合并旧缓存字段：半失败时不用 nil 覆写掉另一路已有的历史缓存
+        if (compareSucceeded || yearlySucceeded), let familyId, let cacheKey {
+            let mergedCompare = compareSucceeded ? compare : cachedFallback?.compare
+            let mergedYearly = yearlySucceeded ? yearlyBudget : cachedFallback?.yearlyBudget
             app.offlineCache.save(
-                YearExtrasCacheFile(compare: compare, yearlyBudget: yearlyBudget),
+                YearExtrasCacheFile(compare: mergedCompare, yearlyBudget: mergedYearly),
                 key: cacheKey,
                 group: "stats-year-extras:\(String(familyId)):",
                 maxGroupEntries: 2
@@ -978,18 +1009,23 @@ final class StatisticsModel {
                 return .failure(error)
             }
         }
+        defer {
+            heatTask.cancel()
+            flowTask.cancel()
+        }
         let heatOutcome = await heatTask.value
         let flowOutcome = await flowTask.value
         guard request == visualsGeneration else { return }
 
         let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearVisualsCacheFile.self, key: $0)?.data }
-        var anySuccess = false
+        var heatSucceeded = false
+        var flowSucceeded = false
 
         switch heatOutcome {
         case let .success(nextHeat):
             heat = nextHeat
             rebuildHeatGrid()
-            anySuccess = true
+            heatSucceeded = true
         case let .failure(err):
             if (err as? APIError)?.isCancelled != true {
                 heat = cachedFallback?.heat
@@ -1000,21 +1036,23 @@ final class StatisticsModel {
         switch flowOutcome {
         case let .success(nextFlow):
             flow = nextFlow
-            anySuccess = true
+            flowSucceeded = true
         case let .failure(err):
             if (err as? APIError)?.isCancelled != true {
                 flow = cachedFallback?.flow
             }
         }
 
-        // 仅在至少一路成功（或拿到缓存回退）时写 loaded 键：全部失败时保留重试机会
-        if anySuccess {
+        // 仅两路均成功时锁定 visualsLoadedKey；半失败合并缓存并不锁死后续重试
+        if heatSucceeded && flowSucceeded {
             visualsLoadedKey = key
             visualsHydratedKey = key
         }
-        if anySuccess, let familyId, let cacheKey {
+        if (heatSucceeded || flowSucceeded), let familyId, let cacheKey {
+            let mergedHeat = heatSucceeded ? heat : cachedFallback?.heat
+            let mergedFlow = flowSucceeded ? flow : cachedFallback?.flow
             app.offlineCache.save(
-                YearVisualsCacheFile(heat: heat, flow: flow),
+                YearVisualsCacheFile(heat: mergedHeat, flow: mergedFlow),
                 key: cacheKey,
                 group: "stats-year-visuals:\(String(familyId)):",
                 maxGroupEntries: 2
@@ -1026,6 +1064,10 @@ final class StatisticsModel {
     func refresh(_ app: AppModel) async {
         let budgetTask = Task { await app.session.loadBudget(force: true) }
         let reloadTask = Task { await reloadAll(app) }
+        defer {
+            budgetTask.cancel()
+            reloadTask.cancel()
+        }
         await budgetTask.value
         await reloadTask.value
         rebuildBudgetPct(app.session.budgetCategories)

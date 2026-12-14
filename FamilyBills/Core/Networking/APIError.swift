@@ -24,12 +24,25 @@ struct APIError: Error, Sendable, Hashable {
         )
     }
 
+    /// 证书 / ATS / 地址格式等非离线类网络错误（code 非 NETWORK_ERROR，不触发离线队列暂存）
+    static func fatalNetwork(code: String, message: String) -> APIError {
+        APIError(status: 0, code: code, message: message, existing: nil)
+    }
+
     static func cancelled() -> APIError {
         APIError(status: 0, code: "CANCELLED", message: "请求已取消", existing: nil)
     }
 
-    /// 把任意错误转成可展示文案
+    /// 把任意错误转成可展示文案（兼容 APIError 与 LocalizedError）
     static func message(_ error: any Error) -> String {
-        (error as? APIError)?.message ?? "操作失败，请稍后重试"
+        if let apiError = error as? APIError {
+            return apiError.message
+        }
+        if let localized = error as? any LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+        return "操作失败，请稍后重试"
     }
 }

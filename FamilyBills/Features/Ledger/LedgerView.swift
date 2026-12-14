@@ -13,6 +13,18 @@ import SwiftUI
     @State private var showExportConfirm = false
     @State private var showBatchCategorySheet = false
     @State private var showBatchDeleteConfirm = false
+    /// 后台 Tab 收到领域变更时仅打脏标记，切回账单 Tab 再刷新，避免后台无效请求
+    @State private var needsRefreshWhenVisible = false
+
+    private var ledgerRevisionKey: String {
+        String(app.revisions.entries) + ":"
+            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.receivables) + ":"
+            + String(app.revisions.categories) + ":"
+            + String(app.revisions.tags) + ":"
+            + String(app.revisions.statements)
+    }
+
     var body: some View {
         // 搜索层独立成子视图：搜索框每次键入 / 聚焦只重建这一小层，整页列表不再跟着重算
         LedgerSearchLayer(model: model, content: {
@@ -22,23 +34,47 @@ import SwiftUI
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .refreshable { await model.refresh(app) }
-            .onAppear { model.hydrateFromCache(app) }
+            .onAppear {
+                model.hydrateFromCache(app)
+                if needsRefreshWhenVisible {
+                    needsRefreshWhenVisible = false
+                    Task { await model.load(app, force: true) }
+                }
+            }
             .task { await model.onAppear(app) }
             .onChange(of: model.queryKey) { _, _ in
                 model.prepareForQueryChange(app)
                 Task { await model.load(app) }
             }
-            .onChange(of: app.revision) { _, _ in
-                Task { await model.load(app) }
+            .onChange(of: ledgerRevisionKey) { _, _ in
+                if app.router.selectedTab == .ledger {
+                    Task { await model.load(app, force: true) }
+                } else {
+                    needsRefreshWhenVisible = true
+                }
+            }
+            .onChange(of: app.router.selectedTab) { _, tab in
+                if tab == .ledger, needsRefreshWhenVisible {
+                    needsRefreshWhenVisible = false
+                    Task { await model.load(app, force: true) }
+                }
             }
             .onChange(of: app.resumeTick) { _, _ in
-                // 切回前台超过 30 秒：静默刷新当前条件（保留旧数据展示）
+                // 切回前台超过 30 秒：仅当在账单 Tab 且数据已过旧才静默刷新
                 if model.isStaleForResume() {
-                    Task { await model.load(app) }
+                    if app.router.selectedTab == .ledger {
+                        Task { await model.load(app, force: true) }
+                    } else {
+                        needsRefreshWhenVisible = true
+                    }
                 }
             }
             .onChange(of: app.router.ledgerFilterRequest) { _, _ in
                 model.applyFilterRequest(app)
+            }
+            .onChange(of: app.router.ledgerStatementMonth) { _, target in
+                guard target != nil else { return }
+                Task { await model.consumeStatementRequest(app) }
             }
             .sheet(isPresented: $showFilterSheet) {
                 LedgerFilterSheet(model: model)
@@ -239,12 +275,14 @@ import SwiftUI
 
     @ViewBuilder
     private var pendingWritesRow: some View {
-        if !app.offlineQueue.items.isEmpty || !app.offlineQueue.failures.isEmpty {
+        let userItems = app.offlineQueue.visibleItems(for: app.currentMemberID)
+        let userFailures = app.offlineQueue.visibleFailures(for: app.currentMemberID)
+        if !userItems.isEmpty || !userFailures.isEmpty {
             PendingWritesStrip(
-                items: Array(app.offlineQueue.items.prefix(3)),
-                failures: app.offlineQueue.failures,
-                pendingCount: app.offlineQueue.pendingCount,
-                pendingTotal: app.offlineQueue.pendingTotal,
+                items: Array(userItems.prefix(3)),
+                failures: userFailures,
+                pendingCount: app.offlineQueue.pendingCount(for: app.currentMemberID),
+                pendingTotal: app.offlineQueue.pendingTotal(for: app.currentMemberID),
                 offline: model.offlineSince != nil,
                 isSyncing: model.isSyncing,
                 onSync: { Task { await model.syncNow(app) } },
@@ -485,14 +523,18 @@ import SwiftUI
                 entryRow(entry, showsDate: true)
             }
         } else {
-            // 默认排序：每个日期一个真实 List Section（dayGroups 已缓存，滚动零重算）
+            // 默认排序：每个日期一个真实 List Section（按 entry.id 稳定标识，避免增删改复用错乱）
             let owner = ownerMemberID
             ForEach(model.dayGroups) { group in
+                let firstID = group.items.first?.id
+                let lastID = group.items.last?.id
                 Section {
-                    // indices + 下标：不再为每行物化 enumerated 元组数组
-                    ForEach(group.items.indices, id: \.self) { index in
-                        groupedEntryRow(group: group, index: index, entry: group.items[index],
-                                        ownerMemberID: owner)
+                    ForEach(group.items) { entry in
+                        groupedEntryRow(
+                            entry: entry,
+                            isFirst: entry.id == firstID,
+                            isLast: entry.id == lastID,
+                            ownerMemberID: owner)
                     }
                 } header: {
                     LedgerDayHeader(group: group)
@@ -505,14 +547,14 @@ import SwiftUI
     }
 
     /// 日分组卡片内的一行：listRowBackground 用分段圆角拼成一张实底卡片，
-    /// 行间细线只在 index > 0 时出现；长按菜单提供查看详情 / 编辑 / 再记一笔。
-    private func groupedEntryRow(group: LedgerDayGroup, index: Int, entry: Entry,
+    /// 行间细线只在非首行时出现；长按菜单提供查看详情 / 编辑 / 再记一笔。
+    private func groupedEntryRow(entry: Entry, isFirst: Bool, isLast: Bool,
                                  ownerMemberID: Int?) -> some View {
         Button {
             handleRowTap(entry)
         } label: {
             VStack(spacing: 0) {
-                if index > 0 {
+                if !isFirst {
                     Rectangle()
                         .fill(Theme.borderLight)
                         .frame(height: 1)
@@ -552,18 +594,18 @@ import SwiftUI
                 }
             }
         }
-        .listRowBackground(sectionPiece(index: index, count: group.items.count))
+        .listRowBackground(sectionPiece(isFirst: isFirst, isLast: isLast))
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden)
     }
 
     /// 分组卡片的一段背景：首行上圆角、末行下圆角、中间直角（多行拼成一张实底卡片）
-    private func sectionPiece(index: Int, count: Int) -> some View {
+    private func sectionPiece(isFirst: Bool, isLast: Bool) -> some View {
         UnevenRoundedRectangle(
-            topLeadingRadius: index == 0 ? Theme.cardRadius : 0,
-            bottomLeadingRadius: index == count - 1 ? Theme.cardRadius : 0,
-            bottomTrailingRadius: index == count - 1 ? Theme.cardRadius : 0,
-            topTrailingRadius: index == 0 ? Theme.cardRadius : 0,
+            topLeadingRadius: isFirst ? Theme.cardRadius : 0,
+            bottomLeadingRadius: isLast ? Theme.cardRadius : 0,
+            bottomTrailingRadius: isLast ? Theme.cardRadius : 0,
+            topTrailingRadius: isFirst ? Theme.cardRadius : 0,
             style: .continuous
         )
         .fill(Theme.panel)

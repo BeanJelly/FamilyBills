@@ -141,7 +141,7 @@ final class StatementSheetModel {
                 note: action == "DISPUTE" ? trimmed : nil)
             detail = next
             rebuildContent()
-            app.dataChanged()
+            app.dataChanged(domains: .statements)
             app.toast.success(toastText(action, closed: next.row.status == APIConstants.statementClosed))
             disputing = false
             successTick += 1
@@ -456,17 +456,18 @@ final class StatementSheetModel {
     private func actionsSection(closed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if closed {
-                secondaryButton("重新对账", systemImage: "arrow.triangle.2.circlepath",
-                                busy: model.busy) {
+                AsyncActionButton(title: "重新对账", systemImage: "arrow.triangle.2.circlepath",
+                                  style: .secondary, busy: model.busy) {
                     Task { await model.act(app, action: "REOPEN") }
                 }
             } else {
                 HStack(alignment: .center, spacing: 10) {
-                    secondaryButton("有疑问", systemImage: "exclamationmark.bubble",
-                                    busy: model.busy, minHeight: 44) {
+                    AsyncActionButton(title: "有疑问", systemImage: "exclamationmark.bubble",
+                                      style: .secondary, busy: model.busy) {
                         model.disputing.toggle()
                     }
-                    primaryButton("确认无误", systemImage: "checkmark", busy: model.busy) {
+                    AsyncActionButton(title: "确认无误", systemImage: "checkmark",
+                                      style: .primary, busy: model.busy) {
                         Task { await model.act(app, action: "CONFIRM") }
                     }
                 }
@@ -511,56 +512,6 @@ final class StatementSheetModel {
     }
 }
 
-// MARK: - 按钮（页面主体与疑问表单共用）
-
-@MainActor private func primaryButton(_ title: String, systemImage: String, busy: Bool,
-                                      action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        HStack(spacing: 6) {
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Theme.onPrimary)
-            } else {
-                Image(systemName: systemImage)
-                    .font(.footnote)
-            }
-            Text(title)
-                .foregroundStyle(Theme.onPrimary)
-        }
-        .font(.subheadline.weight(.semibold))
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.glassProminent)
-    .tint(Theme.primary)
-    .disabled(busy)
-}
-
-@MainActor private func secondaryButton(_ title: String, systemImage: String, busy: Bool,
-                                        minHeight: CGFloat = 44,
-                                        action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        HStack(spacing: 6) {
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Theme.primary)
-            } else {
-                Image(systemName: systemImage)
-                    .font(.footnote)
-            }
-            Text(title)
-                .foregroundStyle(Theme.text)
-        }
-        .font(.subheadline.weight(.semibold))
-        .frame(maxWidth: .infinity, minHeight: minHeight)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.glass)
-    .disabled(busy)
-}
-
 /// 疑问说明表单（≤ 200 字）：草稿由表单自持，键入只重渲染这张表单，
 /// 不再逐字符重算整个对账单。
 @MainActor
@@ -589,8 +540,8 @@ private struct StatementDisputeForm: View {
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)
             )
-            secondaryButton("把疑问发给对方", systemImage: "exclamationmark.bubble",
-                            busy: model.busy) {
+            AsyncActionButton(title: "把疑问发给对方", systemImage: "exclamationmark.bubble",
+                              style: .secondary, busy: model.busy) {
                 Task { await model.act(app, action: "DISPUTE", note: note) }
             }
         }

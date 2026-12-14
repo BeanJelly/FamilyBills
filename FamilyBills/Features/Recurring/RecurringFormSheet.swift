@@ -156,7 +156,7 @@ final class RecurringFormModel {
                 app.toast.success("周期账单已添加")
             }
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .recurring)
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }

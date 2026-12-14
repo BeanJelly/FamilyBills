@@ -36,87 +36,16 @@ private func paddedDay(_ day: Int) -> String {
     day >= 10 ? String(day) : "0" + String(max(day, 0))
 }
 
-/// ISO 星期（周一 = 1 … 周日 = 7）
+/// ISO 星期（周一 = 1 … 周日 = 7；复用 LedgerDate.shanghaiCalendar，不再反查中文星期数组）
 private func isoWeekday(_ date: String) -> Int {
-    let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-    return (names.firstIndex(of: LedgerDate.weekdayLabel(date)) ?? 0) + 1
+    guard let parsed = LedgerDate.parse(date) else { return 1 }
+    let weekday = LedgerDate.shanghaiCalendar.component(.weekday, from: parsed)
+    return (weekday + 5) % 7 + 1
 }
 
 /// 周一 = 0 … 周日 = 6
 private func weekdayIndex(_ date: String) -> Int {
     isoWeekday(date) - 1
-}
-
-/// 生效中规则在指定月份的扣款日。与 RecurringMath.plan 同口径
-/// （扣款日须严格晚于今天、落在首期到末期区间内），
-/// 但直接在月份内推算候选日，不再逐期生成 200 条计划再按月过滤。
-/// 未填起始 / 截止的长期订阅按无限期（"0000-01-01" / "9999-12-31"）参与日历，不再被隐藏
-private func recurringDues(in rule: Recurring, month: String, today: String) -> [String] {
-    guard rule.active else { return [] }
-    let start = rule.startDate ?? "0000-01-01"
-    let end = rule.endDate ?? "9999-12-31"
-    let monthStart = month + "-01"
-    var dues: [String] = []
-
-    switch rule.frequency {
-    case APIConstants.frequencyWeekly:
-        // 该月第一个扣款星期（落在 1–7 号），之后每 7 天一个
-        let wanted = rule.dayOfWeek ?? 1
-        var due = LedgerDate.shiftDays(monthStart, (wanted - isoWeekday(monthStart) + 7) % 7)
-        while due.hasPrefix(month) {
-            if due > today, due >= start, due <= end {
-                dues.append(due)
-            }
-            due = LedgerDate.shiftDays(due, 7)
-        }
-    case APIConstants.frequencyYearly:
-        if LedgerDate.monthNumber(of: month) == (rule.monthOfYear ?? 1) {
-            let day = rule.dayOfMonth ?? 1
-            if day >= 1, day <= LedgerDate.daysInMonth(month) {
-                let due = month + "-" + paddedDay(day)
-                if due > today, due >= start, due <= end {
-                    dues.append(due)
-                }
-            }
-        }
-    case APIConstants.frequencyInterval:
-        // 与 RecurringMath.nextDue 同锚点：lastGeneratedOn ?? startDate ?? today；
-        // 先把游标除法快进到今天之后，再整周期跳到目标月份（跨月导航不逐期循环）
-        let anchor = rule.lastGeneratedOn ?? rule.startDate ?? today
-        let days = max(rule.intervalDays ?? 2, 1)
-        var due = anchor
-        if let parsedAnchor = LedgerDate.parse(anchor), let parsedToday = LedgerDate.parse(today) {
-            var gregorian = Calendar(identifier: .gregorian)
-            gregorian.timeZone = LedgerDate.shanghai
-            let diffToToday = gregorian.dateComponents([.day], from: parsedAnchor, to: parsedToday).day ?? 0
-            if diffToToday >= 0 {
-                // 第一个严格晚于今天的扣款日（恰好在今天的当期视为已扣）
-                due = LedgerDate.shiftDays(anchor, (diffToToday / days + 1) * days)
-            }
-            if let parsedDue = LedgerDate.parse(due), let parsedMonthStart = LedgerDate.parse(monthStart),
-               parsedDue < parsedMonthStart {
-                // 游标还在目标月份之前：整周期跳进当月再逐期走
-                let diffToMonth = gregorian.dateComponents([.day], from: parsedDue, to: parsedMonthStart).day ?? 0
-                due = LedgerDate.shiftDays(due, (diffToMonth / days + 1) * days)
-            }
-        }
-        while due.hasPrefix(month) {
-            if due > today, due >= start, due <= end {
-                dues.append(due)
-            }
-            due = LedgerDate.shiftDays(due, days)
-        }
-    default:
-        // MONTHLY：扣款日 1–28 无月末收敛问题；超出当月天数的极小概率配置不计
-        let day = rule.dayOfMonth ?? 1
-        if day >= 1, day <= LedgerDate.daysInMonth(month) {
-            let due = month + "-" + paddedDay(day)
-            if due > today, due >= start, due <= end {
-                dues.append(due)
-            }
-        }
-    }
-    return dues
 }
 
 // MARK: - 页面模型
@@ -237,7 +166,7 @@ final class SubscriptionsModel {
         var events: [FinanceCalendarEvent] = []
 
         for rule in rules where rule.active {
-            for due in recurringDues(in: rule, month: month, today: today) {
+            for due in RecurringMath.recurringDues(for: rule, in: month, today: today) {
                 var label = rule.categoryName
                 if !rule.noteText.isEmpty {
                     label += " · " + rule.noteText

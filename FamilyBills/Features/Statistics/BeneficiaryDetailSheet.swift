@@ -79,14 +79,7 @@ final class BeneficiaryDetailModel {
                 size: 20
             ))
             guard request == generation else { return }
-            let previous = more ? items : []
-            var seen: Set<Int> = []
-            var merged: [Entry] = []
-            for entry in previous + result.items {
-                if seen.contains(entry.id) { continue }
-                seen.insert(entry.id)
-                merged.append(entry)
-            }
+            let merged = more ? OrderedPageMerger.merge(existing: items, incoming: result.items) : result.items
             items = Array(merged.prefix(Self.maxItems))
             total = result.total
             self.page = page

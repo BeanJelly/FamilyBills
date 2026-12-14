@@ -114,7 +114,7 @@ final class RecoveryEditorModel {
                     requestId: requestID))
             app.toast.success("已登记退款 ¥" + Money.format(parsed ?? 0))
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             await loadSettlement(app)
             // 成功后保留弹层：清空金额与备注，换新幂等键
             amount = ""
@@ -154,7 +154,7 @@ final class RecoveryEditorModel {
                 sourceVersion: settlement?.sourceVersion ?? source.version)
             app.toast.success("已撤销退款")
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             await loadSettlement(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -175,7 +175,7 @@ final class RecoveryEditorModel {
                 sourceVersion: settlement?.sourceVersion ?? source.version)
             app.toast.success("已恢复为普通收入")
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             await loadSettlement(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -294,8 +294,7 @@ final class RecoveryEditorModel {
 
     /// 收起数字键盘（金额 .decimalPad 没有回车键）
     private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        KeyboardHelper.dismiss()
     }
 
     // MARK: - 来源摘要

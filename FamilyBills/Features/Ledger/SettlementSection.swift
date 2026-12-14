@@ -126,9 +126,11 @@ import SwiftUI
     // MARK: - 报销事项块
 
     private func receivableBlock(_ brief: ReceivableBrief) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let kindLabel = brief.isAdvance ? "代垫" : "报销"
+        let expectedLabel = brief.isAdvance ? "约定代垫" : "约定报销"
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 6) {
-                Text("报销 · " + brief.counterparty)
+                Text(kindLabel + " · " + brief.counterparty)
                     .font(.caption)
                     .foregroundColor(Theme.textSecondary)
                     .lineLimit(1)
@@ -137,7 +139,7 @@ import SwiftUI
                 }
             }
             LazyVGrid(columns: threeColumns, alignment: .leading, spacing: 8) {
-                statCell("约定报销", brief.expectedAmount)
+                statCell(expectedLabel, brief.expectedAmount)
                 statCell("已收到账", brief.receivedAmount)
                 statCell("待收回", brief.outstandingAmount)
             }

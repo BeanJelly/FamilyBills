@@ -499,8 +499,7 @@ private enum EditorSubSheet: String, Identifiable {
 
     /// 收起当前键盘（金额 .decimalPad 没有回车键，靠「完成」按钮 / 下滑手势收起）
     private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        KeyboardHelper.dismiss()
     }
 
     @MainActor private func memberBinding(_ model: EntryEditorModel) -> Binding<Int> {

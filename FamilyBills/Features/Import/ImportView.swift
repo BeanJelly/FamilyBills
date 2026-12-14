@@ -1,342 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 任务 B11 · 导入账单（移植 Web 端 views/settings/ImportView.vue 的流程与 UI；
-// 解析已由 A5 实现为 Core/Utilities/CSVImportParser.swift，此处只做流程与映射）。
-// pick → preview → importing → done 四步；串行逐行 POST /entries，
-// 每行 requestId 由行内容派生（同文件重复导入在服务端命中幂等直接跳过）。
-
-/// 四步状态机
-enum ImportStep: Hashable, Sendable {
-    case pick
-    case preview
-    case importing
-    case done
-}
-
-/// 导入进度计数（纯数据）
-struct ImportProgress: Hashable, Sendable {
-    var done = 0
-    var ok = 0
-    /// DUPLICATE_SUSPECTED 计入「跳过疑似重复」
-    var duplicated = 0
-    var failed = 0
-}
-
-/// 导入失败明细的一行
-struct ImportFailure: Hashable, Sendable, Identifiable {
-    let line: Int
-    let note: String
-    let reason: String
-
-    var id: Int { line }
-}
-
-/// 分类映射结果（matched = false 表示归入了兜底分类）
-struct MatchedCategory: Hashable, Sendable {
-    let id: Int
-    let name: String
-    let matched: Bool
-}
-
-/// 预览行：原始行 + 一次算好的映射结果（渲染零匹配、零 Decimal 解析）
-struct ImportPreviewRow: Identifiable {
-    let row: ImportRow
-    let amountValue: Decimal
-    let isExpense: Bool
-    /// 分类列文案（未匹配到任何分类时显示占位）
-    let hasCategory: Bool
-    let categoryName: String
-    let categoryMatched: Bool
-    let accountName: String?
-    let accountMatched: Bool
-
-    var id: Int { row.line }
-}
-
-/// 导入映射的查找表：精确名 → 分类 / 账户，循环外一次构建；
-/// 包含匹配仍线性，但只发生在精确未命中时
-struct ImportMappingIndex {
-    let categoryPools: [EntryType: [Category]]
-    let exactCategories: [EntryType: [String: Category]]
-    let fallbackCategories: [EntryType: Category]
-    let exactAccounts: [String: AccountOption]
-    let accountList: [AccountOption]
-
-    @MainActor static func build(app: AppModel, accounts: [AccountOption]) -> ImportMappingIndex {
-        let pools = Dictionary(grouping: app.session.categories, by: { $0.type })
-        return ImportMappingIndex(
-            categoryPools: pools,
-            exactCategories: pools.mapValues { pool in
-                Dictionary(pool.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-            },
-            fallbackCategories: pools.mapValues { pool in
-                pool.first { $0.name == "其他" || $0.name == "其它" } ?? pool[0]
-            },
-            exactAccounts: Dictionary(accounts.map { ($0.name, $0) },
-                                      uniquingKeysWith: { first, _ in first }),
-            accountList: accounts)
-    }
-
-    /// 字段映射：分类（精确 → 包含 → 「其他 / 其它」→ 首个分类）
-    func matchCategory(_ row: ImportRow) -> MatchedCategory? {
-        guard let type = row.type, let pool = categoryPools[type], !pool.isEmpty else { return nil }
-        if let categoryName = row.categoryName,
-           let exact = exactCategories[type]?[categoryName] {
-            return MatchedCategory(id: exact.id, name: exact.name, matched: true)
-        }
-        if let categoryName = row.categoryName, !categoryName.isEmpty {
-            let contains = pool.first {
-                $0.name.contains(categoryName) || categoryName.contains($0.name)
-            }
-            if let contains {
-                return MatchedCategory(id: contains.id, name: contains.name, matched: true)
-            }
-        }
-        if let fallback = fallbackCategories[type] {
-            return MatchedCategory(id: fallback.id, name: fallback.name, matched: false)
-        }
-        return nil
-    }
-
-    /// 账户：精确 → 包含 → 不指定（nil）
-    func matchAccount(_ row: ImportRow) -> Int? {
-        guard let accountName = row.accountName, !accountName.isEmpty else { return nil }
-        if let exact = exactAccounts[accountName] {
-            return exact.id
-        }
-        let fuzzy = accountList.first {
-            accountName.contains($0.name) || $0.name.contains(accountName)
-        }
-        return fuzzy?.id
-    }
-}
-
-@MainActor
-@Observable
-final class ImportModel {
-    var step: ImportStep = .pick
-    var parseResult: ImportParseResult?
-    var fileName = ""
-    /// 账户选项（预览阶段加载；失败按空）
-    var accounts: [AccountOption] = []
-    var progress = ImportProgress()
-    var failures: [ImportFailure] = []
-    /// 文件读取 / 解析进行中（选择按钮禁用 + 解析中提示）
-    var isParsing = false
-    /// 解析或导入完成 / 失败计数（触觉反馈）
-    var successTick = 0
-    var errorTick = 0
-    /// 页面离开时置 true：导入循环在下一行前停下（同 Web 端 abortImport）
-    @ObservationIgnored var aborted = false
-
-    // —— 派生缓存：parseResult / accounts 变化时一次重建，body 渲染零过滤零匹配 ——
-    /// 可导入行
-    private(set) var importableRows: [ImportRow] = []
-    /// 预览前 50 条（映射结果已算好）
-    private(set) var previewRows: [ImportPreviewRow] = []
-    /// 净额：支出记负、收入记正（同 Web 端 totalAmount）
-    private(set) var netAmount = Decimal(0)
-
-    /// 格式名（同 Web 端 formatLabels）
-    var formatLabel: String {
-        let format = parseResult?.format ?? .unknown
-        switch format {
-        case .ledger:
-            return "小家账本导出"
-        case .wechat:
-            return "微信支付账单"
-        case .alipay:
-            return "支付宝账单"
-        case .generic:
-            return "随手记 / 钱迹导出"
-        case .unknown:
-            return "未知格式"
-        }
-    }
-
-    // MARK: - 选文件与解析
-
-    @MainActor func loadFile(_ url: URL, _ app: AppModel) async {
-        let secured = url.startAccessingSecurityScopedResource()
-        defer {
-            if secured {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        // 文件可能有好几 MB、几千行：读取和解析都放到后台，不占主线程
-        isParsing = true
-        defer { isParsing = false }
-        guard let data = try? await FileReading.readInBackground(url) else {
-            app.toast.show("文件读取失败，请重新选择")
-            errorTick += 1
-            return
-        }
-        let result = await CSVImportParser.parseInBackground(data)
-        if result.format == .unknown {
-            app.toast.show("无法识别这份 CSV：请确认是微信/支付宝/随手记/钱迹导出，或本应用导出的账单文件")
-            errorTick += 1
-            return
-        }
-        if result.rows.isEmpty {
-            app.toast.show("文件里没有可导入的记录")
-            errorTick += 1
-            return
-        }
-        parseResult = result
-        fileName = url.lastPathComponent
-        failures = []
-        progress = ImportProgress()
-        // 预览阶段就需要账户列表（匹配列展示）：账户拉齐并重建派生数据后再切预览，
-        // 避免先落预览态却渲染不出映射列
-        if accounts.isEmpty {
-            if let options = try? await app.services.accounts.options() {
-                accounts = options
-            }
-        }
-        rebuildDerived(app)
-        step = .preview
-    }
-
-    /// 「换个文件」/「再导一份」：回到第一步
-    func reset() {
-        parseResult = nil
-        fileName = ""
-        failures = []
-        progress = ImportProgress()
-        step = .pick
-        importableRows = []
-        previewRows = []
-        netAmount = Decimal(0)
-    }
-
-    // MARK: - 派生数据重建
-
-    /// parseResult / accounts 变化时一次重建全部派生数据（可导入行 / 预览映射 / 净额）
-    private func rebuildDerived(_ app: AppModel) {
-        let rows = (parseResult?.rows ?? []).filter { !$0.isSkipped }
-        importableRows = rows
-        netAmount = rows.reduce(Decimal(0)) { partial, row in
-            guard let amount = Decimal(string: row.amount) else { return partial }
-            return row.type == .expense ? partial - amount : partial + amount
-        }
-        let index = ImportMappingIndex.build(app: app, accounts: accounts)
-        previewRows = rows.prefix(50).map { row in
-            let matched = index.matchCategory(row)
-            return ImportPreviewRow(
-                row: row,
-                amountValue: Decimal(string: row.amount) ?? 0,
-                isExpense: row.type == .expense,
-                hasCategory: matched != nil,
-                categoryName: matched?.name ?? "",
-                categoryMatched: matched?.matched ?? false,
-                accountName: row.accountName,
-                accountMatched: index.matchAccount(row) != nil)
-        }
-    }
-
-    // MARK: - 导入执行（串行逐行 POST：服务端有家庭写锁，串行最稳）
-
-    @MainActor func run(_ app: AppModel) async {
-        guard parseResult != nil, step != .importing else { return }
-        let rows = importableRows
-        guard !rows.isEmpty else { return }
-        if app.session.categories.isEmpty {
-            await app.session.loadCategories()
-        }
-        if let options = try? await app.services.accounts.options() {
-            accounts = options
-        }
-        rebuildDerived(app)
-
-        // 查找表与成员索引循环外一次构建：循环里零线性扫描（包含匹配兜底除外）
-        let index = ImportMappingIndex.build(app: app, accounts: accounts)
-        let memberIDs = Dictionary(app.session.members.map { ($0.nickname, $0.id) },
-                                   uniquingKeysWith: { first, _ in first })
-
-        step = .importing
-        progress = ImportProgress()
-        failures = []
-        aborted = false
-        let familySalt = String(app.session.family?.id ?? 0)
-        let selfId = app.session.user?.id ?? 0
-        // 按内容分配出现序号（同内容第几笔）——与行号无关，再次导出范围平移不影响幂等键
-        var counter: [String: Int] = [:]
-
-        for row in rows {
-            if aborted { break }
-            // 类型无法识别的行也计入进度并留下失败明细，不再静默跳过
-            guard let type = row.type else {
-                progress.failed += 1
-                failures.append(ImportFailure(line: row.line,
-                                              note: failureNote(row),
-                                              reason: "收支类型无法识别"))
-                progress.done += 1
-                continue
-            }
-            guard let category = index.matchCategory(row) else {
-                progress.failed += 1
-                failures.append(ImportFailure(line: row.line,
-                                              note: failureNote(row),
-                                              reason: "没有可用分类"))
-                progress.done += 1
-                continue
-            }
-            let occurrenceKey = (row.type?.rawValue ?? "") + row.amount + row.occurredOn
-                + (row.occurredTime ?? "") + row.note + (row.categoryName ?? "")
-                + (row.accountName ?? "") + (row.memberName ?? "")
-            let occurrence = (counter[occurrenceKey] ?? 0) + 1
-            counter[occurrenceKey] = occurrence
-            // HH:mm[:ss] 截到秒；空则省略
-            let time = row.occurredTime.map { String($0.prefix(8)) } ?? ""
-            let input = EntryInput(
-                type: type,
-                amount: row.amount,
-                categoryId: category.id,
-                memberId: row.memberName.flatMap { memberIDs[$0] } ?? selfId,
-                beneficiary: nil,
-                accountId: index.matchAccount(row),
-                occurredOn: row.occurredOn,
-                occurredTime: time.isEmpty ? nil : time,
-                note: String(row.note.prefix(200)),
-                discountAmount: nil,
-                version: nil,
-                requestId: CSVImportParser.stableRequestID(row: row, familySalt: familySalt,
-                                                           occurrence: occurrence),
-                force: true)
-            do {
-                _ = try await app.services.entries.create(input)
-                progress.ok += 1
-            } catch {
-                if (error as? APIError)?.code == "DUPLICATE_SUSPECTED" {
-                    progress.duplicated += 1
-                } else {
-                    progress.failed += 1
-                    failures.append(ImportFailure(line: row.line,
-                                                  note: failureNote(row),
-                                                  reason: APIError.message(error)))
-                }
-            }
-            progress.done += 1
-        }
-        step = .done
-        if progress.ok > 0 {
-            app.usage.track(.csvImport)
-        }
-        if progress.failed > 0 {
-            errorTick += 1
-        } else {
-            successTick += 1
-        }
-        app.session.invalidateBudget()
-        app.dataChanged()
-    }
-
-    /// 失败明细的中间段：备注优先，否则金额（同 Web 端 row.note || row.amount）
-    private func failureNote(_ row: ImportRow) -> String {
-        row.note.isEmpty ? row.amount : row.note
-    }
-}
+// 任务 B11 · 导入账单视图（Model 与字段映射已拆出至 ImportModel.swift）
 
 @MainActor
 struct ImportView: View {
@@ -552,6 +217,9 @@ struct ImportView: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.textHeading)
                     .fixedSize(horizontal: false, vertical: true)
+                if !model.pauseBanner.isEmpty {
+                    ErrorBanner(message: model.pauseBanner)
+                }
                 if !model.failures.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("失败明细（多为分类缺失或日期非法，可修正源文件后重新导入——已成功的不会重复）：")
@@ -562,6 +230,21 @@ struct ImportView: View {
                         ForEach(model.failures.prefix(20)) { failure in
                             failureRow(failure)
                         }
+                        if model.failures.count > 20 {
+                            Text("仅显示前 20 条，共 \(String(model.failures.count)) 条失败")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.textMuted)
+                                .padding(.top, 4)
+                        }
+                    }
+                }
+                if !model.retryableRows.isEmpty {
+                    AsyncActionButton(
+                        title: "仅重试失败/未完成项（\(String(model.retryableRows.count)) 条）",
+                        systemImage: "arrow.clockwise",
+                        style: .secondary
+                    ) {
+                        Task { await model.retryFailed(app) }
                     }
                 }
                 HStack(alignment: .center, spacing: 12) {
@@ -613,22 +296,14 @@ struct ImportView: View {
             .padding(.vertical, 5)
     }
 
-    // MARK: - 分区标题（标题 + 说明小字）
+    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
 
     private func sectionHeader(_ title: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.textSecondary)
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        SectionHeader(title: title, caption: caption)
     }
 }
 
-// MARK: - 导入进度（独立子视图：只读 progress，逐行更新不重算整个页面）
+// MARK: - 导入进度（独立子视图：只读 progress，支持主动暂停/取消）
 
 @MainActor
 private struct ImportProgressSection: View {
@@ -636,28 +311,45 @@ private struct ImportProgressSection: View {
 
     var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(progressLine)
                     .font(.footnote)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                ProgressBar(progress: progressRatio)
+                ProgressBar(progress: progressRatio, animated: true)
+                Button {
+                    model.cancelRunning()
+                } label: {
+                    Text("暂停导入")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.danger)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
+                                .fill(Theme.dangerBackground)
+                        )
+                }
+                .buttonStyle(.plain)
             }
             .padding(.vertical, 2)
         }
     }
 
     private var progressLine: String {
-        var text = "正在导入 \(String(model.progress.done)) / \(String(model.importableRows.count))"
+        let total = model.progress.total > 0 ? model.progress.total : model.importableRows.count
+        var text = "正在导入 \(String(model.progress.done)) / \(String(total))"
         if model.progress.duplicated > 0 {
             text += " · 已跳过疑似重复 \(String(model.progress.duplicated))"
+        }
+        if model.progress.failed > 0 {
+            text += " · 失败 \(String(model.progress.failed))"
         }
         return text
     }
 
     private var progressRatio: Double {
-        let total = model.importableRows.count
+        let total = model.progress.total > 0 ? model.progress.total : model.importableRows.count
         guard total > 0 else { return 0 }
         return Double(model.progress.done) / Double(total)
     }

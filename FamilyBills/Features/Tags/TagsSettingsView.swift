@@ -59,7 +59,7 @@ final class TagsModel {
             successTick += 1
             app.toast.success("已重命名，相关账目备注已更新")
             app.usage.track(.tagManage)
-            app.dataChanged()
+            app.dataChanged(domains: .tagsAndEntries)
             await load(app)
             return true
         } catch {
@@ -78,7 +78,7 @@ final class TagsModel {
             try await app.services.entries.deleteTag(id: item.id)
             successTick += 1
             app.toast.success("标签已删除")
-            app.dataChanged()
+            app.dataChanged(domains: .tagsAndEntries)
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }

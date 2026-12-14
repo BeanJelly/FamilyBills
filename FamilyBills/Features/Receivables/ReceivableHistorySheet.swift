@@ -27,8 +27,6 @@ final class ReceivableHistoryModel {
     private(set) var error = ""
 
     @ObservationIgnored private var generation = 0
-    /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
-    @ObservationIgnored private var seenIDs: Set<Int> = []
 
     var hasMore: Bool { nextCursor != nil }
 
@@ -52,24 +50,9 @@ final class ReceivableHistoryModel {
                 size: 20)
             guard request == generation else { return }
             nextCursor = page.nextCursor
-            // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
-            if more {
-                var appended: [ReceivableHistoryRowSnapshot] = []
-                for row in page.items where !seenIDs.contains(row.id) {
-                    seenIDs.insert(row.id)
-                    appended.append(ReceivableHistoryRowSnapshot(item: row))
-                }
-                rows.append(contentsOf: appended)
-            } else {
-                var fresh: [ReceivableHistoryRowSnapshot] = []
-                var ids: Set<Int> = []
-                for row in page.items where !ids.contains(row.id) {
-                    ids.insert(row.id)
-                    fresh.append(ReceivableHistoryRowSnapshot(item: row))
-                }
-                seenIDs = ids
-                rows = fresh
-            }
+            let incoming = page.items.map { ReceivableHistoryRowSnapshot(item: $0) }
+            rows = more ? OrderedPageMerger.merge(existing: rows, incoming: incoming)
+                        : OrderedPageMerger.merge(existing: [], incoming: incoming)
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }

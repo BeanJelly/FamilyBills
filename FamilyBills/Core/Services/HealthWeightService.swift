@@ -117,9 +117,10 @@ enum HealthWeightService {
         }
     }
 
-    // MARK: - 读取 / 写入
+    // MARK: - 读取 / 写入 / 删除
 
-    /// 读取近 N 天（按上海时区自然日，含今天）的体重样本，按时间升序返回
+    /// 读取近 N 天（按上海时区自然日，含今天）的体重样本，按时间升序返回。
+    /// 全程在 nonisolated 方法内消化非 Sendable 的 HKHealthStore / HKQuantitySample，满足 Swift 6 严格并发。
     nonisolated static func fetchRecentWeights(days: Int = 30) async throws -> [HealthWeightSample] {
         guard isAvailable() else { throw HealthWeightAuthError.unavailable }
         guard let bodyMass = makeBodyMassType() else {
@@ -152,7 +153,7 @@ enum HealthWeightService {
     }
 
     /// 写入一条体重样本（20–500 kg；须先获得写入授权）。
-    /// 时间：今天取当下；补记历史取当天中午 12:00（上海时区），健康按天汇总时不会跨日。
+    /// 使用 HKMetadataKeySyncIdentifier + HKMetadataKeySyncVersion 实现同日原生覆盖去重。
     nonisolated static func saveWeight(kg: Decimal, recordedOn: String) async throws {
         guard isAvailable() else { throw HealthWeightAuthError.unavailable }
         guard kg >= 20, kg <= 500 else {
@@ -175,14 +176,43 @@ enum HealthWeightService {
         } else {
             date = Date()
         }
+        let syncVersion = Int(Date().timeIntervalSince1970 * 1_000)
         let quantity = HKQuantity(unit: .gramUnit(with: .kilo), doubleValue: kg.doubleValue)
         let sample = HKQuantitySample(
             type: bodyMass,
             quantity: quantity,
             start: date,
             end: date,
-            metadata: [HKMetadataKeyWasUserEntered: true])
+            metadata: [
+                HKMetadataKeyWasUserEntered: true,
+                HKMetadataKeySyncIdentifier: syncIdentifier(for: recordedOn),
+                HKMetadataKeySyncVersion: syncVersion,
+            ])
         try await store.save(sample)
+    }
+
+    /// 删除本 App 在指定日期写入 Apple 健康的体重样本（不触碰其它来源样本；无权限或失败静默忽略）
+    nonisolated static func deleteWeight(recordedOn: String) async {
+        guard isAvailable(),
+              let bodyMass = makeBodyMassType(),
+              let dayStart = LedgerDate.parse(recordedOn) else { return }
+        let store = HKHealthStore()
+        guard store.authorizationStatus(for: bodyMass) == .sharingAuthorized else { return }
+        let dayEnd = LedgerDate.shanghaiCalendar.date(byAdding: .day, value: 1, to: dayStart)
+            ?? dayStart.addingTimeInterval(86_400)
+        let datePredicate = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let sourcePredicate = HKQuery.predicateForObjects(from: HKSource.default())
+        let compound = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, sourcePredicate])
+        let descriptor = HKSampleQueryDescriptor<HKQuantitySample>(
+            predicates: [.quantitySample(type: bodyMass, predicate: compound)],
+            sortDescriptors: [])
+        guard let matches = try? await descriptor.result(for: store), !matches.isEmpty else { return }
+        try? await store.delete(matches)
+    }
+
+    /// 供同日覆盖去重使用的稳定同步标识（纯函数，便于测试）
+    nonisolated static func syncIdentifier(for recordedOn: String) -> String {
+        "familybills.weight." + recordedOn
     }
 
     // MARK: - 导入规划（纯函数，便于单元测试）

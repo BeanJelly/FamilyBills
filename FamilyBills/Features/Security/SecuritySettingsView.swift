@@ -127,7 +127,7 @@ final class SecurityModel {
         defer { isBackingUp = false }
         do {
             let file = try await app.services.backup.downloadBackup()
-            let url = try await Self.writeBackupInBackground(file)
+            let url = try await file.writeToTempInBackground()
             exportedFile = BackupExportFile(url: url, fileName: file.fileName)
             app.usage.track(.backupExport)
             successTick += 1
@@ -139,9 +139,18 @@ final class SecurityModel {
         }
     }
 
-    /// 备份落盘写临时目录移出主线程（可能几 MB，Rule 12）
-    nonisolated private static func writeBackupInBackground(_ file: DownloadedFile) async throws -> URL {
-        try file.writeToTemporaryDirectory()
+    /// 关闭 Face ID 应用锁前先经系统生物识别/锁屏密码验证，防止拿到已解锁手机即可直接关锁
+    @MainActor func verifyBeforeDisablingLock() async -> Bool {
+        let context = LAContext()
+        var policyError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+            return true
+        }
+        return await withCheckedContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "验证身份以关闭应用锁") { success, _ in
+                continuation.resume(returning: success)
+            }
+        }
     }
 
     /// 文件选择完成：超限直接提示，否则记下待确认
@@ -171,15 +180,20 @@ final class SecurityModel {
                 target.url.stopAccessingSecurityScopedResource()
             }
         }
-        // 备份最大 64MB，读取放到后台
+        // 备份最大 64MB，读取放到后台，并在读入后再次核验实际字节数（防止 FileProvider 返回 0 绕过预检）
         guard let data = try? await FileReading.readInBackground(target.url) else {
             errorTick += 1
             app.toast.show("备份文件读取失败，请重新选择")
             return
         }
+        guard data.count <= SecurityModel.maxImportBytes else {
+            errorTick += 1
+            app.toast.show("备份文件超过 64 MB 上限")
+            return
+        }
         do {
             let result = try await app.services.backup.importBackup(json: data)
-            var message = "已恢复：账目 \(result.entries)、转账 \(result.transfers)、分类 \(result.categories)、账户 \(result.accounts)、预算 \(result.budgets)、周期 \(result.recurring)、体重 \(result.weights)"
+            var message = "已恢复：账目 \(String(result.entries))、转账 \(String(result.transfers))、分类 \(String(result.categories))、账户 \(String(result.accounts))、预算 \(String(result.budgets))、周期 \(String(result.recurring))、体重 \(String(result.weights))"
             if result.skippedExisting > 0 {
                 message += "、已存在跳过 \(String(result.skippedExisting))"
             }
@@ -187,7 +201,7 @@ final class SecurityModel {
                 message += "、备注有改动视为同一笔 \(String(result.skippedFuzzy))"
             }
             app.usage.track(.backupImport)
-            app.dataChanged()
+            app.dataChanged(domains: .all)
             successTick += 1
             app.toast.success(message)
         } catch {
@@ -218,7 +232,7 @@ struct SecuritySettingsView: View {
                         .foregroundStyle(Theme.textSecondary)
                         .frame(width: 24)
                         .accessibilityHidden(true)
-                    Toggle("Face ID 解锁", isOn: $settings.biometricLockEnabled)
+                    Toggle("Face ID 解锁", isOn: biometricLockBinding)
                         .tint(Theme.primary)
                         .disabled(!model.deviceAuthAvailable)
                 }
@@ -502,18 +516,31 @@ struct SecuritySettingsView: View {
         }
     }
 
-    // MARK: - 分区标题（标题 + 说明小字）
+    /// 关闭应用锁前需通过生物识别 / 锁屏密码验证；开启无需再次验证
+    private var biometricLockBinding: Binding<Bool> {
+        Binding(
+            get: { app.settings.biometricLockEnabled },
+            set: { next in
+                if next {
+                    app.settings.biometricLockEnabled = true
+                } else {
+                    Task {
+                        let verified = await model.verifyBeforeDisablingLock()
+                        if verified {
+                            app.settings.biometricLockEnabled = false
+                        } else {
+                            model.errorTick += 1
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
 
     private func sectionHeader(_ title: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.textSecondary)
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        SectionHeader(title: title, caption: caption)
     }
 }
 
@@ -569,7 +596,7 @@ private struct BackupExportSheet: View {
         .presentationDragIndicator(.visible)
         .onDisappear {
             // 临时落盘的备份随弹层关闭清理（分享扩展已拿到自己的副本/句柄）
-            try? FileManager.default.removeItem(at: file.url)
+            StorageProtection.removeTemporaryFile(file.url)
         }
     }
 }

@@ -1,173 +1,19 @@
 import SwiftUI
 
-// 任务 B5 · 月度复盘（移植 Web 端 views/ReviewView.vue）
-// 一页聚合收支汇总 / 预算 / AI 月报摘要 / 分类异动 / 储蓄目标 / 对账闭环 / 财务体检。
-// 数据来自 GET /review 单端点；浏览只读不打模型，只有「生成摘要 / 重新生成」走 regenerate=true。
-
-@MainActor
-@Observable
-final class ReviewModel {
-    var month: String
-    private(set) var data: ReviewData?
-    /// 已成功加载的月份；与 month 不一致时 current 返回 nil（切月即重载）
-    private(set) var loadedMonth = ""
-    /// 「生成于 … · 已缓存 · …」元信息缓存（数据到达时拼好一次，渲染不再分配 DateFormatter）
-    private(set) var summaryMeta = ""
-    private(set) var isLoading = false
-    private(set) var isRegenerating = false
-    private(set) var loadError = ""
-    private(set) var health: HealthReport?
-    private(set) var healthError = ""
-    var successTick = 0
-    var errorTick = 0
-
-    @ObservationIgnored private var generation = 0
-    /// 首次加载已发起：isPending 借它覆盖「进场第一帧」，避免骨架与空态之间的空白闪帧
-    @ObservationIgnored private var hasAttemptedLoad = false
-
-    init(initialMonth: String?) {
-        let current = LedgerDate.currentMonth()
-        // 深链带入的月份：合法且不超过当月才采用，否则回当月（同 Web 端 period 初始化）
-        if let initialMonth, LedgerDate.isValidMonth(initialMonth), initialMonth <= current {
-            month = initialMonth
-        } else {
-            month = current
-        }
-    }
-
-    /// 同 Web 端 current：仅当已加载月份仍是当前选择时返回数据
-    var current: ReviewData? {
-        loadedMonth == month ? data : nil
-    }
-
-    var isPending: Bool {
-        (!hasAttemptedLoad || isLoading) && current == nil
-    }
-
-    // MARK: - 加载
-
-    func load(_ app: AppModel, regenerate: Bool) async {
-        hasAttemptedLoad = true
-        if regenerate {
-            isRegenerating = true
-        } else {
-            isLoading = true
-            loadError = ""
-            // 切月进场复位「生成中」，避免被中止的生成请求把按钮永久卡住（同 Web 端 r6 P1-5）
-            isRegenerating = false
-        }
-        generation += 1
-        let request = generation
-        defer {
-            // 过期请求不再回落加载态，避免把新请求的转圈瞬间扑灭
-            if request == generation {
-                isLoading = false
-                isRegenerating = false
-            }
-        }
-        do {
-            let next = try await app.services.statistics.review(
-                year: LedgerDate.year(of: month),
-                month: LedgerDate.monthNumber(of: month),
-                regenerate: regenerate
-            )
-            guard request == generation else { return }
-            data = next
-            loadedMonth = month
-            summaryMeta = Self.summaryMetaText(for: next)
-            // regenerate 是唯一会打模型的路径：失败时后端仍 200（summary = nil + summaryError），不能误报成功
-            if regenerate {
-                if next.summary != nil {
-                    successTick += 1
-                    app.toast.success("摘要已重新生成")
-                } else {
-                    errorTick += 1
-                    app.toast.show(next.summaryError ?? "摘要生成失败，请稍后重试")
-                }
-            }
-            // 财务体检：首次拿到数据后请求一次，切月复用（同 Web 端 watch(current)）
-            await loadHealthIfNeeded(app)
-        } catch {
-            guard request == generation else { return }
-            // 失败 / 取消时：切了月的场景把元信息清空（同旧 current == nil 时的空串口径）
-            if loadedMonth != month {
-                summaryMeta = ""
-            }
-            if (error as? APIError)?.isCancelled == true { return }
-            if regenerate {
-                errorTick += 1
-                app.toast.show(APIError.message(error))
-            } else {
-                loadError = APIError.message(error)
-            }
-        }
-    }
-
-    private func loadHealthIfNeeded(_ app: AppModel) async {
-        guard health == nil else { return }
-        healthError = ""
-        do {
-            health = try await app.services.statistics.healthCheck()
-        } catch {
-            if (error as? APIError)?.isCancelled == true { return }
-            healthError = APIError.message(error)
-        }
-    }
-
-    /// 体检失败后的手动重试入口
-    func retryHealth(_ app: AppModel) async {
-        await loadHealthIfNeeded(app)
-    }
-
-    // MARK: - 摘要元信息
-
-    /// 「生成于 yyyy-MM-dd HH:mm · 已缓存 · 账目有更新，点「重新生成」刷新」（数据到达时拼好缓存）
-    private static func summaryMetaText(for data: ReviewData) -> String {
-        guard let generatedAt = data.summaryGeneratedAt else { return "" }
-        var parts = ["生成于 " + localStamp(generatedAt)]
-        if data.summaryCached {
-            parts.append("已缓存")
-        }
-        if data.summaryStale {
-            parts.append("账目有更新，点「重新生成」刷新")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// 设备本地时区 "yyyy-MM-dd HH:mm"（后端给 UTC Instant，展示前转本地，同 Web 端 r5 P2-6）。
-    /// Calendar.dateComponents 手工拼位，body 渲染零 DateFormatter 分配
-    private static func localStamp(_ date: Date) -> String {
-        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        func two(_ value: Int?) -> String {
-            let number = value ?? 0
-            return number >= 10 ? String(number) : "0" + String(number)
-        }
-        let year = String(parts.year ?? 0)
-        return year + "-" + two(parts.month) + "-" + two(parts.day)
-            + " " + two(parts.hour) + ":" + two(parts.minute)
-    }
-
-    var statementStatusLabel: String {
-        switch current?.statementStatus {
-        case "CLOSED":
-            return "该月已对清"
-        case "OPEN":
-            return "对账单确认中"
-        default:
-            return "当月还没有对账单"
-        }
-    }
-
-    var regenerateButtonTitle: String {
-        if isRegenerating { return "生成中…" }
-        return current?.summary != nil ? "重新生成" : "生成摘要"
-    }
-}
+// 任务 B5 · 月度复盘视图（Model 已拆出至 ReviewModel.swift）
 
 @MainActor
 struct ReviewView: View {
     @Environment(AppModel.self) private var app
     @State private var model: ReviewModel
+
+    private var reviewRevisionKey: String {
+        String(app.revisions.entries) + ":"
+            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.statements) + ":"
+            + String(app.revisions.receivables) + ":"
+            + String(app.revisions.goals)
+    }
 
     init(initialMonth: String?) {
         _model = State(initialValue: ReviewModel(initialMonth: initialMonth))
@@ -208,10 +54,10 @@ struct ReviewView: View {
         .task(id: model.month) {
             await model.load(app, regenerate: false)
         }
-        .refreshable { await model.load(app, regenerate: false) }
-        .onChange(of: app.revision) { _, _ in
-            // 账目在他处变动（记一笔 / 改账）后复盘数字自动跟上；AI 摘要仍只走手动重新生成
-            Task { await model.load(app, regenerate: false) }
+        .refreshable { await model.load(app, regenerate: false, forceHealth: true) }
+        .onChange(of: reviewRevisionKey) { _, _ in
+            // 仅相关领域变化才刷新；若 AI 摘要正在生成中，自动排队延后不打断模型返回
+            Task { await model.reloadOnDataChange(app) }
         }
         .contentMargins(.bottom, 96, for: .scrollContent)
         .sensoryFeedback(.success, trigger: model.successTick)

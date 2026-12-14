@@ -25,6 +25,7 @@ final class BudgetModel {
     var errorTick = 0
 
     @ObservationIgnored private var baseline = ""
+    @ObservationIgnored private var gate = GenerationGate()
 
     /// 范围合法性："" = 默认预算；否则必须是 1900-01 … 9999-12 的年月。
     /// 纯函数（nonisolated static），供视图层 requestScope 与单元测试直接调用
@@ -56,11 +57,17 @@ final class BudgetModel {
     // MARK: - 加载
 
     @MainActor func load(_ app: AppModel) async {
+        let request = gate.next()
         isLoading = true
         loadError = ""
-        defer { isLoading = false }
+        defer {
+            if gate.isCurrent(request) {
+                isLoading = false
+            }
+        }
         do {
             let data = try await app.services.budgets.overview(month: scope.isEmpty ? nil : scope)
+            guard gate.isCurrent(request) else { return }
             if let value = data.total, value != 0 {
                 total = Money.plain(value)
             } else {
@@ -72,6 +79,7 @@ final class BudgetModel {
             }
             baseline = encodeEdits()
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)
             errorTick += 1
@@ -155,12 +163,9 @@ final class BudgetModel {
         return (allocatedText + " · 剩 ¥" + moneyLabel(diff) + " 未分配", false)
     }
 
-    /// 整数千分位、非整数两位小数（同 Web 端 fmt）
+    /// 整数千分位、非整数两位小数（统一走 Money.compactFormatted）
     private func moneyLabel(_ value: Decimal) -> String {
-        if value == value.rounded(toPlaces: 0) {
-            return Money.format(value, digits: 0)
-        }
-        return Money.format(value)
+        Money.compactFormatted(value)
     }
 
     // MARK: - 保存
@@ -195,6 +200,8 @@ final class BudgetModel {
             try await app.services.budgets.save(month: scope.isEmpty ? nil : scope, request)
             app.session.invalidateBudget()
             await app.session.loadBudget(force: true)
+            // 广播 .budget 领域变更：驱动统计页预算占比条刷新并联动预算预警检查
+            app.dataChanged(domains: .budget)
             baseline = encodeEdits()
             successTick += 1
             app.toast.success(scope.isEmpty ? "默认预算已保存" : scope + " 预算已保存")

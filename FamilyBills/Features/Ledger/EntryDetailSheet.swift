@@ -104,10 +104,9 @@ final class EntryDetailModel {
         }
     }
 
-    /// 保存后重载结算（登记到账 / 标记等嵌套编辑器的回调）
+    /// 保存后重载结算（登记到账 / 标记等嵌套编辑器的回调；ReceivableEditorModel 已广播全局变更，这里只刷局部结算视图）
     @MainActor func onReceivableSaved(_ app: AppModel) async {
         await loadSettlement(app)
-        app.dataChanged()
     }
 
     // MARK: - 候选收入 / 关联退款
@@ -138,7 +137,7 @@ final class EntryDetailModel {
                 incomeVersion: income.version)
             app.toast.success("已关联为退款")
             settlementTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             candidates = []
             candidatesLoaded = false
             await loadSettlement(app)
@@ -208,14 +207,14 @@ final class EntryDetailModel {
             try await app.services.entries.delete(id: entry.id, version: entry.version)
             deleteTick += 1
             app.sheets.dismiss()
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
             app.toast.success("账目已删除")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
             errorTick += 1
             app.sheets.dismiss()
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAndAccounts)
         }
     }
 
@@ -274,7 +273,7 @@ final class EntryDetailModel {
         return ReceivableEditorContext(mode: .mark(kind: kind), source: source, receivable: nil)
     }
 
-    /// 结算视图里的报销摘要适配为编辑器上下文（同 Web receivableForEditor）
+    /// 结算视图里的报销/代垫摘要适配为编辑器上下文（按真实 kind 区分报销与代垫）
     @MainActor func receiptContext() -> ReceivableEditorContext? {
         guard let view = settlement, let brief = view.receivable else { return nil }
         let adapted = ReceivableView(
@@ -282,7 +281,7 @@ final class EntryDetailModel {
             version: brief.version,
             sourceEntryId: view.sourceId,
             sourceVersion: view.sourceVersion,
-            kind: APIConstants.receivableReimbursement,
+            kind: brief.resolvedKind,
             counterparty: brief.counterparty,
             expectedAmount: brief.expectedAmount,
             receivedAmount: brief.receivedAmount,

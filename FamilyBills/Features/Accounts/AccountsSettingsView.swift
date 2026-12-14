@@ -142,7 +142,7 @@ final class AccountsModel {
                 try await app.services.accounts.delete(id: account.id)
             }
             await load(app)
-            app.dataChanged()
+            app.dataChanged(domains: .accounts)
             successTick += 1
             if account.archived {
                 app.toast.success("已恢复")
@@ -246,7 +246,7 @@ struct AccountsSettingsView: View {
         .onAppear {
             model.hydrateFromCache(app)
         }
-        .task(id: app.revision) {
+        .task(id: String(app.revisions.accounts) + ":" + String(app.revisions.entries)) {
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

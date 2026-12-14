@@ -9,6 +9,17 @@ import SwiftUI
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = StatisticsModel()
+    /// 后台 Tab 收到领域变更或回前台信号时仅记脏，切回统计 Tab 时再发 4-6 路并发请求
+    @State private var needsRefreshWhenVisible = false
+
+    private var statsRevisionKey: String {
+        String(app.revisions.entries) + ":"
+            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.budget) + ":"
+            + String(app.revisions.categories) + ":"
+            + String(app.revisions.receivables) + ":"
+            + String(app.revisions.tags)
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -29,15 +40,38 @@ import SwiftUI
                     }
                 }
             }
-            .onAppear { model.hydrateFromCache(app) }
+            .onAppear {
+                model.hydrateFromCache(app)
+                if needsRefreshWhenVisible {
+                    needsRefreshWhenVisible = false
+                    Task { await model.refresh(app) }
+                }
+            }
             .task { await model.onAppear(app) }
             .refreshable { await model.refresh(app) }
             .onChange(of: model.queryKey) { _, _ in
                 model.prepareForQueryChange(app)
-                Task { await model.reloadAll(app) }
+                Task { await model.reloadForQueryChange(app) }
             }
-            .onChange(of: app.revision) { _, _ in
-                Task { await model.reloadAll(app) }
+            .onChange(of: statsRevisionKey) { _, _ in
+                if app.router.selectedTab == .statistics {
+                    Task { await model.refresh(app) }
+                } else {
+                    needsRefreshWhenVisible = true
+                }
+            }
+            .onChange(of: app.router.selectedTab) { _, tab in
+                if tab == .statistics, needsRefreshWhenVisible {
+                    needsRefreshWhenVisible = false
+                    Task { await model.refresh(app) }
+                }
+            }
+            .onChange(of: app.resumeTick) { _, _ in
+                if app.router.selectedTab == .statistics {
+                    Task { await model.refresh(app) }
+                } else {
+                    needsRefreshWhenVisible = true
+                }
             }
             .sheet(item: $model.trendSelection) { trend in
                 CategoryTrendSheet(trend: trend, year: model.trendYear)

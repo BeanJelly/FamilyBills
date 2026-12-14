@@ -19,7 +19,19 @@ struct QueuedWrite: Codable, Identifiable, Hashable, Sendable {
     let note: String
 }
 
-enum QueueError: Error, Equatable { case limitReached }
+enum QueueError: LocalizedError, Equatable, Sendable {
+    case limitReached
+    case storageFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .limitReached:
+            return "待同步离线记账已达上限（\(String(OfflineQueue.maxItems)) 笔），请联网同步后再记。"
+        case .storageFailed:
+            return "本地存储空间不足，无法暂存离线记账，请清理空间或联网后重试。"
+        }
+    }
+}
 
 struct QueuedFailure: Identifiable, Hashable, Sendable {
     var id: String { item.requestId + "-" + String(index) }
@@ -66,20 +78,44 @@ final class OfflineQueue {
         failureCounter = (failures.map { $0.index }.max() ?? -1) + 1
     }
 
-    /// 待同步笔数
+    /// 全部待同步笔数
     var pendingCount: Int { items.count }
 
-    /// 待同步金额合计（只累计 entry 类型；转账不是收支，不计入）
+    /// 全部待同步金额合计（只累计 entry 类型；转账不是收支，不计入）
     var pendingTotal: Decimal {
-        items.filter { $0.kind == .entry }
-            .reduce(Decimal(0)) { total, item in total + (Money.parse(item.amount) ?? 0) }
+        Self.sumEntryAmount(items)
     }
 
-    /// 入队：超上限抛 QueueError.limitReached（调用方提示，记账内容已在表单保留）
+    /// 仅返回归属指定用户的待同步项（防止切换账号后界面暴露前账号的金额与备注）
+    func visibleItems(for userId: Int?) -> [QueuedWrite] {
+        guard let userId else { return [] }
+        return items.filter { $0.enqueuerId == userId }
+    }
+
+    /// 仅返回归属指定用户的失败卡（防止换账号后查看或误删前账号的失败记录）
+    func visibleFailures(for userId: Int?) -> [QueuedFailure] {
+        guard let userId else { return [] }
+        return failures.filter { $0.item.enqueuerId == userId }
+    }
+
+    func pendingCount(for userId: Int?) -> Int {
+        visibleItems(for: userId).count
+    }
+
+    func pendingTotal(for userId: Int?) -> Decimal {
+        Self.sumEntryAmount(visibleItems(for: userId))
+    }
+
+    /// 入队：超上限抛 QueueError.limitReached；落盘失败回滚内存并抛 QueueError.storageFailed，杜绝静默丢账
     func enqueue(_ item: QueuedWrite) throws {
         guard items.count < OfflineQueue.maxItems else { throw QueueError.limitReached }
         items.append(item)
-        persistItems()
+        do {
+            try persistItems()
+        } catch {
+            items.removeAll { $0.requestId == item.requestId }
+            throw QueueError.storageFailed
+        }
     }
 
     /// 队列为空或全部属于当前用户：换账号后不重放（提示换回原账号同步）
@@ -89,7 +125,7 @@ final class OfflineQueue {
 
     func dismissFailure(id: String) {
         failures.removeAll { $0.id == id }
-        persistFailures()
+        try? persistFailures()
     }
 
     /// 串行重放（FIFO）：成功/幂等命中 → 出队；4xx 校验类 → 出队进失败卡片；
@@ -100,36 +136,38 @@ final class OfflineQueue {
         defer { isReplaying = false }
         var newFailures: [QueuedFailure] = []
         var synced = 0
+        var dirtySincePersist = 0
         while !items.isEmpty {
             let item = items[0]
             do {
                 try await send(item)
                 synced += 1
-                removeByRequestID(item.requestId)
+                removeByRequestIDInMemory(item.requestId)
+                dirtySincePersist += 1
+                // 每 5 笔检查点落盘一次，避免 50 笔重放造成 50 次主线程同步写盘（requestId 幂等保证重复安全）
+                if dirtySincePersist >= 5 {
+                    try? persistItems()
+                    dirtySincePersist = 0
+                }
             } catch {
                 let status = (error as? APIError)?.status ?? 0
-                if status == 0 { break } // 仍然离线：停止重放，队列保留到下次联网
-                // 会话失效 / 限流 / 服务端瞬时故障 / 家庭写锁被占（409 OPERATION_BUSY，服务端明说「稍后用同一请求重试」）：
-                // 这些都是暂时的，保留队列稍后重放；只有它们才允许把账目移出队列之外的做法是错的
+                if status == 0 { break }
                 let busy = (error as? APIError)?.code == "OPERATION_BUSY"
                 if status == 401 || status == 429 || status >= 500 || busy { break }
-                // 校验类 4xx（分类被删/疑似重复/字段非法等）：重放不会再成功，出队留证人工裁决。
-                // 失败卡上限保护：历史失败 + 本轮新失败攒满即停止出队——剩余队列原样保留到用户
-                // 处理失败卡后继续，而不是继续出队、合并时把已有失败记录挤掉（那会永久丢账）
                 if failures.count + newFailures.count >= OfflineQueue.maxFailures { break }
                 let message = (error as? APIError)?.message ?? "同步失败"
                 newFailures.append(QueuedFailure(index: failureCounter, item: item, message: message))
                 failureCounter += 1
-                removeByRequestID(item.requestId)
+                removeByRequestIDInMemory(item.requestId)
+                dirtySincePersist += 1
             }
         }
-        // 合并历史失败（保留最近的在前）
+        if dirtySincePersist > 0 {
+            try? persistItems()
+        }
         if !newFailures.isEmpty {
             failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
-            persistFailures()
-        } else if synced > 0 {
-            // 出队时 removeByRequestID 已逐条落盘；没有失败也没有同步成功时不再重复写盘
-            persistItems()
+            try? persistFailures()
         }
         return ReplayResult(synced: synced, failures: newFailures)
     }
@@ -143,16 +181,18 @@ final class OfflineQueue {
 
     // MARK: - 内部实现
 
-    /// 按 requestId 出队（原按位置 slice(1) 会把并发重放刚处理的笔再删一次，造成静默丢账）；
-    /// requestId 异常时退化为位置式
-    private func removeByRequestID(_ requestId: String) {
+    private static func sumEntryAmount(_ list: [QueuedWrite]) -> Decimal {
+        list.filter { $0.kind == .entry }
+            .reduce(Decimal(0)) { total, item in total + (Money.parse(item.amount) ?? 0) }
+    }
+
+    /// 按 requestId 出队（仅改内存，调用方按检查点统一落盘）
+    private func removeByRequestIDInMemory(_ requestId: String) {
         if requestId.isEmpty {
             if !items.isEmpty { items.removeFirst() }
-            persistItems()
             return
         }
         items.removeAll { $0.requestId == requestId }
-        persistItems()
     }
 
     private static var defaultDirectory: URL {
@@ -181,22 +221,17 @@ final class OfflineQueue {
         return loaded
     }
 
-    private func persistItems() {
-        write(items, to: queueURL)
+    private func persistItems() throws {
+        try write(items, to: queueURL)
     }
 
-    private func persistFailures() {
-        write(failures, to: failuresURL)
+    private func persistFailures() throws {
+        try write(failures, to: failuresURL)
     }
 
-    private func write(_ value: some Encodable, to url: URL) {
-        guard let data = try? APIJSON.encoder.encode(value) else { return }
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
-        } catch {
-            // 存储不可用时静默降级
-        }
+    private func write(_ value: some Encodable, to url: URL) throws {
+        let data = try APIJSON.encoder.encode(value)
+        try StorageProtection.ensureProtectedDirectory(at: url.deletingLastPathComponent())
+        try data.write(to: url, options: StorageProtection.protectedWriteOptions)
     }
 }

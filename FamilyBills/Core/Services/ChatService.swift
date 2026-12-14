@@ -44,16 +44,16 @@ final class ChatService {
                              chatUser: user, progress: progress)
     }
 
-    /// 下载附件为文件（120 秒上限）
+    /// 下载附件为文件（120 秒上限；chatUser 会自动注入 user 查询参数，不重复传）
     func downloadAttachment(id: String, user: Int) async throws -> DownloadedFile {
         try await api.download("chat/attachments/\(id)/content",
-                               query: ["user": String(user), "download": "true"], chatUser: user)
+                               query: ["download": "true"], chatUser: user)
     }
 
     /// 附件原始字节（缩略图 / 原图，带 Cookie）
     func attachmentContent(id: String, user: Int, thumb: Bool) async throws -> Data {
         try await api.data("chat/attachments/\(id)/content",
-                           query: ["user": String(user), "thumb": thumb ? "true" : nil], chatUser: user)
+                           query: ["thumb": thumb ? "true" : nil], chatUser: user)
     }
 
     /// SSE 事件流：GET + Accept: text/event-stream

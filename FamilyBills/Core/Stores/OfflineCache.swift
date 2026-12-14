@@ -7,13 +7,15 @@ struct CachedEnvelope<Value> {
     let data: Value
 }
 
-/// 离线写盘用的 Codable 包装（CachedEnvelope 本身保持纯值类型，不约束 Codable）
+/// 离线写盘用的 Codable 包装（带 schemaVersion，模型演进时自动淘汰不兼容旧缓存）
 private struct StoreEnvelope<Payload: Encodable>: Encodable {
+    let schemaVersion: Int
     let savedAt: Date
     let data: Payload
 }
 
 private struct LoadEnvelope<Payload: Decodable>: Decodable {
+    let schemaVersion: Int?
     let savedAt: Date
     let data: Payload
 }
@@ -25,28 +27,41 @@ private struct MemoryCacheEntry {
 }
 
 /// 离线只读缓存：将最近成功加载的账单月视图、账户余额、净资产、体重与统计快照存 Application Support，
-/// 同时维护会话内内存层：SWR 秒出时同会话零读盘零解码，写盘走串行后台队列不卡主线程。
+/// 同时维护有界会话内内存层：SWR 秒出时同会话零读盘零解码，写盘走串行后台队列并启用系统文件保护、排除 iCloud 备份。
 /// 登出时由 SessionStore.clear() 调 clearAll() 同步清内存并物理清空磁盘，避免共享设备残留。
 @MainActor
 final class OfflineCache {
+    static let currentSchemaVersion = 2
+    /// 默认缓存最长有效期（30 天）；过期后视为失效并清理磁盘文件
+    static let defaultTTL: TimeInterval = 30 * 24 * 3_600
+    /// 内存层最多保留条数（防止长会话内存无限增长）
+    static let maxMemoryEntries = 80
+
+    /// 可选自定义目录（单元测试指到临时目录，生产为 nil 使用 Application Support）
+    private let customDirectory: URL?
     /// key → savedAt 毫秒（分组淘汰用）；index.json 持久化
     private var index: [String: Int] = [:]
     private var indexLoaded = false
     /// 同会话内存层缓存（key → MemoryCacheEntry）
     private var memory: [String: MemoryCacheEntry] = [:]
+    /// clearAll() 时间水位：防止异步物理删除尚未完成前，紧随其后的 load() 读到旧文件
+    private var clearedAt: Date?
     /// 串行后台磁盘 I/O 队列（仅接收 Sendable 值，绝不触碰 MainActor，避免死锁与并发竞态）
     private let ioQueue = DispatchQueue(label: "com.familybills.offlinecache", qos: .utility)
+
+    init(directory: URL? = nil) {
+        self.customDirectory = directory
+    }
 
     /// 同分组前缀（如 "stats:12:"）配合 maxGroupEntries 按时间淘汰最旧条目；maxGroupEntries <= 0 不淘汰
     func save<T: Encodable>(_ value: T, key: String, group: String? = nil, maxGroupEntries: Int = 0) {
         loadIndexIfNeeded()
         let savedAt = Date()
-        memory[key] = MemoryCacheEntry(savedAt: savedAt, value: value)
-        let envelope = StoreEnvelope(savedAt: savedAt, data: value)
+        storeInMemory(key: key, entry: MemoryCacheEntry(savedAt: savedAt, value: value))
+        let envelope = StoreEnvelope(schemaVersion: Self.currentSchemaVersion, savedAt: savedAt, data: value)
         guard let payloadData = try? APIJSON.encoder.encode(envelope) else { return }
 
         index[key] = milliseconds(from: savedAt)
-        // let + 两分支定值初始化：var 会被闭包捕获判定为可变捕获（SendableClosureCaptures 告警）
         let evictedURLs: [URL]
         if let group, maxGroupEntries >= 1 {
             evictedURLs = pruneGroup(group, maxEntries: maxGroupEntries)
@@ -61,13 +76,13 @@ final class OfflineCache {
         ioQueue.async {
             let fm = FileManager.default
             do {
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try payloadData.write(to: targetURL, options: .atomic)
+                try StorageProtection.ensureProtectedDirectory(at: dir)
+                try payloadData.write(to: targetURL, options: StorageProtection.protectedWriteOptions)
                 for url in evictedURLs {
                     try? fm.removeItem(at: url)
                 }
                 if let idxData {
-                    try idxData.write(to: idxURL, options: .atomic)
+                    try idxData.write(to: idxURL, options: StorageProtection.protectedWriteOptions)
                 }
             } catch {
                 // 存储不可用时静默放弃，离线降级只是增强能力
@@ -75,13 +90,32 @@ final class OfflineCache {
         }
     }
 
-    func load<T: Decodable>(_ type: T.Type, key: String) -> CachedEnvelope<T>? {
+    func load<T: Decodable>(_ type: T.Type, key: String, maxAge: TimeInterval = defaultTTL) -> CachedEnvelope<T>? {
+        let now = Date()
         if let hit = memory[key], let typed = hit.value as? T {
+            if maxAge > 0, now.timeIntervalSince(hit.savedAt) > maxAge {
+                clear(key: key)
+                return nil
+            }
             return CachedEnvelope(savedAt: hit.savedAt, data: typed)
         }
-        guard let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
-        guard let envelope = try? APIJSON.decoder.decode(LoadEnvelope<T>.self, from: data) else { return nil }
-        memory[key] = MemoryCacheEntry(savedAt: envelope.savedAt, value: envelope.data)
+        let targetURL = fileURL(for: key)
+        guard let data = try? Data(contentsOf: targetURL) else { return nil }
+        guard let envelope = try? APIJSON.decoder.decode(LoadEnvelope<T>.self, from: data),
+              envelope.schemaVersion == Self.currentSchemaVersion else {
+            // 旧版本或损坏的孤儿缓存文件立即清理
+            removeFileAsync(targetURL)
+            return nil
+        }
+        if let clearedAt, envelope.savedAt <= clearedAt {
+            removeFileAsync(targetURL)
+            return nil
+        }
+        if maxAge > 0, now.timeIntervalSince(envelope.savedAt) > maxAge {
+            clear(key: key)
+            return nil
+        }
+        storeInMemory(key: key, entry: MemoryCacheEntry(savedAt: envelope.savedAt, value: envelope.data))
         return CachedEnvelope(savedAt: envelope.savedAt, data: envelope.data)
     }
 
@@ -97,21 +131,52 @@ final class OfflineCache {
             let fm = FileManager.default
             try? fm.removeItem(at: targetURL)
             if let idxData {
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? idxData.write(to: idxURL, options: .atomic)
+                try? StorageProtection.ensureProtectedDirectory(at: dir)
+                try? idxData.write(to: idxURL, options: StorageProtection.protectedWriteOptions)
             }
         }
+    }
+
+    /// 按前缀定向失效一整组缓存（如写操作后失效某家庭的 ledger/stats 缓存）
+    func clearGroup(_ prefix: String) {
+        guard !prefix.isEmpty else { return }
+        loadIndexIfNeeded()
+        let memoryKeys = memory.keys.filter { $0.hasPrefix(prefix) }
+        for key in memoryKeys {
+            memory.removeValue(forKey: key)
+        }
+        let indexKeys = index.keys.filter { $0.hasPrefix(prefix) }
+        guard !indexKeys.isEmpty else { return }
+        let targets = indexKeys.map { fileURL(for: $0) }
+        for key in indexKeys {
+            index.removeValue(forKey: key)
+        }
+        let idxURL = indexURL
+        let idxData = try? APIJSON.encoder.encode(index)
+        let dir = directory
+        ioQueue.async {
+            let fm = FileManager.default
+            for url in targets {
+                try? fm.removeItem(at: url)
+            }
+            if let idxData {
+                try? StorageProtection.ensureProtectedDirectory(at: dir)
+                try? idxData.write(to: idxURL, options: StorageProtection.protectedWriteOptions)
+            }
+        }
+    }
+
+    /// 释放内存层（不删磁盘；收到内存告警时调用）
+    func trimMemory() {
+        memory = [:]
     }
 
     func clearAll() {
         memory = [:]
         index = [:]
         indexLoaded = true
+        clearedAt = Date()
         let dir = directory
-        // 登出 / 401 时物理清空目录，确保敏感快照立即擦除。ioQueue 是串行队列：
-        // async 排队的清理块一定在本轮登出前已入队的全部写盘之后执行（FIFO），
-        // 之后 save() 新排的写盘又落在清理块之后不会被误删；用 async 而不是 sync，
-        // 主线程不必等磁盘 I/O（登出动画不被读盘卡住）
         ioQueue.async {
             let fm = FileManager.default
             if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
@@ -122,9 +187,19 @@ final class OfflineCache {
         }
     }
 
+    /// 测试辅助：等待后台写盘/清理队列全部落盘完成
+    func flushForTesting() async {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     // MARK: - 内部实现
 
     private var directory: URL {
+        if let customDirectory { return customDirectory }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("FamilyBills/OfflineCache", isDirectory: true)
@@ -147,6 +222,25 @@ final class OfflineCache {
         guard let data = try? Data(contentsOf: indexURL),
               let loaded = try? APIJSON.decoder.decode([String: Int].self, from: data) else { return }
         index = loaded
+    }
+
+    private func storeInMemory(key: String, entry: MemoryCacheEntry) {
+        memory[key] = entry
+        if memory.count > Self.maxMemoryEntries {
+            let overflow = memory.count - Self.maxMemoryEntries
+            let oldestKeys = memory.sorted { $0.value.savedAt < $1.value.savedAt }
+                .prefix(overflow)
+                .map(\.key)
+            for oldKey in oldestKeys {
+                memory.removeValue(forKey: oldKey)
+            }
+        }
+    }
+
+    private func removeFileAsync(_ url: URL) {
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// 同分组前缀按 savedAt 降序保留前 maxEntries 条，返回待删除文件 URL（与本次 index 合并一次写盘）

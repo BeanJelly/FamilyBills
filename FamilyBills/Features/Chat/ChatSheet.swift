@@ -51,7 +51,7 @@ import UIKit
         }
         .presentationDetents([.large])
         .task {
-            await app.chat.show(app)
+            await app.chat.show()
         }
         .onDisappear {
             // 手势下拉关闭根级 Sheet 时 close() 不会执行：这里兜底 chat.hide()
@@ -118,9 +118,9 @@ import UIKit
     private var errorBanner: some View {
         ErrorBanner(message: app.chat.error, actionTitle: "重试", action: {
             if app.chat.initialized {
-                Task { await app.chat.synchronize(app) }
+                Task { await app.chat.synchronize() }
             } else {
-                Task { await app.chat.loadInitial(app) }
+                Task { await app.chat.loadInitial() }
             }
         })
         .padding(.horizontal, 18)
@@ -254,7 +254,7 @@ private struct ChatScrollCloseness: Equatable {
                             loadContent: loadAttachmentContent,
                             onDownload: downloadAttachment,
                             onRetry: {
-                                Task { await chat.send(app, existing: item) }
+                                Task { await chat.send(existing: item) }
                             },
                             onEdit: {
                                 chat.editFailed(item)
@@ -484,20 +484,18 @@ private struct ChatScrollCloseness: Equatable {
         for file in files {
             do {
                 let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
-                urls.append(try await Self.writeInBackground(downloadedFile))
+                urls.append(try await downloadedFile.writeToTempInBackground())
             } catch {
+                for url in urls {
+                    StorageProtection.removeTemporaryFile(url)
+                }
                 if (error as? APIError)?.isCancelled != true {
-                    chat.error = APIError.message(error)
+                    chat.setLocalError(APIError.message(error))
                 }
                 return
             }
         }
         shareTarget = ChatShareTarget(urls: urls)
-    }
-
-    /// 落盘写临时目录移出主线程（可能几 MB，Rule 12）
-    nonisolated private static func writeInBackground(_ file: DownloadedFile) async throws -> URL {
-        try file.writeToTemporaryDirectory()
     }
 
     private func shareSheet(_ target: ChatShareTarget) -> some View {
@@ -527,6 +525,11 @@ private struct ChatScrollCloseness: Equatable {
         .frame(maxWidth: .infinity)
         .background(Theme.pageBackground)
         .presentationDetents([.medium])
+        .onDisappear {
+            for url in target.urls {
+                StorageProtection.removeTemporaryFile(url)
+            }
+        }
     }
 
     // MARK: - 滚动定位
@@ -554,7 +557,7 @@ private struct ChatScrollCloseness: Equatable {
     private func loadOlder(_ proxy: ScrollViewProxy) async {
         let anchor = chat.messages.first?.seq
         chat.followingLatest = false
-        await chat.loadOlder(app)
+        await chat.loadOlder()
         if let anchor {
             proxy.scrollTo(anchor, anchor: .top)
         }
@@ -563,7 +566,7 @@ private struct ChatScrollCloseness: Equatable {
     /// 继续阅读新消息：从阅读位置继续，而不是跳过长未读批次的末尾
     private func loadNewer(_ proxy: ScrollViewProxy) async {
         let anchor = chat.messages.last?.seq
-        await chat.loadNewer(app)
+        await chat.loadNewer()
         if let anchor {
             proxy.scrollTo(anchor, anchor: .bottom)
         }
@@ -577,7 +580,7 @@ private struct ChatScrollCloseness: Equatable {
                 proxy.scrollTo(target, anchor: .top)
                 chat.followingLatest = false
             } else {
-                Task { await chat.loadInitial(app) }
+                Task { await chat.loadInitial() }
             }
             return
         }
@@ -696,7 +699,7 @@ private struct ChatScrollCloseness: Equatable {
                     ChatAttachmentDraftCard(
                         draft: draft,
                         onRetry: {
-                            Task { await chat.retryUpload(app, id: draft.uploadID) }
+                            Task { await chat.retryUpload(id: draft.uploadID) }
                         },
                         onRemove: {
                             chat.removeAttachment(id: draft.uploadID)
@@ -750,10 +753,10 @@ private struct ChatScrollCloseness: Equatable {
         photoItems = []
         Task {
             let files = await ChatAttachmentImport.loadPhotos(items) { message in
-                chat.error = message
+                chat.setLocalError(message)
             }
             guard !files.isEmpty else { return }
-            await chat.addAttachments(app, files: files)
+            await chat.addAttachments(files: files)
         }
     }
 
@@ -762,18 +765,18 @@ private struct ChatScrollCloseness: Equatable {
         case .success(let url):
             Task {
                 let files = await ChatAttachmentImport.importFile(url) { message in
-                    chat.error = message
+                    chat.setLocalError(message)
                 }
                 guard !files.isEmpty else { return }
-                await chat.addAttachments(app, files: files)
+                await chat.addAttachments(files: files)
             }
         case .failure:
-            chat.error = ChatAttachmentImport.readFailure
+            chat.setLocalError(ChatAttachmentImport.readFailure)
         }
     }
 
     private func sendDraft() {
         sendTick += 1
-        Task { await chat.send(app) }
+        Task { await chat.send() }
     }
 }

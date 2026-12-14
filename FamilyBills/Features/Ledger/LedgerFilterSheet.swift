@@ -125,24 +125,45 @@ import SwiftUI
 
     // MARK: - 草稿生效 / 复位
 
-    /// 「完成」才把草稿写回模型：选择条件直接生效，日期 / 金额走模型校验，错误行内展示
+    /// 「完成」先全量本地校验日期与金额，全部合法后再原子写回模型（避免校验失败半途污染筛选状态）
     private func applyDrafts() {
+        let startText = LedgerDate.string(from: dateStart)
+        let endText = LedgerDate.string(from: dateEnd)
+        if !LedgerDate.isValidDate(startText) || !LedgerDate.isValidDate(endText) {
+            formError = "日期格式不正确"
+            return
+        }
+        if startText > endText {
+            formError = "开始日期不能晚于结束日期"
+            return
+        }
+        let minText = amountMin.trimmingCharacters(in: .whitespaces)
+        let maxText = amountMax.trimmingCharacters(in: .whitespaces)
+        func validAmount(_ value: String) -> Bool {
+            value.isEmpty || value.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil
+        }
+        if !validAmount(minText) || !validAmount(maxText) {
+            formError = "金额区间最多两位小数"
+            return
+        }
+        if let minValue = Money.parse(minText), let maxValue = Money.parse(maxText), minValue > maxValue {
+            formError = "金额下限不能大于上限"
+            return
+        }
+
+        // 全部校验通过：原子写回模型
         model.type = type
         model.categoryID = categoryID
         model.memberID = memberID
         model.beneficiary = beneficiary
         model.accountID = accountID
         model.tagID = tagID
-        model.dateStartDraft = LedgerDate.string(from: dateStart)
-        model.dateEndDraft = LedgerDate.string(from: dateEnd)
-        let dateError = model.applyDateDraft(app)
-        model.amountMinDraft = amountMin.trimmingCharacters(in: .whitespaces)
-        model.amountMaxDraft = amountMax.trimmingCharacters(in: .whitespaces)
-        let amountError = model.applyAmountDraft(app)
-        if let firstError = dateError ?? amountError {
-            formError = firstError
-            return
-        }
+        model.dateStartDraft = startText
+        model.dateEndDraft = endText
+        _ = model.applyDateDraft(app)
+        model.amountMinDraft = minText
+        model.amountMaxDraft = maxText
+        _ = model.applyAmountDraft(app)
         formError = ""
         dismiss()
     }
@@ -165,8 +186,7 @@ import SwiftUI
 
     /// 收起数字键盘（decimalPad 没有回车键，靠「完成」/ 下滑手势收起）
     private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        KeyboardHelper.dismiss()
     }
 
     // MARK: - 条件行

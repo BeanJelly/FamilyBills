@@ -9,19 +9,28 @@ final class AccountService {
 
     // MARK: - 请求体（形状与 Web 端 accountPayload 一致）
 
-    /// 期初余额以数字传输；信用卡属性仅在 type == .credit 时提交
+    /// 期初余额以 Decimal 精确数字传输；信用卡属性仅在 type == .credit 时提交
     private struct AccountPayload: Encodable {
         let name: String
         let icon: String
-        let initialBalance: Double
+        let initialBalance: Decimal
         let type: AccountType
         let statementDay: Int?
         let dueDay: Int?
 
-        init(_ input: AccountInput) {
+        init(_ input: AccountInput) throws {
+            let trimmed = input.initialBalance.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedBalance: Decimal
+            if trimmed.isEmpty {
+                parsedBalance = 0
+            } else if let decimal = Money.parse(trimmed) {
+                parsedBalance = decimal
+            } else {
+                throw APIError(status: 400, code: "INVALID_AMOUNT", message: "期初余额格式不正确", existing: nil)
+            }
             self.name = input.name
             self.icon = input.icon
-            self.initialBalance = Double(input.initialBalance) ?? 0
+            self.initialBalance = parsedBalance
             self.type = input.type
             if input.type == .credit {
                 self.statementDay = input.statementDay
@@ -33,9 +42,9 @@ final class AccountService {
         }
     }
 
-    /// 一键对账：当前真实余额按数字传输
+    /// 一键对账：当前真实余额按 Decimal 精确传输
     private struct ReconcileBody: Encodable {
-        let currentBalance: Double
+        let currentBalance: Decimal
     }
 
     // MARK: - 账户
@@ -53,11 +62,11 @@ final class AccountService {
     }
 
     func create(_ input: AccountInput) async throws {
-        try await api.requestEmpty(.post, "accounts", body: try api.encode(AccountPayload(input)))
+        try await api.requestEmpty(.post, "accounts", body: try api.encode(try AccountPayload(input)))
     }
 
     func update(id: Int, input: AccountInput) async throws {
-        try await api.requestEmpty(.put, "accounts/\(id)", body: try api.encode(AccountPayload(input)))
+        try await api.requestEmpty(.put, "accounts/\(id)", body: try api.encode(try AccountPayload(input)))
     }
 
     func delete(id: Int) async throws {
@@ -70,8 +79,11 @@ final class AccountService {
 
     /// 一键对账：按当前真实余额校准期初差额（不产生流水，不影响收支统计）
     func reconcile(id: Int, currentBalance: String) async throws -> Account {
-        try await api.request(.post, "accounts/\(id)/reconcile",
-                              body: try api.encode(ReconcileBody(currentBalance: Double(currentBalance) ?? 0)))
+        guard let parsed = Money.parse(currentBalance) else {
+            throw APIError(status: 400, code: "INVALID_AMOUNT", message: "当前余额格式不正确", existing: nil)
+        }
+        return try await api.request(.post, "accounts/\(id)/reconcile",
+                                     body: try api.encode(ReconcileBody(currentBalance: parsed)))
     }
 
     // MARK: - 内部转账

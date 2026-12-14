@@ -67,6 +67,12 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             }
         }
         .frame(maxWidth: pureImage ? 230 : 240, alignment: .leading)
+        .onDisappear {
+            for url in downloaded.values {
+                StorageProtection.removeTemporaryFile(url)
+            }
+            downloaded.removeAll()
+        }
     }
 
     private var isPrimarySurface: Bool { onPrimarySurface }
@@ -223,18 +229,13 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         downloadError = ""
         do {
             let downloadedFile = try await onDownload(file)
-            downloaded[file.id] = try await Self.writeDownloadInBackground(downloadedFile)
+            downloaded[file.id] = try await downloadedFile.writeToTempInBackground()
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 downloadError = APIError.message(error)
             }
         }
         downloadingID = nil
-    }
-
-    /// 落盘写临时目录移出主线程（可能几 MB，Rule 12）
-    nonisolated private static func writeDownloadInBackground(_ file: DownloadedFile) async throws -> URL {
-        try file.writeToTemporaryDirectory()
     }
 }
 
@@ -373,7 +374,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
 /// 本地草稿缩略图：fileData 直接出 128px 小图（ImageIO 后台解码 + 内存缓存），失败显示占位图标
 @MainActor struct ChatDraftThumbnail: View {
     let uploadID: String
-    let fileData: Data
+    let fileData: Data?
 
     @State private var image: UIImage?
 
@@ -402,6 +403,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             return
         }
         image = nil
+        guard let fileData else { return }
         guard let decoded = await ChatImageThumbnail.downsampledImageInBackground(
             fileData, maxPixelSize: 128) else { return }
         ChatThumbnailCache.store(decoded, key: key)

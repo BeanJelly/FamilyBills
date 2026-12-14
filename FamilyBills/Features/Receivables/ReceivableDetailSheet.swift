@@ -59,7 +59,7 @@ final class ReceivableDetailModel {
                 sourceVersion: detail.sourceVersion)
             app.toast.success("已取消事项")
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             await refresh(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -80,7 +80,7 @@ final class ReceivableDetailModel {
                 sourceVersion: detail.sourceVersion)
             app.toast.success("已恢复事项")
             successTick += 1
-            app.dataChanged()
+            app.dataChanged(domains: .entriesAccountsReceivables)
             await refresh(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -162,7 +162,7 @@ final class ReceivableDetailModel {
         )) {
             if let context = model.editorContext {
                 ReceivableEditorSheet(context: context, onSaved: {
-                    app.dataChanged()
+                    app.dataChanged(domains: .entriesAccountsReceivables)
                     Task { await model.refresh(app) }
                 })
             }
@@ -368,54 +368,24 @@ final class ReceivableDetailModel {
         model.editorContext = ReceivableEditorContext(mode: mode, source: nil, receivable: detail)
     }
 
-    /// 主操作：玻璃拟态强调按钮（操作进行中按钮内转菊花）
+    /// 主操作：统一复用 DesignSystem AsyncActionButton
     private func prominentActionButton(_ title: String, systemImage: String,
                                        disabled: Bool,
                                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if model.acting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.footnote)
-                }
-                Text(title)
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.onPrimary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(disabled)
+        AsyncActionButton(title: title, systemImage: systemImage,
+                          style: .primary, busy: model.acting, disabled: disabled, action: action)
     }
 
-    /// 次操作：玻璃按钮；前景色由调用方给（常规文字 / 危险红）
+    /// 次操作：常规或危险红（统一复用 DesignSystem AsyncActionButton）
     private func secondaryActionButton(_ title: String, systemImage: String, foreground: Color,
                                        disabled: Bool,
                                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if model.acting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.primary)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.footnote)
-                }
-                Text(title)
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(foreground)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.glass)
-        .disabled(disabled)
+        AsyncActionButton(
+            title: title,
+            systemImage: systemImage,
+            style: foreground == Theme.danger ? .destructive : .secondary,
+            busy: model.acting,
+            disabled: disabled,
+            action: action)
     }
 }

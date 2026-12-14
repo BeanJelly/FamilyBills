@@ -68,19 +68,27 @@ final class SystemSettingsModel {
 
     var settings: AdminSettings?
     var usageRows: [FeatureUsageRow] { Array(featureUsage.prefix(14)) }
+    @ObservationIgnored private var gate = GenerationGate()
 
     // MARK: - 加载
 
     @MainActor func load(_ app: AppModel) async {
+        let request = gate.next()
         isLoading = true
         loadError = ""
         denied = false
-        defer { isLoading = false }
+        defer {
+            if gate.isCurrent(request) {
+                isLoading = false
+            }
+        }
         do {
             let loaded = try await app.services.admin.settings()
+            guard gate.isCurrent(request) else { return }
             settings = loaded
             apply(loaded)
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.code == "ADMIN_REQUIRED" {
                 denied = true
             }
@@ -88,50 +96,63 @@ final class SystemSettingsModel {
         }
     }
 
-    /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度并发拉取（后三者失败互不影响）
+    /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度并发拉取（支持取消传播与竞态保护）
     @MainActor func loadAll(_ app: AppModel) async {
+        let request = gate.next()
         let settingsTask = Task { try await app.services.admin.settings() }
         let usageTask = Task { try await app.services.admin.overview() }
         let autoTask = Task { try await app.services.admin.automationTasks() }
         let featureTask = Task { try? await app.services.admin.featureUsage() }
+        defer {
+            settingsTask.cancel()
+            usageTask.cancel()
+            autoTask.cancel()
+            featureTask.cancel()
+            if gate.isCurrent(request) {
+                isLoading = false
+            }
+        }
 
-        // —— 设置：失败置 loadError / denied（ADMIN_REQUIRED = 无权限态）——
         isLoading = true
         loadError = ""
         denied = false
-        defer { isLoading = false }
         do {
             let loaded = try await settingsTask.value
+            guard gate.isCurrent(request) else { return }
             settings = loaded
             apply(loaded)
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.code == "ADMIN_REQUIRED" {
                 denied = true
             }
             loadError = APIError.message(error)
         }
 
-        // —— 用量：失败只置 usageError，不影响其它面板（被取消则保持原值）——
         usageError = false
         do {
-            usage = try await usageTask.value
+            let loadedUsage = try await usageTask.value
+            guard gate.isCurrent(request) else { return }
+            usage = loadedUsage
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled != true {
                 usageError = true
             }
         }
 
-        // —— 自动化清单：失败置 autoTasksError（页内可重试，被取消则保持原值）——
         do {
-            autoTasks = try await autoTask.value
+            let loadedAuto = try await autoTask.value
+            guard gate.isCurrent(request) else { return }
+            autoTasks = loadedAuto
             autoTasksError = false
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled != true {
                 autoTasksError = true
             }
         }
-        // —— 功能使用度：失败静默保持旧值（Task 值本身已是 Optional，不抛错）——
-        if let rows = await featureTask.value {
+        if let rows = await featureTask.value, gate.isCurrent(request) {
             featureUsage = rows
         }
     }
@@ -702,17 +723,9 @@ struct SystemSettingsView: View {
         .foregroundStyle(Theme.textMuted)
     }
 
-    // MARK: - 分区标题（标题 + 说明小字）
+    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
 
     private func sectionHeader(_ title: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.textSecondary)
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        SectionHeader(title: title, caption: caption)
     }
 }
