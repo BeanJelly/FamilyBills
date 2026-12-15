@@ -5,7 +5,10 @@ import UIKit
 // 任务 B2 · 识别行的三个图片来源：相册选图（PhotosPicker）、拍照（UIImagePickerController）、剪贴板读取（UIPasteboard）。
 // 对应 Web 端 EntryEditor.vue 的识别截图 / 拍照 / 粘贴识别入口。
 
-@MainActor private func recognitionCapsuleLabel(_ title: String, systemImage: String) -> some View {
+/// 识别入口胶囊的样式（相册 / 拍照 / 粘贴三个入口共用）。
+/// 不标 @MainActor：PhotosPicker 的 label 闭包是非隔离上下文，调用主线程隔离的函数会把
+/// 非 Sendable 的视图结果跨隔离域带出去（编译报错）；这里不访问 Model，纯拼视图即可。
+private func recognitionCapsuleLabel(_ title: String, systemImage: String) -> some View {
     Label(title, systemImage: systemImage)
         .font(.footnote)
         .lineLimit(1)
