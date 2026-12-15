@@ -33,7 +33,7 @@ private struct TrendMonthsSummary {
         totalIncome = incomeSum
         totalExpense = expenseSum
         averageExpense = activeCount > 0 ? expenseSum / Decimal(activeCount) : 0
-        yTicks = ChartStyle.niceAxisTicks(max: peak, intervals: 2)
+        yTicks = ChartStyle.amountTicks(min: 0, max: peak, baselineAtZero: true)
     }
 }
 
@@ -177,6 +177,7 @@ private struct TrendMonthsSummary {
         let avgDouble = averageExpense.doubleValue
         let avgMarks: [Double] = avgDouble > 0 ? [avgDouble] : []
         let yMax = Swift.max(yTicks.last ?? 1, 1)
+        let yStep = ChartStyle.tickStep(yTicks)
 
         return Chart {
             // 选中月份竖向轻细标线（画在柱子底层，不抢主体）
@@ -244,7 +245,7 @@ private struct TrendMonthsSummary {
                     .foregroundStyle(Theme.chartGrid)
                 AxisValueLabel {
                     if let amount = value.as(Double.self) {
-                        Text(ChartStyle.compactAxisAmount(amount))
+                        Text(ChartStyle.axisAmountLabel(amount, step: yStep))
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
@@ -417,6 +418,7 @@ private struct TrendMonthsSummary {
 
     private func plotArea(focusMonth: Int?, yTicks: [Double], ceiling: Double) -> some View {
         let privacyOn = app.settings.privacyOn
+        let step = ChartStyle.tickStep(yTicks)
         return HStack(alignment: .top, spacing: 6) {
             // 左侧紧凑 Y 轴刻度（自顶向下排布）；刻度是纯金额，隐私模式下打码（分类名在图例与明细卡，不受影响）
             VStack(alignment: .trailing, spacing: 0) {
@@ -424,7 +426,7 @@ private struct TrendMonthsSummary {
                     if index > 0 {
                         Spacer(minLength: 0)
                     }
-                    Text(ChartStyle.compactAxisAmount(tick))
+                    Text(ChartStyle.axisAmountLabel(tick, step: step))
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
@@ -634,6 +636,6 @@ private struct TrendMonthsSummary {
             }
             peak = Swift.max(peak, total)
         }
-        return ChartStyle.niceAxisTicks(max: peak.doubleValue, intervals: 2)
+        return ChartStyle.amountTicks(min: 0, max: peak.doubleValue, baselineAtZero: true)
     }
 }

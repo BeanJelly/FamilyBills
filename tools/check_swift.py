@@ -542,6 +542,24 @@ def check_int_interp(rel: str, raw: str) -> list[str]:
     return problems
 
 
+# 金额类图表的 Y 轴刻度只能用 ChartStyle.amountTicks（2026-12-15，用户真机截图）：
+# niceRangeTicks 是体重图的小量级步长表（最大到 100），分类走势误用它，月峰值近万元时算出 107 个刻度糊成一团。
+RANGE_TICKS_FILES = {"ChartStyle.swift", "WeightTrendCard.swift"}
+RANGE_TICKS_CALL = re.compile(r"\bniceRangeTicks\s*\(")
+
+
+def check_axis_ticks(code: str, rel: str) -> list[str]:
+    """ChartStyle.swift（定义处）和体重图之外，不许调用 niceRangeTicks。"""
+    if os.path.basename(rel.replace("\\", "/")) in RANGE_TICKS_FILES:
+        return []
+    if RANGE_TICKS_CALL.search(code):
+        return [
+            f"{rel}: [ERROR] 金额类图表的 Y 轴刻度用 ChartStyle.amountTicks；"
+            f"niceRangeTicks 只给体重这类小量级用（步长表最大到 100，金额大时刻度会糊成一团）"
+        ]
+    return []
+
+
 def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]:
     problems = []
     for pattern, why in FORBIDDEN:
@@ -560,6 +578,7 @@ def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]
     problems.extend(check_isolation(code, rel, isolated_types))
     problems.extend(check_chart_content(code, rel))
     problems.extend(check_int_interp(rel, raw))
+    problems.extend(check_axis_ticks(code, rel))
     return problems, code
 
 

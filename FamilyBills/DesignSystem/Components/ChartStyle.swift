@@ -86,7 +86,9 @@ enum ChartStyle {
         return sign + compactDecimal(abs(value))
     }
 
-    /// 为非零基线折线图（如体重趋势）生成紧贴实际数据区间的均匀 Y 轴刻度。
+    /// 为非零基线折线图（体重趋势）生成紧贴实际数据区间的均匀 Y 轴刻度。
+    /// **只给体重这类小量级用**：步长表最大到 100，金额图表一律用 `amountTicks`
+    ///（分类走势曾误用它，月峰值近万元时算出 107 个刻度，真机上糊成一团）。
     /// 自动按跨度挑选整洁步长（0.2 / 0.5 / 1 / 2 / 5 / 10…），并预留上下呼吸边距，
     /// 避免曲线被 0 基线压成一条直线，也避免极值紧贴上下边缘。
     static func niceRangeTicks(min minValue: Double, max maxValue: Double,
@@ -133,31 +135,94 @@ enum ChartStyle {
         (value * 1_000).rounded() / 1_000
     }
 
-    /// 为非负柱图 / 折线图生成均匀且易读的 Y 轴刻度（如 [0, 20000, 40000]）
-    /// intervals 默认 2（3 条横线：0 / 中位 / 顶位），视觉克制不拥挤
-    static func niceAxisTicks(max maxValue: Double, intervals: Int = 2) -> [Double] {
-        let count = Swift.max(intervals, 1)
-        guard maxValue.isFinite, maxValue > 0 else { return [0] }
-        let rawStep = maxValue / Double(count)
-        let exponent = floor(log10(rawStep))
-        let base = pow(10, exponent)
-        let normalized = rawStep / base
-        let niceNormalized: Double
-        if normalized <= 1 {
-            niceNormalized = 1
-        } else if normalized <= 1.5 {
-            niceNormalized = 1.5
-        } else if normalized <= 2 {
-            niceNormalized = 2
-        } else if normalized <= 2.5 {
-            niceNormalized = 2.5
-        } else if normalized <= 5 {
-            niceNormalized = 5
+    // MARK: - 自适应 Y 轴（金额）
+
+    /// 金额类图表的 Y 轴刻度：步长在 1 / 2 / 5 × 10ⁿ 里选「上下界之间放得进 maxIntervals 格的最小一个」，
+    /// 从几元到几百万元都适用，刻度最多 maxIntervals + 1 个。趋势柱图、堆叠结构图、分类走势折线共用。
+    /// - baselineAtZero：true = 柱状图，区间一定含 0（数据没有负值时从 0 起）；
+    ///   false = 折线图，贴着数据区间上下留白，数据没有负值时不低于 0。
+    static func amountTicks(min minValue: Double, max maxValue: Double,
+                            baselineAtZero: Bool, maxIntervals: Int = 4) -> [Double] {
+        guard minValue.isFinite, maxValue.isFinite else { return [0] }
+        let lo = Swift.min(minValue, maxValue)
+        let hi = Swift.max(minValue, maxValue)
+        let hasNegative = lo < -0.005
+        let limit = Swift.max(maxIntervals, 1)
+
+        var rangeLo = lo
+        var rangeHi = hi
+        if baselineAtZero {
+            rangeLo = Swift.min(0, lo)
+            rangeHi = Swift.max(0, hi)
         } else {
-            niceNormalized = 10
+            // 留白取数据幅度的 6%；数据几乎不波动时按量级留 2%，避免区间塌缩
+            let pad = Swift.max((hi - lo) * 0.06, Swift.max(abs(lo), abs(hi)) * 0.02)
+            rangeLo = hasNegative ? lo - pad : Swift.max(lo - pad, 0)
+            rangeHi = hi + pad
         }
-        let step = niceNormalized * base
-        return (0...count).map { Double($0) * step }
+
+        // 步长从 1 元起按 1 → 2 → 5 → 10 → 20 → 50 … 逐级放大，直到上下界之间放得下
+        var power = 1.0
+        var factor = 1.0
+        var step = 1.0
+        var lower = 0.0
+        var upper = 0.0
+        var intervals = 0.0
+        while true {
+            step = factor * power
+            lower = (rangeLo / step).rounded(.down) * step
+            upper = (rangeHi / step).rounded(.up) * step
+            intervals = ((upper - lower) / step).rounded()
+            // 第二个条件只是保险：金额到不了 10¹⁵ 元，防的是异常数据
+            if intervals <= Double(limit) || power >= 1_000_000_000_000_000 { break }
+            if factor < 2 {
+                factor = 2
+            } else if factor < 5 {
+                factor = 5
+            } else {
+                factor = 1
+                power *= 10
+            }
+        }
+        let fitted = Swift.min(intervals, Double(limit))
+        let safeCount = Swift.max(Int(fitted), 1)
+        let count = Swift.min(safeCount, limit)
+        return (0...count).map { lower + Double($0) * step }
+    }
+
+    /// 刻度间距（不足 2 个刻度时为 0）；配 axisAmountLabel(_:step:) 用
+    static func tickStep(_ ticks: [Double]) -> Double {
+        guard ticks.count > 1 else { return 0 }
+        return ticks[1] - ticks[0]
+    }
+
+    /// Y 轴刻度的金额文字：在 compactAxisAmount 的基础上按步长补足精度，相邻刻度不会显示成同一个数
+    ///（步长 200 时 10,200 → "1.02万"，不会和 10,000 一样显示成 "1万"；步长 50 时 1,050 → "1050"，不会压成 "1千"）。
+    /// 图里的注释胶囊（「月均 4千」）要的是约数，仍用 compactAxisAmount。
+    static func axisAmountLabel(_ value: Double, step: Double) -> String {
+        guard value.isFinite, step.isFinite, step > 0 else { return compactAxisAmount(value) }
+        let magnitude = abs(value)
+        let sign = value < 0 ? "−" : ""
+        if magnitude >= 10_000, step < 1_000 {
+            // 万位、步长不到 1 千：补到 2 位小数
+            let hundredths = (magnitude / 10_000 * 100).rounded()
+            guard hundredths < 9_000_000_000_000_000 else { return compactAxisAmount(value) }
+            let whole = Int(hundredths) / 100
+            let rest = Int(hundredths) % 100
+            if rest == 0 {
+                return sign + String(whole) + "万"
+            }
+            if rest % 10 == 0 {
+                return sign + String(whole) + "." + String(rest / 10) + "万"
+            }
+            let paddedRest = rest < 10 ? "0" + String(rest) : String(rest)
+            return sign + String(whole) + "." + paddedRest + "万"
+        }
+        if magnitude >= 1_000, step < 100 {
+            // 千位、步长不到 100（如 1,050）：直接写整数，不压成「1千」
+            return sign + String(Int(magnitude.rounded()))
+        }
+        return compactAxisAmount(value)
     }
 }
 

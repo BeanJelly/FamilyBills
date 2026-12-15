@@ -23,16 +23,34 @@ struct ChartStyleTests {
         #expect(ChartStyle.compactAxisAmount(.infinity) == "0")
     }
 
-    @Test("Y 轴美观刻度：覆盖峰值且均匀递增")
-    func niceAxisTicksScaleCleanly() {
-        #expect(ChartStyle.niceAxisTicks(max: 0) == [0])
-        #expect(ChartStyle.niceAxisTicks(max: -100) == [0])
-        #expect(ChartStyle.niceAxisTicks(max: .nan) == [0])
-        #expect(ChartStyle.niceAxisTicks(max: 32_679.69, intervals: 2) == [0, 20_000, 40_000])
-        #expect(ChartStyle.niceAxisTicks(max: 9_200, intervals: 2) == [0, 5_000, 10_000])
-        #expect(ChartStyle.niceAxisTicks(max: 2_400, intervals: 2) == [0, 1_500, 3_000])
-        #expect(ChartStyle.niceAxisTicks(max: 4_800, intervals: 2) == [0, 2_500, 5_000])
-        #expect(ChartStyle.niceAxisTicks(max: 12_000, intervals: 2) == [0, 10_000, 20_000])
+    @Test("金额 Y 轴自适应刻度：步长随量级放大，最多 maxIntervals + 1 个")
+    func amountTicksAdaptToMagnitude() {
+        // 分类走势折线：峰值 ¥9,980 时 4 个刻度（以前误用体重的 niceRangeTicks，会算出 107 个）
+        #expect(ChartStyle.amountTicks(min: 80, max: 9_980, baselineAtZero: false) == [0, 5_000, 10_000, 15_000])
+        // 柱状图从 0 起
+        #expect(ChartStyle.amountTicks(min: 0, max: 8_000, baselineAtZero: true) == [0, 2_000, 4_000, 6_000, 8_000])
+        #expect(ChartStyle.amountTicks(min: 0, max: 12_000, baselineAtZero: true) == [0, 5_000, 10_000, 15_000])
+        #expect(ChartStyle.amountTicks(min: 0, max: 32_679.69, baselineAtZero: true) == [0, 10_000, 20_000, 30_000, 40_000])
+        #expect(ChartStyle.amountTicks(min: 0, max: 85, baselineAtZero: true) == [0, 50, 100])
+        #expect(ChartStyle.amountTicks(min: 0, max: 1_234_567, baselineAtZero: true) == [0, 500_000, 1_000_000, 1_500_000])
+        // 几乎不波动：贴着数据留白，不从 0 起
+        #expect(ChartStyle.amountTicks(min: 3_000, max: 3_100, baselineAtZero: false) == [2_900, 3_000, 3_100, 3_200])
+        // 有负值：下探到 0 以下
+        #expect(ChartStyle.amountTicks(min: -1_200, max: 3_080, baselineAtZero: false) == [-2_000, 0, 2_000, 4_000])
+        // 退化输入
+        #expect(ChartStyle.amountTicks(min: 0, max: 0, baselineAtZero: true) == [0, 1])
+        #expect(ChartStyle.amountTicks(min: .nan, max: 1, baselineAtZero: true) == [0])
+    }
+
+    @Test("Y 轴刻度文字：步长细时补足精度，相邻刻度不重复")
+    func axisAmountLabelFollowsStep() {
+        #expect(ChartStyle.axisAmountLabel(15_000, step: 5_000) == "1.5万")
+        #expect(ChartStyle.axisAmountLabel(10_000, step: 200) == "1万")
+        #expect(ChartStyle.axisAmountLabel(10_200, step: 200) == "1.02万")
+        #expect(ChartStyle.axisAmountLabel(1_050, step: 50) == "1050")
+        #expect(ChartStyle.axisAmountLabel(1_100, step: 100) == "1.1千")
+        #expect(ChartStyle.axisAmountLabel(-2_000, step: 2_000) == "−2千")
+        #expect(ChartStyle.axisAmountLabel(0, step: 1) == "0")
     }
 
     @Test("非零基线自适应刻度：紧贴体重波动区间、不从 0 起步")

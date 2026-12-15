@@ -48,6 +48,7 @@
 | 28 | **比一个图标宽的自定义控件放导航栏中间（`ToolbarItem(placement: .principal)`），不放左上角**。右侧有 3–4 个按钮时左上角只有 80 多 pt，`‹ 12月 ›` 这种胶囊会被压扁，文字成空白。中间放了控件，页面标题就不再显示。 |
 | 29 | **多条 `AreaMark` 默认会堆叠**（两位成员的体重面积叠在一起）。每个系列写 `AreaMark(x:y:series: .value("系列", id), stacking: .unstacked)`。 |
 | 30 | **`@Sendable` 的闭包里不能调用 `@MainActor` 的函数 / 方法**（2026-12-15，运行 49502800211）。`PhotosPicker(selection:matching:) { … }` 的 label 闭包类型是 `@Sendable () -> Label`，不继承主线程隔离；在里面调用主线程隔离的函数会报 `non-Sendable 'some View'-typed result can not be returned from main actor-isolated … to nonisolated context`。普通的 `@ViewBuilder () -> Content` 闭包（`Button` 的 label、`swipeActions`、`contextMenu`、`PanelCard` 等）会继承主线程隔离，不受影响。给这类闭包用的样式抽成**不加 `@MainActor` 的文件级函数**（只拼视图、不访问 Model 即可），或写成一个小的 `View` 结构体。闭包参数的类型以 Apple 文档为准，拿不准先查 `developer.apple.com/tutorials/data/documentation/<路径>.json` 里的声明。 |
+| 31 | **金额类图表的 Y 轴刻度只能用 `ChartStyle.amountTicks(min:max:baselineAtZero:maxIntervals:)`，刻度文字用 `ChartStyle.axisAmountLabel(_:step:)`**（2026-12-15，用户真机截图）。`niceRangeTicks` 是体重图的小量级步长表（最大到 100），分类走势误用它，月峰值近万元时算出 107 个刻度糊成一团。不要给 `AxisMarks(values:)` 传不限制个数的刻度数组；`niceAxisTicks` 已删除。 |
 
 ## 2. Swift 6 写法要点（照抄即可，不要发挥）
 

@@ -190,6 +190,30 @@ eq("注释里的引号与换行 → 不报", snewline('// "未闭合的字符串
 eq("转义引号 / \\n 转义 → 不报", snewline('let a = "他说：\\"你好\\"\\n再见"\n'), [])
 eq("嵌套插值都合法 → 不报", snewline('let a = "x \\(f("y \\(z) w") ) v"\n'), [])
 
+# ---- check_swift.check_axis_ticks（金额图表误用体重图的 niceRangeTicks，2026-12-15 真机截图）----
+
+
+def ticks_check(rel, src):
+    return sw.check_axis_ticks(sw.blank_code(src), rel)
+
+
+eq("金额图表用 niceRangeTicks → 报错", len(ticks_check(
+    "Features/Statistics/CategoryTrendSheet.swift", "let t = ChartStyle.niceRangeTicks(min: low, max: high)\n")), 1)
+eq("体重图用 niceRangeTicks → 不报", ticks_check(
+    "Features/Weights/WeightTrendCard.swift", "let t = ChartStyle.niceRangeTicks(min: a, max: b)\n"), [])
+eq("ChartStyle 里的定义 → 不报", ticks_check(
+    "DesignSystem/Components/ChartStyle.swift", "static func niceRangeTicks(min a: Double) -> [Double] { [] }\n"), [])
+eq("路径带反斜杠：体重图 → 不报", ticks_check(
+    "Features\\Weights\\WeightTrendCard.swift", "ChartStyle.niceRangeTicks(1, 2)\n"), [])
+eq("路径带反斜杠：金额图表 → 报错", len(ticks_check(
+    "Features\\Statistics\\CategoryTrendSheet.swift", "ChartStyle.niceRangeTicks(1, 2)\n")), 1)
+eq("金额图表用 amountTicks、注释里提到 niceRangeTicks → 不报", ticks_check(
+    "Features/Statistics/TrendChartView.swift",
+    "// 不要用 niceRangeTicks(\nlet t = ChartStyle.amountTicks(min: 0, max: 1, baselineAtZero: true)\n"), [])
+eq("同一文件两处（含空格写法）→ 每个文件只报一条", len(ticks_check(
+    "Features/Statistics/CategoryTrendSheet.swift",
+    "ChartStyle.niceRangeTicks(1, 2)\nChartStyle.niceRangeTicks (3, 4)\n")), 1)
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

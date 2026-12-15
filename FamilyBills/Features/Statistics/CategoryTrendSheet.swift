@@ -63,8 +63,8 @@ private struct CategoryTrendSummary {
         } else {
             extremes = nil
         }
-        let hasNegative = low < -0.005
-        yTicks = ChartStyle.niceRangeTicks(min: low, max: high, maxIntervals: 2, floorAtZero: !hasNegative)
+        // 自适应 Y 轴：贴着数据区间留白，有负净支出时下探到 0 以下
+        yTicks = ChartStyle.amountTicks(min: low, max: high, baselineAtZero: false)
         activeCurrentMonth = year == LedgerDate.currentYear()
             ? LedgerDate.monthNumber(of: LedgerDate.currentMonth())
             : 0
@@ -266,6 +266,7 @@ private struct CategoryTrendSummary {
         // 数据含负净支出时 Y 轴下探到 0 以下（刻度已含负数段）
         let yLow = yTicks.first ?? 0
         let yHigh = Swift.max(yTicks.last ?? 1, yLow + 1)
+        let yStep = ChartStyle.tickStep(yTicks)
         let zeroMarks: [Double] = yLow < 0 ? [0] : []
 
         return Chart {
@@ -344,7 +345,7 @@ private struct CategoryTrendSummary {
                     .foregroundStyle(Theme.chartGrid)
                 AxisValueLabel {
                     if let amount = value.as(Double.self) {
-                        Text(ChartStyle.compactAxisAmount(amount))
+                        Text(ChartStyle.axisAmountLabel(amount, step: yStep))
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)

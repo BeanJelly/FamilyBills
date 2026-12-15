@@ -620,3 +620,18 @@ CI 每次推送都会在模拟器里截一批图（见 README「自动截图」�
 - **周期账单的写操作按领域广播**：新增 / 编辑 / 立即记账会广播 `entries` + `accounts` + `recurring`（本期扣款日已到时服务端会立刻补记一笔），
   跳过 / 停用广播 `recurring`。账单页、订阅日历、「我的」的周期账单计数与到期提醒随之刷新。
 - 从备份恢复后作废并重取预算 / 分类的会话缓存，不再等下次登录才更新。
+
+## 修订 · 2026-12-15 自适应 Y 轴（用户真机截图之后）
+
+统计页「分类走势」的 Y 轴在真机上糊成一团：2026-12-13 的深度审计让它复用了体重图的 `ChartStyle.niceRangeTicks`
+（步长表最大到 100），月峰值接近万元时算出 107 个刻度，全挤在 196pt 高的图里。按用户要求「Y 轴自适应，其他统计图表也一样」：
+
+- **金额类图表的 Y 轴刻度一律用 `ChartStyle.amountTicks(min:max:baselineAtZero:maxIntervals:)`**：步长在
+  1 / 2 / 5 × 10ⁿ 里选「放得进 `maxIntervals`（默认 4）格的最小一个」，刻度最多 5 个，从几元到几百万元都适用。
+  柱状图传 `baselineAtZero: true`（区间一定含 0）；折线图传 `false`（贴着数据上下留白，有负值才下探到 0 以下）。
+  接入方式照抄 `CategoryTrendSheet.lineChart`、`TrendChartView.chart`、`StructureChartView.plotArea`。
+- **刻度文字用 `ChartStyle.axisAmountLabel(_:step:)`**（步长取 `ChartStyle.tickStep(ticks)`）：步长比「万 / 千」
+  的精度还细时自动补小数位，相邻刻度不会显示成同一个数。图里的注释胶囊（「月均 4千」）要的是约数，仍用 `compactAxisAmount`。
+- `niceRangeTicks` 只给体重这类小量级用；固定 3 条横线的 `niceAxisTicks` 已删除（柱子最矮只到一半高）。
+  `check_swift.py` 会拦「金额图表用 `niceRangeTicks`」。
+- 净资产走势用的是系统自动刻度（`AxisMarks(position: .leading)` 不传 `values`），个数由系统按空间决定，不会堆叠，没有改。
