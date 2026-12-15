@@ -67,34 +67,10 @@ final class SystemSettingsModel {
     var featureUsage: [FeatureUsageRow] = []
 
     var settings: AdminSettings?
-    var usageRows: [FeatureUsageRow] { Array(featureUsage.prefix(14)) }
+    var usageRows: [FeatureUsageRow] { featureUsage }
     @ObservationIgnored private var gate = GenerationGate()
 
     // MARK: - 加载
-
-    @MainActor func load(_ app: AppModel) async {
-        let request = gate.next()
-        isLoading = true
-        loadError = ""
-        denied = false
-        defer {
-            if gate.isCurrent(request) {
-                isLoading = false
-            }
-        }
-        do {
-            let loaded = try await app.services.admin.settings()
-            guard gate.isCurrent(request) else { return }
-            settings = loaded
-            apply(loaded)
-        } catch {
-            guard gate.isCurrent(request) else { return }
-            if (error as? APIError)?.code == "ADMIN_REQUIRED" {
-                denied = true
-            }
-            loadError = APIError.message(error)
-        }
-    }
 
     /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度并发拉取（支持取消传播与竞态保护）
     @MainActor func loadAll(_ app: AppModel) async {
@@ -123,6 +99,7 @@ final class SystemSettingsModel {
             apply(loaded)
         } catch {
             guard gate.isCurrent(request) else { return }
+            if (error as? APIError)?.isCancelled == true { return }
             if (error as? APIError)?.code == "ADMIN_REQUIRED" {
                 denied = true
             }
@@ -153,7 +130,7 @@ final class SystemSettingsModel {
             }
         }
         if let rows = await featureTask.value, gate.isCurrent(request) {
-            featureUsage = rows
+            featureUsage = Array(rows.prefix(14))
         }
     }
 
@@ -176,13 +153,6 @@ final class SystemSettingsModel {
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             autoTasksError = true
-        }
-    }
-
-    /// 功能使用度失败时保持空列表（同 Web 端 catch 静默）
-    @MainActor func loadFeatureUsage(_ app: AppModel) async {
-        if let rows = try? await app.services.admin.featureUsage() {
-            featureUsage = rows
         }
     }
 
@@ -387,7 +357,7 @@ struct SystemSettingsView: View {
             }
             saveButton
         } header: {
-            sectionHeader("运行时开关", caption: "改完点击保存立即生效，无需重启服务")
+            SectionHeader(title: "运行时开关", caption: "改完点击保存立即生效，无需重启服务")
         }
     }
 
@@ -427,24 +397,14 @@ struct SystemSettingsView: View {
     }
 
     private var saveButton: some View {
-        Button {
+        AsyncActionButton(
+            title: model.isSaving ? "保存中…" : "保存设置",
+            style: .primary,
+            busy: model.isSaving
+        ) {
+            KeyboardHelper.dismiss()
             Task { await model.save(app) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(model.isSaving ? "保存中…" : "保存设置")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.onPrimary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.isSaving)
     }
 
     // MARK: - 注册邀请码
@@ -505,7 +465,7 @@ struct SystemSettingsView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            sectionHeader("注册邀请码", caption: "设置后注册须填写邀请码；清空后开放注册（配额仍生效）")
+            SectionHeader(title: "注册邀请码", caption: "设置后注册须填写邀请码；清空后开放注册（配额仍生效）")
         }
     }
 
@@ -536,7 +496,7 @@ struct SystemSettingsView: View {
                     .padding(.vertical, 12)
             }
         } header: {
-            sectionHeader("用量总览", caption: "公开化灰度期观测：注册、账目与消耗的当下快照")
+            SectionHeader(title: "用量总览", caption: "公开化灰度期观测：注册、账目与消耗的当下快照")
         }
     }
 
@@ -590,7 +550,7 @@ struct SystemSettingsView: View {
             }
             .padding(.vertical, 2)
         } header: {
-            sectionHeader("每日备份", caption: "服务器 03:30 自动备份（数据库 + 附件，保留 14 天）")
+            SectionHeader(title: "每日备份", caption: "服务器 03:30 自动备份（数据库 + 附件，保留 14 天）")
         }
     }
 
@@ -657,7 +617,7 @@ struct SystemSettingsView: View {
                 }
             }
         } header: {
-            sectionHeader("自动化任务", caption: "立即运行一次（幂等锚点兜底，重复触发安全）")
+            SectionHeader(title: "自动化任务", caption: "立即运行一次（幂等锚点兜底，重复触发安全）")
         }
     }
 
@@ -706,7 +666,7 @@ struct SystemSettingsView: View {
                 }
             }
         } header: {
-            sectionHeader("功能使用度", caption: "活跃天/月：哪天用过记一天，指导功能去留")
+            SectionHeader(title: "功能使用度", caption: "活跃天/月：哪天用过记一天，指导功能去留")
         }
     }
 
@@ -721,11 +681,5 @@ struct SystemSettingsView: View {
         }
         .font(.caption)
         .foregroundStyle(Theme.textMuted)
-    }
-
-    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
-
-    private func sectionHeader(_ title: String, caption: String) -> some View {
-        SectionHeader(title: title, caption: caption)
     }
 }

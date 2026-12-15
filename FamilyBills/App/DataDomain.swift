@@ -36,6 +36,7 @@ struct DataDomain: OptionSet, Sendable, Hashable {
     static let entriesAndAccounts: DataDomain = [.entries, .accounts]
     static let entriesAndReceivables: DataDomain = [.entries, .receivables]
     static let entriesAccountsReceivables: DataDomain = [.entries, .accounts, .receivables]
+    static let entriesAccountsRecurring: DataDomain = [.entries, .accounts, .recurring]
     static let tagsAndEntries: DataDomain = [.tags, .entries]
 
     /// 需要联动本地通知（到期提醒 / 预算预警）的领域

@@ -26,7 +26,7 @@ private enum EditorSubSheet: String, Identifiable {
     init(mode: EditorMode) {
         _mode = State(initialValue: mode)
         let start = LedgerDate.parse("1900-01-01") ?? Date.distantPast
-        let end = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        let end = (LedgerDate.parse(LedgerDate.today()) ?? Date()).addingTimeInterval(86_399)
         dateRange = start ... end
     }
 
@@ -42,6 +42,7 @@ private enum EditorSubSheet: String, Identifiable {
         .presentationDragIndicator(.visible)
         // 登录过期被登出时表单会随弹层一起消失：消失前把没保存的新建账目存成草稿，重新登录后恢复
         .onDisappear {
+            model?.cancelRecognition()
             model?.parkIfNeeded(app)
         }
         .interactiveDismissDisabled(model?.isDirty == true || model?.isSaving == true)
@@ -218,16 +219,16 @@ private enum EditorSubSheet: String, Identifiable {
                     }
                 } else {
                     PhotoPickerButton(disabled: model.isSaving, onImage: { data in
-                        Task { await model.recognize(image: data, app: app) }
+                        model.startRecognition(image: data, app: app)
                     })
                     if CameraButton.isCameraAvailable {
                         CameraButton(disabled: model.isSaving, onImage: { data in
-                            Task { await model.recognize(image: data, app: app) }
+                            model.startRecognition(image: data, app: app)
                         })
                     }
                 }
                 PasteboardReader(app: app, disabled: model.isRecognizing || model.isSaving, onImage: { data in
-                    Task { await model.recognize(image: data, app: app) }
+                    model.startRecognition(image: data, app: app)
                 })
                 Spacer(minLength: 0)
             }
@@ -456,22 +457,13 @@ private enum EditorSubSheet: String, Identifiable {
 
     /// 底部保存栏
     @MainActor private func saveBar(_ model: EntryEditorModel) -> some View {
-        Button {
+        AsyncActionButton(
+            title: model.saveButtonTitle,
+            busy: model.isSaving,
+            disabled: !model.isTransfer && model.categoryList.isEmpty
+        ) {
             Task { await model.save(app) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.isSaving {
-                    ProgressView()
-                        .tint(Theme.onPrimary)
-                }
-                Text(model.saveButtonTitle)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(Theme.onPrimary)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.isSaving || (!model.isTransfer && model.categoryList.isEmpty))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         // 内容会从保存栏下面滚过：底色一直铺到屏幕底边，顶部一条细线。没有底色时按钮像浮在输入框上
@@ -573,13 +565,13 @@ private enum EditorSubSheet: String, Identifiable {
             app.toast.show("登录已过期：已恢复你没保存的那笔，核对后保存", style: .warning, duration: 3.5)
         }
         if !created.isTransfer {
-            await created.loadCategories(app)
+            await created.loadCategories(app, force: false)
         }
         await created.loadAccounts(app)
         // 全局粘贴 / 分享进来的截图：打开编辑器时消费并直接识别（仅非转账形态）
         if let screenshot = app.editor.pendingScreenshot, !created.isTransfer {
             app.editor.pendingScreenshot = nil
-            await created.recognize(image: screenshot, app: app)
+            created.startRecognition(image: screenshot, app: app)
         }
     }
 }

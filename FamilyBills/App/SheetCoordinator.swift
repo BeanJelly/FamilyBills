@@ -164,17 +164,17 @@ struct ParkedDraft: Hashable, Sendable {
 /// 编辑器运行时状态（对应 Web 端 ui.editorDirty / editorBusy / editorUserId / pendingScreenshot）
 @MainActor @Observable
 final class EditorState {
-    var isDirty = false
-    var isBusy = false
+    @ObservationIgnored var isDirty = false
+    @ObservationIgnored var isBusy = false
     /// 打开编辑器时的登录用户 id：登录过期后同一用户重登可恢复草稿；换账号则丢弃
-    var ownerUserID: Int?
+    @ObservationIgnored var ownerUserID: Int?
     /// 全局粘贴 / 分享进来的待识别截图
-    var pendingScreenshot: Data?
+    @ObservationIgnored var pendingScreenshot: Data?
     /// 登录过期被登出时留下的新建草稿（见 ParkedDraft）
-    var parkedDraft: ParkedDraft?
+    @ObservationIgnored var parkedDraft: ParkedDraft?
     /// 被登出时编辑器是否把没保存的新建表单存进 parkedDraft：
     /// 登录过期（401）时为 true；用户主动退出登录时为 false
-    var parksDraftOnSignOut = true
+    @ObservationIgnored var parksDraftOnSignOut = true
 
     init() {}
 }
@@ -203,6 +203,8 @@ final class SheetCoordinator {
     /// 关闭当前并在其后展示新的（例：账目详情 → 编辑）；没有展示中的直接展示，
     /// 不能插进队列再 dismiss——current 已是 nil 时不会再有 onDismiss 来取队列，会卡住
     func replace(with sheet: AppSheet) {
+        if current == sheet { return }
+        queue.removeAll { $0 == sheet }
         if current == nil {
             current = sheet
             return

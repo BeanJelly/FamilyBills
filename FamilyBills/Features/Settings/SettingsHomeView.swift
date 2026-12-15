@@ -23,8 +23,8 @@ final class SettingsHomeModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored private var loadedOnce = false
-    /// 上次拉计数的 revision：页面重新可见但 revision 没变时不重复两笔请求
-    @ObservationIgnored private var loadedRevision: Int?
+    /// 上次拉计数的领域版本键（accounts:recurring）：无关领域变化不重复发起两笔计数请求
+    @ObservationIgnored private var loadedCountsKey: String?
     /// 竞态守卫：旧一轮 load 未返回时不允许它覆盖新一轮的结果
     @ObservationIgnored private var generation = 0
 
@@ -60,11 +60,16 @@ final class SettingsHomeModel {
             categoriesTask = Task { await app.session.loadCategories() }
             budgetTask = Task { await app.session.loadBudget() }
         }
-        if app.revision != loadedRevision {
-            loadedRevision = app.revision
-            // 两笔计数请求与分类/预算全并发：网络等待重叠，互不阻塞
+        let currentCountsKey = String(app.revisions.accounts) + ":" + String(app.revisions.recurring)
+        if currentCountsKey != loadedCountsKey {
+            loadedCountsKey = currentCountsKey
+            // 两笔计数请求与分类/预算全并发：网络等待重叠，互不阻塞，取消自动传播
             let recurringTask = Task { try await app.services.recurring.list() }
             let accountsTask = Task { try await app.services.accounts.list() }
+            defer {
+                recurringTask.cancel()
+                accountsTask.cancel()
+            }
             let recurringList = try? await recurringTask.value
             guard request == generation else { return }
             if let list = recurringList {
@@ -87,8 +92,8 @@ final class SettingsHomeModel {
                 )
             }
             if recurringList == nil || accountList == nil {
-                // 任一失败（含被取消）：放开 revision 记号，下个周期重试
-                loadedRevision = nil
+                // 任一失败（含被取消）：放开版本记号，下个周期重试
+                loadedCountsKey = nil
             }
         }
         await categoriesTask?.value
@@ -132,11 +137,7 @@ final class SettingsHomeModel {
     @State private var needsRefreshWhenVisible = false
 
     private var settingsRevisionKey: String {
-        String(app.revisions.entries) + ":"
-            + String(app.revisions.accounts) + ":"
-            + String(app.revisions.recurring) + ":"
-            + String(app.revisions.goals) + ":"
-            + String(app.revisions.receivables)
+        String(app.revisions.accounts) + ":" + String(app.revisions.recurring)
     }
 
     var body: some View {
@@ -325,24 +326,15 @@ final class SettingsHomeModel {
                             .foregroundStyle(Theme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button {
+                    AsyncActionButton(
+                        title: model.isSavingProfile ? "保存中…" : "保存昵称",
+                        style: .primary,
+                        busy: model.isSavingProfile,
+                        disabled: nickname.wrappedValue == displayName
+                    ) {
+                        KeyboardHelper.dismiss()
                         Task { await model.saveProfile(app) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.isSavingProfile {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.onPrimary)
-                            }
-                            Text(model.isSavingProfile ? "保存中…" : "保存昵称")
-                                .font(.body.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(Theme.onPrimary)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
-                    .disabled(model.isSavingProfile || nickname.wrappedValue == displayName)
                 }
                 .padding(.vertical, 4)
             }

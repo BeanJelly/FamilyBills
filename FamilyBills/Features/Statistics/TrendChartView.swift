@@ -13,28 +13,55 @@ private struct SegmentValue: Identifiable {
     var id: String { series.id }
 }
 
+private struct TrendMonthsSummary {
+    let totalIncome: Decimal
+    let totalExpense: Decimal
+    let averageExpense: Decimal
+    let yTicks: [Double]
+
+    init(months: [MonthTotal]) {
+        var incomeSum = Decimal(0)
+        var expenseSum = Decimal(0)
+        var activeCount = 0
+        var peak = 0.0
+        for item in months {
+            incomeSum += item.income
+            expenseSum += item.expense
+            if item.expense > 0 { activeCount += 1 }
+            peak = Swift.max(peak, Swift.max(item.income.doubleValue, item.expense.doubleValue))
+        }
+        totalIncome = incomeSum
+        totalExpense = expenseSum
+        averageExpense = activeCount > 0 ? expenseSum / Decimal(activeCount) : 0
+        yTicks = ChartStyle.niceAxisTicks(max: peak, intervals: 2)
+    }
+}
+
 /// 总量视图：全年 12 个月收支双柱（支出主系列品牌绿渐变，收入辅系列淡灰蓝）；
 /// 顶部健康风大字摘要随点按/划动联动，无 0.45 压灰，含月均支出参考虚线。
 @MainActor struct TrendChartView: View {
+    private static let xAxisMonths = Array(1...12).map { Double($0) }
+
     let months: [MonthTotal]
     let year: Int
     /// 月模式下默认聚焦当前查看月（0 = 年模式总览）
     let highlightMonth: Int
-    @Binding var selectedMonth: Double?
     @Environment(AppModel.self) private var app
 
+    /// 本地持有图表点按/拖动状态，避免 120Hz 划动传播到整页 StatisticsModel
+    @State private var selectedMonth: Double?
     /// 抬手后保持上次点选的月份，方便从容读数；换年或换月时自动清除
     @State private var pinnedMonth: Int?
 
     var body: some View {
         let active = activeMonth
-        let avg = averageExpense
-        let ticks = yAxisTicks
+        let summary = TrendMonthsSummary(months: months)
         let privacyOn = app.settings.privacyOn
         return VStack(alignment: .leading, spacing: 10) {
-            highlightHeader(activeMonth: active, averageExpense: avg)
-            legendRow(hasAverage: avg > 0)
-            chart(activeMonth: active, averageExpense: avg, yTicks: ticks, privacyOn: privacyOn)
+            highlightHeader(activeMonth: active, summary: summary)
+            legendRow(hasAverage: summary.averageExpense > 0)
+            chart(activeMonth: active, averageExpense: summary.averageExpense,
+                  yTicks: summary.yTicks, privacyOn: privacyOn)
         }
         .onChange(of: selectedMonth) { _, next in
             if let next {
@@ -54,7 +81,7 @@ private struct SegmentValue: Identifiable {
 
     // MARK: - 顶部健康风大字摘要
 
-    private func highlightHeader(activeMonth: Int?, averageExpense: Decimal) -> some View {
+    private func highlightHeader(activeMonth: Int?, summary: TrendMonthsSummary) -> some View {
         let kicker: String
         let heroExpense: Decimal
         let subIncome: Decimal
@@ -70,9 +97,9 @@ private struct SegmentValue: Identifiable {
             subPrefix = ""
         } else {
             kicker = "\(String(year)) 年月均支出"
-            heroExpense = averageExpense
-            subIncome = totalIncome
-            subBalance = totalIncome - totalExpense
+            heroExpense = summary.averageExpense
+            subIncome = summary.totalIncome
+            subBalance = summary.totalIncome - summary.totalExpense
             subPrefix = "全年"
         }
 
@@ -194,7 +221,7 @@ private struct SegmentValue: Identifiable {
         .chartYScale(domain: 0...yMax)
         .chartXAxis {
             // 全 12 个月纯数字刻度：紧凑不折行，12 月绝不裁切；选中月用高对比胶囊
-            AxisMarks(values: Array(1...12).map { Double($0) }) { value in
+            AxisMarks(values: Self.xAxisMonths) { value in
                 AxisValueLabel {
                     if let raw = value.as(Double.self) {
                         let month = Int(raw)
@@ -246,28 +273,6 @@ private struct SegmentValue: Identifiable {
 
     private func clampMonth(_ value: Double) -> Int {
         min(max(Int(value.rounded()), 1), 12)
-    }
-
-    private var totalExpense: Decimal {
-        months.reduce(Decimal(0)) { $0 + $1.expense }
-    }
-
-    private var totalIncome: Decimal {
-        months.reduce(Decimal(0)) { $0 + $1.income }
-    }
-
-    private var averageExpense: Decimal {
-        let activeCount = months.filter { $0.expense > 0 }.count
-        guard activeCount > 0 else { return 0 }
-        return totalExpense / Decimal(activeCount)
-    }
-
-    private var yAxisTicks: [Double] {
-        var peak: Double = 0
-        for item in months {
-            peak = Swift.max(peak, Swift.max(item.income.doubleValue, item.expense.doubleValue))
-        }
-        return ChartStyle.niceAxisTicks(max: peak, intervals: 2)
     }
 }
 

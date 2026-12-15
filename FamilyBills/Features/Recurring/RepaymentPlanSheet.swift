@@ -62,10 +62,10 @@ struct RepaymentPlanSheet: View {
     private func summary(_ plan: RecurringPlan, _ progress: RecurringProgress) -> some View {
         let paidVerb = rule.type == .income ? "已收" : "已还"
         let remainVerb = rule.type == .income ? "待收" : "剩"
-        var line = paidVerb + " ¥" + RecurringMoneyLabel.compact(progress.paidAmount)
+        var line = paidVerb + " ¥" + Money.compactFormatted(progress.paidAmount)
             + "（" + String(plan.paid) + "/" + String(plan.total) + " 期）"
         if progress.remainingPeriods > 0 {
-            line += " · " + remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount)
+            line += " · " + remainVerb + " ¥" + Money.compactFormatted(progress.remainingAmount)
                 + "（" + RecurringMath.remainingDuration(rule, remainingPeriods: progress.remainingPeriods) + "）"
         }
         return VStack(alignment: .leading, spacing: 6) {

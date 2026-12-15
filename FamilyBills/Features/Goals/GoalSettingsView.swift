@@ -19,9 +19,7 @@ struct GoalRowSnapshot: Identifiable {
         let pct = goal.contributedTotal / target * 100
         self.progressPct = min(pct.doubleValue, 100)
         if let targetOn = goal.targetOn, let targetDate = LedgerDate.parse(targetOn) {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = LedgerDate.shanghai
-            self.daysLeft = calendar.dateComponents([.day], from: today, to: targetDate).day
+            self.daysLeft = LedgerDate.shanghaiCalendar.dateComponents([.day], from: today, to: targetDate).day
         } else {
             self.daysLeft = nil
         }
@@ -43,6 +41,7 @@ final class GoalsModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored private var gate = GenerationGate()
+    @ObservationIgnored private var loadedRevision = -1
 
     /// goals 的三个变更点（load / replaceGoal / delete）之后调用
     private func rebuildDerived() {
@@ -51,7 +50,15 @@ final class GoalsModel {
         archivedGoals = goals.filter { $0.archived }
     }
 
-    @MainActor func load(_ app: AppModel) async {
+    /// 本地写操作已就地更新 goals 后调用：广播领域变更并同步 loadedRevision，避免本页自身再次全量重拉
+    private func broadcastLocalMutation(_ app: AppModel) {
+        app.dataChanged(domains: .goals)
+        loadedRevision = app.revisions.goals
+    }
+
+    @MainActor func load(_ app: AppModel, force: Bool = true) async {
+        if !force, loadedRevision == app.revisions.goals, !goals.isEmpty { return }
+        let targetRev = app.revisions.goals
         let request = gate.next()
         isLoading = true
         loadError = ""
@@ -64,6 +71,7 @@ final class GoalsModel {
             let loaded = try await app.services.savings.list()
             guard gate.isCurrent(request) else { return }
             goals = loaded
+            loadedRevision = targetRev
             rebuildDerived()
         } catch {
             guard gate.isCurrent(request) else { return }
@@ -99,6 +107,7 @@ final class GoalsModel {
                                   contributedOn: LedgerDate.string(from: date),
                                   note: note.trimmingCharacters(in: .whitespacesAndNewlines)))
             replaceGoal(updated)
+            broadcastLocalMutation(app)
             successTick += 1
             app.toast.success("已存入，离目标更近一步")
             return true
@@ -120,6 +129,7 @@ final class GoalsModel {
             let updated = try await app.services.savings.removeContribution(
                 goalID: goal.id, contributionID: contribution.id)
             replaceGoal(updated)
+            broadcastLocalMutation(app)
             successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -134,6 +144,7 @@ final class GoalsModel {
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.archive(id: goal.id, version: goal.version))
+            broadcastLocalMutation(app)
             successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -148,6 +159,7 @@ final class GoalsModel {
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.restore(id: goal.id, version: goal.version))
+            broadcastLocalMutation(app)
             successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -165,6 +177,7 @@ final class GoalsModel {
             try await app.services.savings.delete(id: goal.id)
             goals.removeAll { $0.id == goal.id }
             rebuildDerived()
+            broadcastLocalMutation(app)
             successTick += 1
             app.toast.success("目标已删除")
         } catch {
@@ -243,7 +256,7 @@ struct GoalSettingsView: View {
             }
         }
         .task(id: app.revisions.goals) {
-            await model.load(app)
+            await model.load(app, force: false)
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)

@@ -156,7 +156,8 @@ final class RecurringFormModel {
                 app.toast.success("周期账单已添加")
             }
             successTick += 1
-            app.dataChanged(domains: .recurring)
+            // 本期扣款日已到时服务端会立即补记一笔：账单、通知提醒与订阅日历都要跟着刷新
+            app.dataChanged(domains: .entriesAccountsRecurring)
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }
@@ -173,10 +174,8 @@ struct RecurringFormSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: RecurringFormModel
-    private let editing: Recurring?
 
     init(rule: Recurring?) {
-        editing = rule
         _model = State(initialValue: RecurringFormModel(rule: rule))
     }
 
@@ -223,7 +222,7 @@ struct RecurringFormSheet: View {
                     }
                 }
             }
-            .navigationTitle(editing != nil ? "编辑周期账单" : "添加周期账单")
+            .navigationTitle(model.isEditing ? "编辑周期账单" : "添加周期账单")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(model.isSaving)
@@ -231,46 +230,20 @@ struct RecurringFormSheet: View {
             .sensoryFeedback(.success, trigger: model.successTick)
             .sensoryFeedback(.error, trigger: model.errorTick)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(model.isSaving)
-                    Button {
+                SheetActionBar(
+                    cancelTitle: "取消",
+                    saveTitle: model.isSaving ? "保存中…" : "保存",
+                    isSaving: model.isSaving,
+                    onCancel: { dismiss() },
+                    onSave: {
+                        KeyboardHelper.dismiss()
                         Task {
                             if await model.save(app) {
                                 dismiss()
                             }
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.isSaving {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.onPrimary)
-                            }
-                            Text(model.isSaving ? "保存中…" : "保存")
-                                .foregroundStyle(Theme.onPrimary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
-                    .disabled(model.isSaving)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
-                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Theme.borderLight)
-                        .frame(height: 1)
-                }
+                )
             }
             .task {
                 await app.session.loadCategories()
@@ -300,52 +273,28 @@ struct RecurringFormSheet: View {
             }
             dueDayRow
             MemberPicker(title: "付款人", selection: $model.memberID, members: app.session.members)
-            startDateRow
-            endDateRow
+            optionalDateRow("起始日期", value: $model.startDate, range: Self.startDateBounds) {
+                LedgerDate.today()
+            }
+            optionalDateRow("截止日期", value: $model.endDate, range: endDateRange) {
+                // 默认取今天与起始日期较晚者：起始日在未来时不立刻产生 start > end 倒挂
+                RecurringFormModel.defaultEndDate(today: LedgerDate.today(), startDate: model.startDate)
+            }
         }
     }
 
-    @ViewBuilder
+    private var isInterval: Bool {
+        model.frequency == APIConstants.frequencyInterval
+    }
+
+    /// 「扣款日」（间隔频率下是「间隔天数」）：行标题固定，右侧控件随频率变化
     private var dueDayRow: some View {
         @Bindable var model = model
-        if model.frequency == APIConstants.frequencyWeekly {
-            HStack {
-                Text("扣款日")
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
-                Picker("每周扣款日", selection: $model.dayOfWeek) {
-                    ForEach(1...7, id: \.self) { index in
-                        Text("每" + RecurringFormModel.weekdayLabels[index - 1]).tag(index)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-            }
-        } else if model.frequency == APIConstants.frequencyYearly {
-            HStack {
-                Text("扣款日")
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
-                Picker("每年扣款月份", selection: $model.monthOfYear) {
-                    ForEach(1...12, id: \.self) { month in
-                        Text(RecurringFormModel.monthLabels[month - 1]).tag(month)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                Picker("每年扣款日", selection: $model.dayOfMonth) {
-                    ForEach(1...28, id: \.self) { day in
-                        Text(String(day) + " 日").tag(day)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-            }
-        } else if model.frequency == APIConstants.frequencyInterval {
-            HStack {
-                Text("间隔天数")
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
+        return HStack {
+            Text(isInterval ? "间隔天数" : "扣款日")
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 12)
+            if isInterval {
                 TextField("3", text: $model.intervalDaysText)
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
@@ -360,45 +309,42 @@ struct RecurringFormSheet: View {
                 Text("天一次")
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
-            }
-        } else {
-            HStack {
-                Text("扣款日")
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
-                Picker("每月扣款日", selection: $model.dayOfMonth) {
-                    ForEach(1...28, id: \.self) { day in
-                        Text(String(day) + " 日").tag(day)
+            } else if model.frequency == APIConstants.frequencyWeekly {
+                numberPicker("每周扣款日", selection: $model.dayOfWeek, count: 7) {
+                    "每" + RecurringFormModel.weekdayLabels[$0 - 1]
+                }
+            } else {
+                if model.frequency == APIConstants.frequencyYearly {
+                    numberPicker("每年扣款月份", selection: $model.monthOfYear, count: 12) {
+                        RecurringFormModel.monthLabels[$0 - 1]
                     }
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
+                // 月频与年频共用 1–28 日（避开各月天数差异）
+                numberPicker("扣款日", selection: $model.dayOfMonth, count: 28) { String($0) + " 日" }
             }
         }
     }
 
-    // MARK: - 起止日期（可选，可清除）
-
-    private var startBinding: Binding<Date> {
-        Binding(
-            get: { model.startDate.flatMap { LedgerDate.parse($0) } ?? Date() },
-            set: { model.startDate = LedgerDate.string(from: $0) }
-        )
+    /// 1…count 的整数菜单（星期 / 月份 / 扣款日共用）
+    private func numberPicker(_ title: String, selection: Binding<Int>, count: Int,
+                              label: @escaping (Int) -> String) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(1...count, id: \.self) { value in
+                Text(label(value)).tag(value)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
     }
 
+    // MARK: - 起止日期（可选，可清除）
+
     /// 起始日期可选范围：1900-01-01 … 9999-12-31（可补记历史、也可约定远期生效）
-    private var startDateBounds: ClosedRange<Date> {
+    private static let startDateBounds: ClosedRange<Date> = {
         let lower = LedgerDate.parse("1900-01-01") ?? Date.distantPast
         let upper = LedgerDate.parse("9999-12-31") ?? Date.distantFuture
         return lower...upper
-    }
-
-    private var endBinding: Binding<Date> {
-        Binding(
-            get: { model.endDate.flatMap { LedgerDate.parse($0) } ?? Date() },
-            set: { model.endDate = LedgerDate.string(from: $0) }
-        )
-    }
+    }()
 
     /// 截止日期下界：今天（编辑过期规则时保留原截止日期），上界 9999-12-31；max 保证 lower <= upper
     private var endDateRange: ClosedRange<Date> {
@@ -411,71 +357,37 @@ struct RecurringFormSheet: View {
         return lower...max(lower, upper)
     }
 
-    private var startDateRow: some View {
+    /// 「起始日期 / 截止日期」行：未设置时是「设置…」文字按钮；设置后是日期选择器 + 「清除」。
+    /// defaultText 给出点「设置」时写入的默认日期
+    private func optionalDateRow(_ title: String, value: Binding<String?>,
+                                 range: ClosedRange<Date>,
+                                 defaultText: @escaping () -> String) -> some View {
         HStack {
-            Text("起始日期")
+            Text(title)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 12)
-            if model.startDate != nil {
-                DatePicker("起始日期", selection: startBinding, in: startDateBounds,
-                           displayedComponents: .date)
+            if value.wrappedValue != nil {
+                DatePicker(title, selection: Binding(
+                    get: { value.wrappedValue.flatMap { LedgerDate.parse($0) } ?? Date() },
+                    set: { value.wrappedValue = LedgerDate.string(from: $0) }
+                ), in: range, displayedComponents: .date)
                     .labelsHidden()
-                Button {
-                    model.startDate = nil
-                } label: {
-                    Text("清除")
-                        .font(.footnote)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primary)
+                linkButton("清除") { value.wrappedValue = nil }
             } else {
-                Button {
-                    model.startDate = LedgerDate.today()
-                } label: {
-                    Text("设置起始日期")
-                        .font(.footnote)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primary)
+                linkButton("设置" + title) { value.wrappedValue = defaultText() }
             }
         }
     }
 
-    private var endDateRow: some View {
-        HStack {
-            Text("截止日期")
-                .foregroundStyle(Theme.text)
-            Spacer(minLength: 12)
-            if model.endDate != nil {
-                DatePicker("截止日期", selection: endBinding, in: endDateRange, displayedComponents: .date)
-                    .labelsHidden()
-                Button {
-                    model.endDate = nil
-                } label: {
-                    Text("清除")
-                        .font(.footnote)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primary)
-            } else {
-                Button {
-                    // 默认取今天与起始日期较晚者：起始日在未来时不立刻产生 start > end 倒挂
-                    model.endDate = RecurringFormModel.defaultEndDate(
-                        today: LedgerDate.today(),
-                        startDate: model.startDate
-                    )
-                } label: {
-                    Text("设置截止日期")
-                        .font(.footnote)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primary)
-            }
+    /// 行内文字按钮（44pt 热区）
+    private func linkButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote)
+                .frame(minHeight: 44)
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.primary)
     }
 
     // MARK: - 分类网格

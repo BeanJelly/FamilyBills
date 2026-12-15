@@ -159,20 +159,7 @@ import SwiftUI
                 entryID: entryID,
                 beforeID: more ? nextBeforeID : nil)
             guard request == generation else { return }
-            // 按 id 去重合并，保持出现顺序
-            var order: [String] = []
-            var byID: [String: HistoryItem] = [:]
-            if more {
-                for item in items where byID[item.id] == nil {
-                    order.append(item.id)
-                    byID[item.id] = item
-                }
-            }
-            for item in page.items where byID[item.id] == nil {
-                order.append(item.id)
-                byID[item.id] = item
-            }
-            items = order.compactMap { byID[$0] }
+            items = more ? OrderedPageMerger.merge(existing: items, incoming: page.items) : page.items
             nextBeforeID = page.nextBeforeId
             hasMore = page.hasMore
         } catch {

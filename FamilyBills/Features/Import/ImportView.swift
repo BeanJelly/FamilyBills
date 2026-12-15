@@ -47,14 +47,14 @@ struct ImportView: View {
         .confirmationDialog("导入 \(String(model.importableRows.count)) 条？", isPresented: $showConfirm,
                             titleVisibility: .visible) {
             Button("开始导入") {
-                Task { await model.run(app) }
+                model.startRun(app)
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text("将按预览的映射写入账本（付款人默认你自己，可导入后再编辑）。重复导入同一文件不会产生重复账目。")
         }
         .onDisappear {
-            model.aborted = true
+            model.cancelRunning()
         }
     }
 
@@ -67,20 +67,13 @@ struct ImportView: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                Button {
+                AsyncActionButton(
+                    title: "选择 CSV 文件",
+                    systemImage: "square.and.arrow.up",
+                    disabled: model.isParsing
+                ) {
                     showPicker = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("选择 CSV 文件")
-                            .font(.body.weight(.semibold))
-                    }
-                    .foregroundStyle(Theme.onPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.isParsing)
                 if model.isParsing {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -97,7 +90,7 @@ struct ImportView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            sectionHeader("导入历史账单", caption: "微信 / 支付宝 / 随手记·钱迹 / 本应用导出的 CSV")
+            SectionHeader(title: "导入历史账单", caption: "微信 / 支付宝 / 随手记·钱迹 / 本应用导出的 CSV")
         }
     }
 
@@ -182,28 +175,16 @@ struct ImportView: View {
     private var previewActions: some View {
         Section {
             HStack(alignment: .center, spacing: 12) {
-                Button {
+                AsyncActionButton(title: "换个文件", style: .secondary) {
                     model.reset()
-                } label: {
-                    Text("换个文件")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glass)
-                Button {
+                AsyncActionButton(
+                    title: "导入 \(String(model.importableRows.count)) 条",
+                    systemImage: "arrow.down.circle",
+                    disabled: model.importableRows.isEmpty
+                ) {
                     showConfirm = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle")
-                        Text("导入 \(String(model.importableRows.count)) 条")
-                            .font(.body.weight(.semibold))
-                    }
-                    .foregroundStyle(Theme.onPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.importableRows.isEmpty)
             }
         }
     }
@@ -244,32 +225,17 @@ struct ImportView: View {
                         systemImage: "arrow.clockwise",
                         style: .secondary
                     ) {
-                        Task { await model.retryFailed(app) }
+                        model.startRetryFailed(app)
                     }
                 }
                 HStack(alignment: .center, spacing: 12) {
-                    Button {
+                    AsyncActionButton(title: "再导一份", style: .secondary) {
                         model.reset()
-                    } label: {
-                        Text("再导一份")
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glass)
-                    Button {
+                    AsyncActionButton(title: "去账单看看", systemImage: "checkmark") {
                         app.router.goLedger()
                         app.router.popToRoot(.settings)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark")
-                            Text("去账单看看")
-                                .font(.body.weight(.semibold))
-                        }
-                        .foregroundStyle(Theme.onPrimary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
                 }
             }
             .padding(.vertical, 4)
@@ -294,12 +260,6 @@ struct ImportView: View {
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 5)
-    }
-
-    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
-
-    private func sectionHeader(_ title: String, caption: String) -> some View {
-        SectionHeader(title: title, caption: caption)
     }
 }
 

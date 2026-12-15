@@ -46,7 +46,7 @@ final class ReceivablesModel {
     private(set) var isLoadingMore = false
     private(set) var error = ""
     /// 至少成功加载过一次（revision 联动刷新只对已加载的列表生效）
-    private(set) var loaded = false
+    @ObservationIgnored private var loaded = false
 
     @ObservationIgnored private var generation = 0
 
@@ -370,9 +370,9 @@ final class ReceivablesModel {
         }
     }
 
-    /// 非默认筛选（进度 ≠ 未收齐 或 开了只看逾期）→「该筛选下没有事项」
+    /// 非默认筛选（类型 / 进度 ≠ 未收齐 / 开了只看逾期）→「该筛选下没有事项」
     private var emptyTitle: String {
-        if model.progressFilter == "open" && !model.overdueOnly {
+        if model.kindFilter.isEmpty && model.progressFilter == "open" && !model.overdueOnly {
             return "当前没有待收回的事项"
         }
         return "该筛选下没有事项"

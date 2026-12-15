@@ -4,13 +4,6 @@ import SwiftUI
 // 只显示 active 的规则；已完结的排在最后；立即记账 / 跳过本期 / 停用；
 // 日历计算（下次扣款日 / 还款进度 / 计划）全部走 RecurringMath，本页只做 UI。
 
-/// 金额紧凑展示（统一委托给 Money.compactFormatted）
-enum RecurringMoneyLabel {
-    static func compact(_ value: Decimal) -> String {
-        Money.compactFormatted(value)
-    }
-}
-
 /// 行快照：数据加载时一次算好（状态 / 下次扣款日 / 倒计时 / 进度），渲染零重算
 struct RecurringRowSnapshot: Identifiable {
     let item: Recurring
@@ -34,12 +27,15 @@ final class RecurringRulesModel {
     private(set) var busyRuleID: Int?
     var successTick = 0
     var errorTick = 0
+    /// 已加载到的 recurring 领域版本号：本页写操作后就地重载并同步它，页面不再为同一次变更重拉两遍
+    @ObservationIgnored private(set) var loadedRevision = -1
 
     @ObservationIgnored private var generation = 0
 
     @MainActor func load(_ app: AppModel) async {
         generation += 1
         let request = generation
+        let targetRevision = app.revisions.recurring
         isLoading = true
         loadError = ""
         defer {
@@ -51,6 +47,7 @@ final class RecurringRulesModel {
             let list = try await app.services.recurring.list()
             guard request == generation else { return }
             rebuildRows(list.filter { $0.active })
+            loadedRevision = targetRevision
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -79,6 +76,7 @@ final class RecurringRulesModel {
     }
 
     /// 立即记账：本期已到但未生成（如停机漏记）时补记一笔
+    /// 补记会新增账目并推进规则的下一期：账单页、通知提醒与「我的」计数都要跟着刷新
     @MainActor func generateNow(_ app: AppModel, _ item: Recurring) async {
         guard busyRuleID == nil else { return }
         busyRuleID = item.id
@@ -86,7 +84,7 @@ final class RecurringRulesModel {
         do {
             try await app.services.recurring.generateNow(id: item.id)
             app.usage.track(.recurringAdvance)
-            app.dataChanged(domains: .entriesAndAccounts)
+            app.dataChanged(domains: .entriesAccountsRecurring)
             await load(app)
             successTick += 1
             app.toast.success("已补记本期账目")
@@ -104,6 +102,8 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.skip(id: item.id)
+            // 下期扣款日变了：先广播再就地重载（订阅日历、到期提醒随之刷新）
+            app.dataChanged(domains: .recurring)
             await load(app)
             successTick += 1
             app.toast.success("本期已跳过")
@@ -121,6 +121,8 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.disable(id: item.id)
+            // 生效规则数变了：先广播再就地重载（订阅总览、「我的」周期账单计数随之刷新）
+            app.dataChanged(domains: .recurring)
             await load(app)
             successTick += 1
             app.toast.success("已停用")
@@ -204,7 +206,9 @@ struct RecurringSettingsView: View {
             // 分类预载（同 Web 端 onMounted loadCategories(true)，失败不打断本页）
             await app.session.loadCategories(force: true)
         }
-        .task(id: app.revision) {
+        .task(id: app.revisions.recurring) {
+            // 只补外部变更：本页自己的写操作已就地重载
+            guard model.loadedRevision != app.revisions.recurring else { return }
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)
@@ -282,59 +286,51 @@ struct RecurringSettingsView: View {
         }
         .padding(.vertical, 2)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            if row.status == .active {
-                Button {
-                    Task { await model.generateNow(app, item) }
-                } label: {
-                    Label("立即记账", systemImage: "bolt.fill")
-                }
-                .tint(Theme.primary)
-                .disabled(model.busyRuleID == item.id)
-                Button {
-                    skipTarget = item
-                } label: {
-                    Label("跳过本期", systemImage: "forward.end")
-                }
-                .tint(Theme.warning)
-                .disabled(model.busyRuleID == item.id)
-            }
+            dueActions(row, item: item)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button {
-                editingRule = item
-            } label: {
-                Label("编辑", systemImage: "pencil")
-            }
-            .tint(Theme.primary)
-            Button(role: .destructive) {
-                disableTarget = item
-            } label: {
-                Label("停用", systemImage: "stop.circle")
-            }
+            manageActions(item)
         }
         .contextMenu {
-            if row.status == .active {
-                Button {
-                    Task { await model.generateNow(app, item) }
-                } label: {
-                    Label("立即记账", systemImage: "bolt.fill")
-                }
-                Button {
-                    skipTarget = item
-                } label: {
-                    Label("跳过本期", systemImage: "forward.end")
-                }
-            }
+            dueActions(row, item: item)
+            manageActions(item)
+        }
+    }
+
+    /// 「立即记账 / 跳过本期」：左滑与长按菜单共用，仅生效中的规则可用
+    @ViewBuilder
+    private func dueActions(_ row: RecurringRowSnapshot, item: Recurring) -> some View {
+        if row.status == .active {
             Button {
-                editingRule = item
+                Task { await model.generateNow(app, item) }
             } label: {
-                Label("编辑", systemImage: "pencil")
+                Label("立即记账", systemImage: "bolt.fill")
             }
-            Button(role: .destructive) {
-                disableTarget = item
+            .tint(Theme.primary)
+            .disabled(model.busyRuleID == item.id)
+            Button {
+                skipTarget = item
             } label: {
-                Label("停用", systemImage: "stop.circle")
+                Label("跳过本期", systemImage: "forward.end")
             }
+            .tint(Theme.warning)
+            .disabled(model.busyRuleID == item.id)
+        }
+    }
+
+    /// 「编辑 / 停用」：右滑与长按菜单共用
+    @ViewBuilder
+    private func manageActions(_ item: Recurring) -> some View {
+        Button {
+            editingRule = item
+        } label: {
+            Label("编辑", systemImage: "pencil")
+        }
+        .tint(Theme.primary)
+        Button(role: .destructive) {
+            disableTarget = item
+        } label: {
+            Label("停用", systemImage: "stop.circle")
         }
     }
 
@@ -398,17 +394,9 @@ struct RecurringSettingsView: View {
             let days = row.daysUntil
             var emphasis = Text("")
             if days <= 3 {
-                let label: String
-                if days <= 0 {
-                    label = "今天"
-                } else if days == 1 {
-                    label = "明天"
-                } else {
-                    label = String(days) + " 天后"
-                }
-                emphasis = Text("（" + label + "）").bold().foregroundColor(Theme.primary)
+                emphasis = Text("（" + RecurringMath.countdownLabel(days) + "）").bold().foregroundColor(Theme.primary)
             } else if days <= 7 {
-                emphasis = Text("（" + String(days) + " 天后）").foregroundColor(Theme.textSecondary)
+                emphasis = Text("（" + RecurringMath.countdownLabel(days) + "）").foregroundColor(Theme.textSecondary)
             }
             duePart = Text("\(dot)\(Text("下次 " + row.nextDue).foregroundColor(Theme.textMuted))\(emphasis)")
         }
@@ -458,7 +446,7 @@ struct RecurringSettingsView: View {
                             tint: item.type == .income ? Theme.income : Theme.primary,
                             height: 6)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(paidVerb + " ¥" + RecurringMoneyLabel.compact(progress.paidAmount))
+                    Text(paidVerb + " ¥" + Money.compactFormatted(progress.paidAmount))
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.textHeading)
@@ -476,7 +464,7 @@ struct RecurringSettingsView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.textFaint)
                 }
-                Text(remainVerb + " ¥" + RecurringMoneyLabel.compact(progress.remainingAmount))
+                Text(remainVerb + " ¥" + Money.compactFormatted(progress.remainingAmount))
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)

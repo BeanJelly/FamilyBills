@@ -73,7 +73,6 @@ private struct DemoDayGroup: Identifiable {
                 .font(.caption)
                 .foregroundStyle(Theme.textMuted)
             MoneyText(totals.expense, font: .system(size: heroSize, weight: .semibold))
-                .foregroundStyle(Theme.textHeading)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             HStack(alignment: .center, spacing: 26) {
@@ -262,21 +261,10 @@ private struct DemoDayGroup: Identifiable {
 
     private var legend: some View {
         HStack(alignment: .center, spacing: 14) {
-            legendDot(color: Theme.income, label: "收入")
-            legendDot(color: Theme.primary, label: "支出")
+            ChartLegendDot(color: Theme.income, label: "收入")
+            ChartLegendDot(color: Theme.primary, label: "支出")
             Spacer(minLength: 12)
             Text("描边月为选中月")
-                .font(.caption2)
-                .foregroundStyle(Theme.textMuted)
-        }
-    }
-
-    private func legendDot(color: Color, label: String) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 3)
-                .fill(color)
-                .frame(width: 8, height: 8)
-            Text(label)
                 .font(.caption2)
                 .foregroundStyle(Theme.textMuted)
         }

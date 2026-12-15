@@ -126,17 +126,18 @@ struct ReportCardView: View {
 
     private var monthsCard: some View {
         let bars = normalizedMonths()
-        let maxExpense = max(bars.map(\.expense).max() ?? 0, 1)
+        let rawPeak = bars.map(\.expense).max() ?? 0
         return card {
             VStack(alignment: .leading, spacing: 12) {
                 cardHeader("月度节奏", "1–12 月支出对比")
                 HStack(alignment: .bottom, spacing: 5) {
                     ForEach(bars.indices, id: \.self) { index in
                         let expense = bars[index].expense
-                        let ratio = expense.doubleValue / maxExpense.doubleValue
+                        let ratio = rawPeak > 0 ? expense.doubleValue / rawPeak.doubleValue : 0
+                        let isPeak = rawPeak > 0 && expense == rawPeak
                         VStack(spacing: 3) {
                             RoundedRectangle(cornerRadius: 2.5)
-                                .fill(ratio >= 1 ? Theme.primary : Theme.primary.opacity(0.38))
+                                .fill(isPeak ? Theme.primary : Theme.primary.opacity(0.38))
                                 .frame(height: max(ratio * 60, expense > 0 ? 4 : 2))
                             Text(String(index + 1))
                                 .font(.caption2)

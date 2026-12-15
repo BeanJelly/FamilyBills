@@ -9,7 +9,7 @@ import SwiftUI
 final class BeneficiaryDetailModel {
     private(set) var items: [Entry] = []
     private(set) var total = 0
-    private(set) var page = 1
+    @ObservationIgnored private var page = 1
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
     private(set) var error = ""

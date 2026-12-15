@@ -15,14 +15,14 @@ import SwiftUI
     @State private var showBatchDeleteConfirm = false
     /// 后台 Tab 收到领域变更时仅打脏标记，切回账单 Tab 再刷新，避免后台无效请求
     @State private var needsRefreshWhenVisible = false
+    @State private var needsStatementsRefreshWhenVisible = false
 
     private var ledgerRevisionKey: String {
         String(app.revisions.entries) + ":"
             + String(app.revisions.accounts) + ":"
             + String(app.revisions.receivables) + ":"
             + String(app.revisions.categories) + ":"
-            + String(app.revisions.tags) + ":"
-            + String(app.revisions.statements)
+            + String(app.revisions.tags)
     }
 
     var body: some View {
@@ -40,6 +40,10 @@ import SwiftUI
                     needsRefreshWhenVisible = false
                     Task { await model.load(app, force: true) }
                 }
+                if needsStatementsRefreshWhenVisible {
+                    needsStatementsRefreshWhenVisible = false
+                    Task { await model.loadStatements(app) }
+                }
             }
             .task { await model.onAppear(app) }
             .onChange(of: model.queryKey) { _, _ in
@@ -53,10 +57,24 @@ import SwiftUI
                     needsRefreshWhenVisible = true
                 }
             }
+            .onChange(of: app.revisions.statements) { _, _ in
+                guard model.statementEnabled else { return }
+                if app.router.selectedTab == .ledger {
+                    Task { await model.loadStatements(app) }
+                } else {
+                    needsStatementsRefreshWhenVisible = true
+                }
+            }
             .onChange(of: app.router.selectedTab) { _, tab in
-                if tab == .ledger, needsRefreshWhenVisible {
-                    needsRefreshWhenVisible = false
-                    Task { await model.load(app, force: true) }
+                if tab == .ledger {
+                    if needsRefreshWhenVisible {
+                        needsRefreshWhenVisible = false
+                        Task { await model.load(app, force: true) }
+                    }
+                    if needsStatementsRefreshWhenVisible {
+                        needsStatementsRefreshWhenVisible = false
+                        Task { await model.loadStatements(app) }
+                    }
                 }
             }
             .onChange(of: app.resumeTick) { _, _ in
@@ -571,29 +589,7 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
-        .contextMenu {
-            Button {
-                handleRowTap(entry)
-            } label: {
-                Label("查看详情", systemImage: "doc.text.magnifyingglass")
-            }
-            if entry.businessKind == .normal {
-                Button {
-                    app.sheets.present(.editor(.editEntry(entry)))
-                } label: {
-                    Label("编辑", systemImage: "pencil")
-                }
-                Button {
-                    app.sheets.present(.editor(.copyEntry(EntrySeed(
-                        type: entry.type,
-                        amount: Money.plain(entry.amount),
-                        categoryID: entry.categoryId,
-                        note: entry.noteText))))
-                } label: {
-                    Label("再记一笔", systemImage: "plus.square.on.square")
-                }
-            }
-        }
+        .contextMenu { entryContextMenu(entry) }
         .listRowBackground(sectionPiece(isFirst: isFirst, isLast: isLast))
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden)
@@ -625,34 +621,36 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
-        // 金额排序平铺行与日分组行同款长按菜单：查看详情 / 编辑 / 再记一笔
-        .contextMenu {
-            Button {
-                handleRowTap(entry)
-            } label: {
-                Label("查看详情", systemImage: "doc.text.magnifyingglass")
-            }
-            if entry.businessKind == .normal {
-                Button {
-                    app.sheets.present(.editor(.editEntry(entry)))
-                } label: {
-                    Label("编辑", systemImage: "pencil")
-                }
-                Button {
-                    app.sheets.present(.editor(.copyEntry(EntrySeed(
-                        type: entry.type,
-                        amount: Money.plain(entry.amount),
-                        categoryID: entry.categoryId,
-                        note: entry.noteText))))
-                } label: {
-                    Label("再记一笔", systemImage: "plus.square.on.square")
-                }
-            }
-        }
+        .contextMenu { entryContextMenu(entry) }
         .padding(.horizontal, 14)
         .cardSurface()
         .listRowSeparator(.hidden)
         .listRowInsets(rowInsets)
+    }
+
+    @ViewBuilder
+    private func entryContextMenu(_ entry: Entry) -> some View {
+        Button {
+            handleRowTap(entry)
+        } label: {
+            Label("查看详情", systemImage: "doc.text.magnifyingglass")
+        }
+        if entry.businessKind == .normal {
+            Button {
+                app.sheets.present(.editor(.editEntry(entry)))
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            Button {
+                app.sheets.present(.editor(.copyEntry(EntrySeed(
+                    type: entry.type,
+                    amount: Money.plain(entry.amount),
+                    categoryID: entry.categoryId,
+                    note: entry.noteText))))
+            } label: {
+                Label("再记一笔", systemImage: "plus.square.on.square")
+            }
+        }
     }
 
     /// 管理模式点击切换选中；否则打开账目详情（B3 提供 EntryDetailSheet）
@@ -1081,33 +1079,14 @@ import SwiftUI
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 12) {
-                    Button("取消") {
-                        dismiss()
-                    }
-                    .buttonStyle(.glass)
-                    Button {
-                        showConfirm = true
-                    } label: {
-                        if model.isBatchBusy {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Text("改 \(String(model.selectedIDs.count)) 笔分类")
-                        }
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(selection == nil || model.isBatchBusy)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
-                // 内容会从按钮栏下面滚过：实底铺到屏幕底边，顶部一条细线
-                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Theme.borderLight)
-                        .frame(height: 1)
-                }
+                SheetActionBar(
+                    cancelTitle: "取消",
+                    saveTitle: "改 \(String(model.selectedIDs.count)) 笔分类",
+                    isSaving: model.isBatchBusy,
+                    isSaveDisabled: selection == nil,
+                    onCancel: { dismiss() },
+                    onSave: { showConfirm = true }
+                )
             }
         }
         .presentationDetents([.medium, .large])

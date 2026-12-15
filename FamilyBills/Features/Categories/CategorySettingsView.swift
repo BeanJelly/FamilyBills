@@ -9,21 +9,30 @@ import SwiftUI
 @Observable
 final class CategoriesModel {
     var isLoading = false
+    private(set) var isDeleting = false
     var loadError = ""
     /// 有缓存可展示、但本次刷新失败（保留旧值）时的提示
     var refreshError = ""
     var successTick = 0
     var errorTick = 0
+    @ObservationIgnored private var gate = GenerationGate()
 
     @MainActor func load(_ app: AppModel) async {
+        let token = gate.next()
         isLoading = true
         loadError = ""
         refreshError = ""
-        defer { isLoading = false }
+        defer {
+            if gate.isCurrent(token) {
+                isLoading = false
+            }
+        }
         do {
             let list = try await app.services.entries.categories()
+            guard gate.isCurrent(token) else { return }
             app.session.setCategories(list)
         } catch {
+            guard gate.isCurrent(token) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             if app.session.categories.isEmpty {
                 loadError = APIError.message(error)
@@ -36,10 +45,13 @@ final class CategoriesModel {
 
     /// 静默刷新分类列表（删除后调用；失败保留旧值 + 提示，不吞掉删除成功）
     @MainActor func refreshQuietly(_ app: AppModel) async {
+        let token = gate.next()
         do {
             let list = try await app.services.entries.categories()
+            guard gate.isCurrent(token) else { return }
             app.session.setCategories(list)
         } catch {
+            guard gate.isCurrent(token) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             refreshError = "分类列表刷新失败，稍后重新进入本页即可恢复"
             errorTick += 1
@@ -48,6 +60,9 @@ final class CategoriesModel {
 
     /// 删除自定义分类；CATEGORY_IN_USE → 专用提示
     @MainActor func remove(_ app: AppModel, _ category: Category) async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await app.services.entries.deleteCategory(id: category.id)
             successTick += 1

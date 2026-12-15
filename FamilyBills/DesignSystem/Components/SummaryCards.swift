@@ -26,11 +26,10 @@ import SwiftUI
                 .fill(Theme.onHero.opacity(0.16))
                 .frame(height: 1)
             HStack(alignment: .top, spacing: 16) {
-                smallColumn(label: incomeLabel, showMinus: false,
-                            value: totals?.income, negative: false)
+                smallColumn(label: incomeLabel, showMinus: false, value: totals?.income)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 smallColumn(label: "结余", showMinus: balanceIsNegative,
-                            value: totals.map { $0.balance.absolute }, negative: balanceIsNegative)
+                            value: totals.map { $0.balance.absolute })
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -75,8 +74,7 @@ import SwiftUI
 
     // MARK: - 下层：收入 / 结余（等宽两列，加载占位与大金额下都稳定对齐）
 
-    private func smallColumn(label: String, showMinus: Bool,
-                             value: Decimal?, negative: Bool) -> some View {
+    private func smallColumn(label: String, showMinus: Bool, value: Decimal?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption)
@@ -84,21 +82,16 @@ import SwiftUI
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 if showMinus {
                     // 负号就用一个减号字符（品牌渐变卡上不用危险色徽标，太重）
-                    Text("−").foregroundColor(amountColor(negative))
+                    Text("−").foregroundColor(Theme.onHero)
                 }
-                Text("¥").foregroundColor(amountColor(negative).opacity(0.8))
+                Text("¥").foregroundColor(Theme.onHero.opacity(0.8))
                 AnimatedMoneyText(value: value, font: .body)
-                    .foregroundColor(amountColor(negative))
+                    .foregroundColor(Theme.onHero)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
             .redacted(reason: pending ? .placeholder : [])
         }
-    }
-
-    /// 卡面上的金额一律 onHero（纯白，深浅色下都与沉稳翡翠渐变有足够对比度）
-    private func amountColor(_ negative: Bool) -> Color {
-        Theme.onHero
     }
 
 }

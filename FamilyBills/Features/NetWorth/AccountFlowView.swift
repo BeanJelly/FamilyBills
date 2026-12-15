@@ -64,6 +64,11 @@ final class AccountFlowModel {
         return (account.balance < 0 ? "当前欠款" : "当前余额") + " ¥" + Money.format(account.balance.absolute)
     }
 
+    /// 首帧 .task 尚未启动或正在加载目标月份时均保持骨架态，避免首帧闪现空态文案
+    var isPending: Bool {
+        (isLoading || loadedMonth != month) && loadError.isEmpty && dayGroups.isEmpty
+    }
+
     /// refreshAccount：下拉刷新时顺带重取账户余额（平时只在首次进页取一次）
     func load(_ app: AppModel, refreshAccount: Bool = false) async {
         generation += 1
@@ -84,18 +89,11 @@ final class AccountFlowModel {
             }
         }
         do {
-            if account == nil || refreshAccount {
-                let list = try await app.services.accounts.list()
-                guard request == generation else { return }
-                account = list.first { $0.id == accountID }
-                if account == nil {
-                    loadError = "账户不存在或已被删除"
-                    return
-                }
-            }
+            let needAccount = account == nil || refreshAccount
             let range = LedgerDate.monthRange(month)
-            // 两个请求并发。不用 Swift 的并发绑定（async-let）：它的子任务是 @Sendable 非隔离闭包，捕获不了 MainActor 隔离的 app；
-            // Task { } 继承当前的主线程隔离，请求挂起在网络 await 上，两个请求仍是并行的。
+            let accountsTask: Task<[Account], any Error>? = needAccount
+                ? Task { try await app.services.accounts.list() }
+                : nil
             let entryTask = Task {
                 try await app.services.entries.list(
                     EntryListQuery(start: range.start, end: range.end, accountId: accountID, size: 100)
@@ -107,8 +105,18 @@ final class AccountFlowModel {
                 )
             }
             defer {
+                accountsTask?.cancel()
                 entryTask.cancel()
                 transferTask.cancel()
+            }
+            if let accountsTask {
+                let list = try await accountsTask.value
+                guard request == generation else { return }
+                account = list.first { $0.id == accountID }
+                if account == nil {
+                    loadError = "账户不存在或已被删除"
+                    return
+                }
             }
             let entries = try await entryTask.value
             let transfers = try await transferTask.value
@@ -124,26 +132,29 @@ final class AccountFlowModel {
     private func apply(entries: EntriesPage, transfers: TransferPage) {
         loadedMonth = month
         entryTotals = entries.totals
-        // 转账方向按本账户视角：转入 +、转出 −（转出实际扣减 = amount + fee）
-        transferIn = transfers.items
-            .filter { $0.inAccountId == accountID }
-            .reduce(0) { $0 + $1.amount }
-        transferOut = transfers.items
-            .filter { $0.outAccountId == accountID }
-            .reduce(0) { $0 + $1.amount + ($1.feeAmount ?? 0) }
         isTruncated = entries.total > entries.items.count || transfers.total > transfers.items.count
+
+        var sumIn = Decimal(0)
+        var sumOut = Decimal(0)
+        func formatSub(_ base: String, time: String) -> String {
+            guard !time.isEmpty else { return base }
+            let formatted = LedgerDate.timeLabel(time)
+            return formatted.isEmpty ? base : base + " · " + formatted
+        }
 
         var rows: [FlowRow] = entries.items.map { entry in
             let joined = [entry.note, entry.memberNickname]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
+            let baseSub = joined.isEmpty ? (entry.type == .expense ? "日常支出" : "一份收入") : joined
+            let time = entry.occurredTime ?? ""
             return FlowRow(
                 key: "e\(entry.id)",
                 date: entry.occurredOn,
-                time: entry.occurredTime ?? "",
+                time: time,
                 label: entry.categoryName,
-                sub: joined.isEmpty ? (entry.type == .expense ? "日常支出" : "一份收入") : joined,
+                sub: formatSub(baseSub, time: time),
                 icon: entry.categoryIcon,
                 color: entry.categoryColor,
                 amount: entry.amount,
@@ -151,26 +162,32 @@ final class AccountFlowModel {
                 isTransfer: false
             )
         }
-        rows.append(contentsOf: transfers.items.map { transfer in
+        for transfer in transfers.items {
+            let isIn = transfer.inAccountId == accountID
             let isOut = transfer.outAccountId == accountID
+            if isIn { sumIn += transfer.amount }
+            if isOut { sumOut += transfer.amount + (transfer.feeAmount ?? 0) }
             let joined = [transfer.note, transfer.memberNickname]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             let fallback = (isOut && transfer.feeAmount != nil) ? "含手续费" : "账户间转账"
-            return FlowRow(
+            let time = transfer.occurredTime ?? ""
+            rows.append(FlowRow(
                 key: "t\(transfer.id)",
                 date: transfer.occurredOn,
-                time: transfer.occurredTime ?? "",
+                time: time,
                 label: isOut ? "转至 " + transfer.inAccountName : "来自 " + transfer.outAccountName,
-                sub: joined.isEmpty ? fallback : joined,
+                sub: formatSub(joined.isEmpty ? fallback : joined, time: time),
                 icon: nil,
                 color: nil,
                 amount: isOut ? transfer.amount + (transfer.feeAmount ?? 0) : transfer.amount,
-                positive: transfer.inAccountId == accountID,
+                positive: isIn,
                 isTransfer: true
-            )
-        })
+            ))
+        }
+        transferIn = sumIn
+        transferOut = sumOut
         // 日期倒序、同日按时刻倒序
         rows.sort { lhs, rhs in
             if lhs.date != rhs.date {
@@ -221,7 +238,7 @@ struct AccountFlowView: View {
                     AsyncStateView(kind: .error, title: "流水还没加载出来", message: model.loadError,
                                    actionTitle: "重新加载",
                                    action: { Task { await model.load(app) } })
-                } else if model.isLoading && model.dayGroups.isEmpty {
+                } else if model.isPending {
                     SkeletonListView(rows: 5)
                         .cardSurface()
                 } else if model.dayGroups.isEmpty {
@@ -389,7 +406,7 @@ struct AccountFlowView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(Theme.textHeading)
                     .lineLimit(1)
-                Text(rowSub(row))
+                Text(row.sub)
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
@@ -432,12 +449,5 @@ struct AccountFlowView: View {
                     )
             }
         }
-    }
-
-    private func rowSub(_ row: FlowRow) -> String {
-        if row.time.isEmpty {
-            return row.sub
-        }
-        return row.sub + " · " + LedgerDate.timeLabel(row.time)
     }
 }

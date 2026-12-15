@@ -204,24 +204,13 @@ import UIKit
     }
 
     private var submitButton: some View {
-        Button {
+        AsyncActionButton(
+            title: busy ? "正在登录…" : "进入小家账本",
+            busy: busy,
+            disabled: username.isEmpty || password.isEmpty
+        ) {
             Task { await submit() }
-        } label: {
-            HStack(spacing: 8) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(busy ? "正在登录…" : "进入小家账本")
-                    .font(.body.weight(.semibold))
-            }
-            .foregroundStyle(Theme.onPrimary)
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(busy || username.isEmpty || password.isEmpty)
     }
 
     private var helpFooter: some View {
@@ -235,18 +224,12 @@ import UIKit
                 .foregroundStyle(Theme.primary)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-                helpLink("先看看使用帮助") {
-                    onHelp?()
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            } else {
-                helpLink("先看看使用帮助") {
-                    onHelp?()
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
             }
+            helpLink("先看看使用帮助") {
+                onHelp?()
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .font(.footnote)
         .foregroundStyle(Theme.textMuted)

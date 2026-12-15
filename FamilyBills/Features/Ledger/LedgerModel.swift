@@ -114,7 +114,6 @@ final class LedgerModel {
     // —— 月度对账单 ——
     private(set) var statementRows: [StatementRow] = []
     private(set) var statementEnabled = false
-    private(set) var statementConfirmEnabled = false
 
     // —— 导出 ——
     private(set) var isExporting = false
@@ -132,6 +131,8 @@ final class LedgerModel {
     @ObservationIgnored private var loadingKey = ""
     /// 批量写入 items + result 期间暂缓 didSet，避免每次加载重建两次 dayGroups
     @ObservationIgnored private var isApplyingPage = false
+    @ObservationIgnored private var accountOptionsRevision = -1
+    @ObservationIgnored private var tagOptionsRevision = -1
 
     init() {
         let current = LedgerDate.currentMonth()
@@ -465,10 +466,9 @@ final class LedgerModel {
         let featuresTask = Task {
             if let features = try? await app.features.get() {
                 statementEnabled = features.statement.read
-                statementConfirmEnabled = features.statement.confirm
             }
             await consumeStatementRequest(app)
-            if statementStripVisible(app), statementRows.isEmpty {
+            if statementEnabled, !app.demo, statementRows.isEmpty {
                 await loadStatements(app)
             }
         }
@@ -516,7 +516,7 @@ final class LedgerModel {
         let min = amountMinDraft.trimmingCharacters(in: .whitespaces)
         let max = amountMaxDraft.trimmingCharacters(in: .whitespaces)
         func valid(_ value: String) -> Bool {
-            value.isEmpty || value.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil
+            value.isEmpty || (!value.hasPrefix("-") && Money.isDecimalText(value))
         }
         if !valid(min) || !valid(max) {
             errorTick += 1
@@ -677,6 +677,14 @@ final class LedgerModel {
         do {
             let file = try await app.services.entries.export(listQuery(page: 1), format: format)
             let url = try await file.writeToTempInBackground()
+            if Task.isCancelled {
+                StorageProtection.removeTemporaryFile(url)
+                app.toast.show("已取消导出")
+                return
+            }
+            if let oldURL = exportedFile?.url, oldURL != url {
+                StorageProtection.removeTemporaryFile(oldURL)
+            }
             exportedFile = ExportedFileItem(fileName: file.fileName, url: url)
             app.usage.track(.exportFile)
         } catch {
@@ -825,12 +833,29 @@ final class LedgerModel {
     // MARK: - 筛选选项懒加载（筛选面板首次展开时）
 
     @MainActor func loadFilterOptions(_ app: AppModel) async {
-        if accountOptions.isEmpty {
-            let options = (try? await app.services.accounts.options()) ?? []
-            accountOptions = options.filter { !$0.archived }
+        let needAccounts = accountOptions.isEmpty || accountOptionsRevision != app.revisions.accounts
+        let needTags = tagOptions.isEmpty || tagOptionsRevision != app.revisions.tags
+        guard needAccounts || needTags else { return }
+
+        let targetAccountRev = app.revisions.accounts
+        let targetTagRev = app.revisions.tags
+        let accountsTask: Task<[AccountOption]?, Never>? = needAccounts
+            ? Task { try? await app.services.accounts.options() }
+            : nil
+        let tagsTask: Task<[TagOption]?, Never>? = needTags
+            ? Task { try? await app.services.entries.tags() }
+            : nil
+        defer {
+            accountsTask?.cancel()
+            tagsTask?.cancel()
         }
-        if tagOptions.isEmpty {
-            tagOptions = (try? await app.services.entries.tags()) ?? []
+        if let accountsTask, let options = await accountsTask.value {
+            accountOptions = options.filter { !$0.archived }
+            accountOptionsRevision = targetAccountRev
+        }
+        if let tagsTask, let tags = await tagsTask.value {
+            tagOptions = tags
+            tagOptionsRevision = targetTagRev
         }
     }
 }

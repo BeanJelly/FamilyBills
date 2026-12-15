@@ -477,18 +477,13 @@ final class ReceivableEditorModel {
     }
 
     private var submitButton: some View {
-        Button {
+        AsyncActionButton(title: model.submitTitle, busy: model.submitting) {
             Task {
                 if await model.submit(app, force: false) {
                     finish()
                 }
             }
-        } label: {
-            Text(model.submitTitle)
-                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .disabled(model.submitting)
     }
 
     // MARK: - 关闭

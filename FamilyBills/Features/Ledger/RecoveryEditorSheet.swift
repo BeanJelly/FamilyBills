@@ -57,8 +57,14 @@ final class RecoveryEditorModel {
         note = ""
         formError = ""
         requestID = UUID().uuidString.lowercased()
-        await loadSettlement(app)
-        await loadAccounts(app)
+        let settlementTask = Task { await loadSettlement(app) }
+        let accountsTask = Task { await loadAccounts(app) }
+        defer {
+            settlementTask.cancel()
+            accountsTask.cancel()
+        }
+        await settlementTask.value
+        await accountsTask.value
     }
 
     @MainActor func loadSettlement(_ app: AppModel) async {
@@ -92,7 +98,7 @@ final class RecoveryEditorModel {
             formError = "请输入退款金额"
             return
         }
-        if trimmed.range(of: "^\\d+(\\.\\d{1,2})?$", options: .regularExpression) == nil {
+        if !Money.isValidAmount(trimmed) {
             formError = "金额最多两位小数"
             return
         }
@@ -383,21 +389,13 @@ final class RecoveryEditorModel {
     }
 
     private var submitButton: some View {
-        Button {
+        AsyncActionButton(
+            title: model.submitting ? "正在保存…" : "保存退款",
+            busy: model.submitting,
+            disabled: model.settlementLoading
+        ) {
             Task { await model.submit(app, force: false) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.submitting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(model.submitting ? "正在保存…" : "保存退款")
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .disabled(model.submitting || model.settlementLoading)
     }
 
     // MARK: - 已登记退款列表

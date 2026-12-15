@@ -121,7 +121,7 @@ final class ChatStore {
     var draft = ""
     private(set) var attachmentDrafts: [AttachmentDraft] = []
     private(set) var attachmentsEnabled = false
-    var open = false
+    @ObservationIgnored var open = false
     private(set) var isLoading = false
     private(set) var isLoadingOlder = false
     private(set) var isLoadingNewer = false
@@ -300,6 +300,7 @@ final class ChatStore {
         unread = 0
         connection = .connecting
         clearError()
+        ChatImageThumbnail.clearCache()
     }
 
     /// 回到前台：重连、重新调度轮询并同步
@@ -461,6 +462,7 @@ final class ChatStore {
                 }
             } catch {
                 guard rev == generation else { return }
+                if (error as? APIError)?.isCancelled == true { return }
                 setSyncError(APIError.message(error))
                 if (error as? APIError)?.code == "CHAT_IDENTITY_CHANGED" {
                     Task { [weak self] in
@@ -520,6 +522,7 @@ final class ChatStore {
                 }
             }
         } catch {
+            if (error as? APIError)?.isCancelled == true { return }
             if rev == generation {
                 setSyncError(APIError.message(error))
             }
@@ -544,6 +547,7 @@ final class ChatStore {
             merge(page.items, direction: .older)
             hasOlder = page.hasMore
         } catch {
+            if (error as? APIError)?.isCancelled == true { return }
             if rev == generation {
                 setSyncError(APIError.message(error))
             }
@@ -585,6 +589,7 @@ final class ChatStore {
             hasNewer = page.hasMore
             loaded = true
         } catch {
+            if (error as? APIError)?.isCancelled == true { return }
             if rev == generation {
                 setSyncError(APIError.message(error))
             }

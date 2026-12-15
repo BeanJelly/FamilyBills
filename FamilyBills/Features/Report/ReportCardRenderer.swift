@@ -26,7 +26,7 @@ enum ReportCardRenderer {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("小家账本_\(String(year))年度账单.png")
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: StorageProtection.strictTemporaryWriteOptions)
         } catch {
             return nil
         }

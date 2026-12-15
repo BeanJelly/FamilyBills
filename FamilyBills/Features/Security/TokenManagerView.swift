@@ -84,9 +84,10 @@ final class TokenManagerModel {
         defer { revokingID = nil }
         do {
             try await app.services.tokens.revoke(id: token.id)
+            // 就地移除即可（同通行密钥删除）：不再整表重拉
+            tokens.removeAll { $0.id == token.id }
             app.toast.success("已撤销")
             successTick += 1
-            await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)

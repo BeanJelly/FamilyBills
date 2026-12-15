@@ -229,7 +229,8 @@ import SwiftUI
         chatDownloadError = ""
         do {
             let file = try await app.services.chat.downloadAttachment(id: attachment.id, user: user)
-            downloadedURL = try await file.writeToTempInBackground()
+            downloadedURL = try await file.writeToTempInBackground(
+                prefix: String(attachment.id.prefix(8)))
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 chatDownloadError = APIError.message(error)

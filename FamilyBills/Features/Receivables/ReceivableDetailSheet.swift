@@ -10,11 +10,10 @@ import SwiftUI
 @Observable
 final class ReceivableDetailModel {
     private(set) var detail: ReceivableView?
-    private(set) var loading = false
     /// 取消 / 恢复进行中（期间禁止重复操作与关闭）
     private(set) var acting = false
     /// 首次打开因真实错误失败（被取消不算）→ 调用方据此决定是否关弹层
-    private(set) var openFailed = false
+    @ObservationIgnored private(set) var openFailed = false
     /// 本地嵌套呈现的编辑器（登记到账 / 调整约定）
     var editorContext: ReceivableEditorContext?
     var confirmCancel = false
@@ -24,9 +23,7 @@ final class ReceivableDetailModel {
 
     /// 首次打开拉取详情；失败提示并让调用方关闭弹层
     @MainActor func open(_ app: AppModel, id: Int) async -> Bool {
-        loading = true
         openFailed = false
-        defer { loading = false }
         do {
             detail = try await app.services.settlement.receivable(id: id)
             return true
@@ -147,6 +144,10 @@ final class ReceivableDetailModel {
             // 功能开关与详情并发；被取消（弹层正在消失）不触发兜底关闭
             let featuresTask = Task { try await app.features.get() }
             let openTask = Task { await model.open(app, id: item.id) }
+            defer {
+                featuresTask.cancel()
+                openTask.cancel()
+            }
             _ = try? await featuresTask.value
             let opened = await openTask.value
             if !opened && model.openFailed {
@@ -332,60 +333,58 @@ final class ReceivableDetailModel {
         VStack(alignment: .leading, spacing: 10) {
             if detail.active {
                 if canOperate {
-                    prominentActionButton("登记到账", systemImage: "plus",
-                                          disabled: detail.progress == APIConstants.progressSettled
-                                              || model.acting) {
-                        openEditor(.receipt)
-                    }
+                    AsyncActionButton(
+                        title: "登记到账",
+                        systemImage: "plus",
+                        style: .primary,
+                        busy: model.acting,
+                        disabled: detail.progress == APIConstants.progressSettled || model.acting,
+                        action: { openEditor(.receipt) }
+                    )
                 }
                 HStack(alignment: .center, spacing: 10) {
                     if canOperate {
-                        secondaryActionButton("调整约定", systemImage: "pencil",
-                                              foreground: Theme.text, disabled: model.acting) {
-                            openEditor(.edit)
-                        }
+                        AsyncActionButton(
+                            title: "调整约定",
+                            systemImage: "pencil",
+                            style: .secondary,
+                            busy: model.acting,
+                            disabled: model.acting,
+                            action: { openEditor(.edit) }
+                        )
                     }
-                    secondaryActionButton("取消事项", systemImage: "xmark.circle",
-                                          foreground: Theme.danger, disabled: model.acting) {
-                        model.confirmCancel = true
-                    }
+                    AsyncActionButton(
+                        title: "取消事项",
+                        systemImage: "xmark.circle",
+                        style: .destructive,
+                        busy: model.acting,
+                        disabled: model.acting,
+                        action: { model.confirmCancel = true }
+                    )
                 }
             } else {
-                secondaryActionButton("恢复事项", systemImage: "checkmark.circle",
-                                      foreground: Theme.text, disabled: model.acting) {
-                    Task { await model.restore(app) }
-                }
+                AsyncActionButton(
+                    title: "恢复事项",
+                    systemImage: "checkmark.circle",
+                    style: .secondary,
+                    busy: model.acting,
+                    disabled: model.acting,
+                    action: { Task { await model.restore(app) } }
+                )
             }
-            secondaryActionButton("历史", systemImage: "clock.arrow.circlepath",
-                                  foreground: Theme.text, disabled: model.acting) {
-                showHistory = true
-            }
+            AsyncActionButton(
+                title: "历史",
+                systemImage: "clock.arrow.circlepath",
+                style: .secondary,
+                busy: model.acting,
+                disabled: model.acting,
+                action: { showHistory = true }
+            )
         }
     }
 
     private func openEditor(_ mode: ReceivableEditorContext.Mode) {
         guard let detail = model.detail else { return }
         model.editorContext = ReceivableEditorContext(mode: mode, source: nil, receivable: detail)
-    }
-
-    /// 主操作：统一复用 DesignSystem AsyncActionButton
-    private func prominentActionButton(_ title: String, systemImage: String,
-                                       disabled: Bool,
-                                       action: @escaping () -> Void) -> some View {
-        AsyncActionButton(title: title, systemImage: systemImage,
-                          style: .primary, busy: model.acting, disabled: disabled, action: action)
-    }
-
-    /// 次操作：常规或危险红（统一复用 DesignSystem AsyncActionButton）
-    private func secondaryActionButton(_ title: String, systemImage: String, foreground: Color,
-                                       disabled: Bool,
-                                       action: @escaping () -> Void) -> some View {
-        AsyncActionButton(
-            title: title,
-            systemImage: systemImage,
-            style: foreground == Theme.danger ? .destructive : .secondary,
-            busy: model.acting,
-            disabled: disabled,
-            action: action)
     }
 }

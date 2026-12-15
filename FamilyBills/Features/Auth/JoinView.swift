@@ -238,24 +238,9 @@ import SwiftUI
                 .foregroundStyle(Theme.danger)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Button {
+        AsyncActionButton(title: busy ? "正在加入…" : "加入我们的家", busy: busy) {
             Task { await join() }
-        } label: {
-            HStack(spacing: 8) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(busy ? "正在加入…" : "加入我们的家")
-                    .font(.body.weight(.semibold))
-            }
-            .foregroundStyle(Theme.onPrimary)
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(busy)
     }
 
     private func joinField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
@@ -318,15 +303,16 @@ import SwiftUI
 
     private func loadInvitation() async {
         loading = true
+        defer { loading = false }
         unavailable = ""
         do {
             preview = try await app.services.auth.invitationPreview(token: token)
         } catch {
             let apiError = error as? APIError
+            if apiError?.isCancelled == true { return }
             unavailable = APIError.message(error)
             retryable = apiError?.status != 410
         }
-        loading = false
     }
 
     /// 未登录：创建新账号加入
@@ -355,8 +341,8 @@ import SwiftUI
         defer { busy = false }
         do {
             let session = try await app.services.auth.join(token: token, input: JoinRequest(
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                nickname: nickname.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: trimmedUsername,
+                nickname: trimmedNickname,
                 password: password,
                 device: AppConfig.loginDevice
             ))

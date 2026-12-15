@@ -130,13 +130,15 @@ final class ReportModel {
     }
 
     func load(_ app: AppModel) async {
-        hasAttemptedLoad = true
         let token = loadGate.next()
         isLoading = true
         loadError = ""
         defer {
             if loadGate.isCurrent(token) {
                 isLoading = false
+                if !Task.isCancelled {
+                    hasAttemptedLoad = true
+                }
             }
         }
         do {
@@ -179,6 +181,9 @@ final class ReportModel {
         isSharing = true
         defer { isSharing = false }
         if let url = await ReportCardRenderer.render(report: report, year: year) {
+            if let oldURL = sharedFile?.url, oldURL != url {
+                StorageProtection.removeTemporaryFile(oldURL)
+            }
             sharedFile = ReportShareFile(fileName: "小家账本_\(String(year))年度账单.png", url: url)
             shareTick += 1
         } else {
@@ -211,9 +216,9 @@ final class ReportModel {
             ReportMonthBar(month: month, expense: byMonth[month]?.expense ?? 0)
         }
         monthBars = bars
-        let peak = max(bars.map(\.expense).max() ?? 0, 1)
-        maxMonthExpense = peak
-        topMonth = bars.first(where: { $0.expense == peak })
+        let rawPeak = bars.map(\.expense).max() ?? 0
+        maxMonthExpense = rawPeak
+        topMonth = rawPeak > 0 ? bars.first(where: { $0.expense == rawPeak }) : nil
 
         var rowByMonth: [Int: StatementRow] = [:]
         for row in statements {

@@ -5,7 +5,6 @@ import SwiftUI
 @MainActor
 struct WeightSettingsView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = WeightsModel()
     /// 待确认删除的本人记录（确认 Sheet）
     @State private var deleting: WeightItem?
@@ -59,6 +58,7 @@ struct WeightSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.weight.title)
         .navigationBarTitleDisplayMode(.inline)
+        // 缓存预填放在 onAppear 同步执行：.task 要到首帧之后才启动，否则会先闪一帧骨架
         .onAppear {
             model.hydrateFromCache(app)
         }
@@ -144,26 +144,18 @@ struct WeightSettingsView: View {
     }
 
     /// 起始 / 当前 / 体脂：三列等宽网格，每列是「小标题在上、数值在下」，各列上下对齐
-    @ViewBuilder
     private func numsRow(_ summary: WeightMemberSummary) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 12) {
-                metricCell("起始", value: Money.compact(summary.start))
-                metricCell("当前", value: Money.compact(summary.current),
-                           detail: String(summary.currentOn.suffix(5)))
-                fatCell(summary)
-            }
-        } else {
-            HStack(alignment: .top, spacing: 12) {
-                metricCell("起始", value: Money.compact(summary.start))
-                metricCell("当前", value: Money.compact(summary.current),
-                           detail: String(summary.currentOn.suffix(5)))
-                fatCell(summary)
-            }
+        AdaptiveHStack(alignment: .top, spacing: 12) {
+            metricCell("起始", value: Money.compact(summary.start))
+            metricCell("当前", value: Money.compact(summary.current),
+                       detail: String(summary.currentOn.suffix(5)))
+            fatCell(summary)
         }
     }
 
-    private func metricCell(_ title: String, value: String, detail: String? = nil) -> some View {
+    /// 指标格：小标题 + 数值（隐私模式打码）+ 可选的补充说明
+    private func metricCell(_ title: String, value: String, detail: String? = nil,
+                            detailTint: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption)
@@ -179,7 +171,7 @@ struct WeightSettingsView: View {
                     Text(detail)
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(Theme.textMuted)
+                        .foregroundStyle(detailTint ?? Theme.textMuted)
                         .lineLimit(1)
                 }
             }
@@ -191,26 +183,8 @@ struct WeightSettingsView: View {
     @ViewBuilder
     private func fatCell(_ summary: WeightMemberSummary) -> some View {
         if let fat = summary.fat {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("体脂")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textMuted)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(Money.compact(fat) + "%").privacyRedacted()
-                        .font(.title3.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textHeading)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    if let band = summary.fatBand {
-                        Text(band.label)
-                            .font(.caption2)
-                            .foregroundStyle(band.color)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            metricCell("体脂", value: Money.compact(fat) + "%",
+                       detail: summary.fatBand?.label, detailTint: summary.fatBand?.color)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)

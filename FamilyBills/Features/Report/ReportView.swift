@@ -10,7 +10,7 @@ struct ReportView: View {
 
     private var reportRevisionKey: String {
         String(app.revisions.entries) + ":"
-            + String(app.revisions.accounts) + ":"
+            + String(app.revisions.categories) + ":"
             + String(app.revisions.statements) + ":"
             + String(app.revisions.receivables)
     }

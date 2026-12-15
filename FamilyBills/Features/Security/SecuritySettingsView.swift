@@ -86,11 +86,11 @@ final class SecurityModel {
 
     // MARK: - 通行密钥
 
-    /// 列表失败不打断其余设置（同 Web 端 catch）
     /// 设备是否设置了锁屏密码。没设的话系统验证无从谈起（unlock 会直接放行），
     /// 应用锁等于没锁，开关要禁用。回前台时经 refreshDeviceAuth() 重查。
     private(set) var deviceAuthAvailable = true
 
+    /// 通行密钥列表；失败不打断其余设置（同 Web 端 catch），顺带复查锁屏密码状态
     @MainActor func loadPasskeys(_ app: AppModel) async {
         refreshDeviceAuth()
         if let list = try? await app.services.auth.listPasskeys() {
@@ -201,6 +201,11 @@ final class SecurityModel {
                 message += "、备注有改动视为同一笔 \(String(result.skippedFuzzy))"
             }
             app.usage.track(.backupImport)
+            // 备份会覆盖预算、可能带回新的自定义分类：先作废再重取会话缓存，
+            // 否则预算条和分类选择器在下次登录前一直显示恢复前的旧数据
+            app.session.invalidateBudget()
+            await app.session.loadCategories(force: true)
+            await app.session.loadBudget(force: true)
             app.dataChanged(domains: .all)
             successTick += 1
             app.toast.success(message)
@@ -262,20 +267,14 @@ struct SecuritySettingsView: View {
                 model.refreshDeviceAuth()
             }
         }
-        .onChange(of: model.currentPassword) { _, newValue in
-            if newValue.count > 64 {
-                model.currentPassword = String(newValue.prefix(64))
-            }
+        .onChange(of: model.currentPassword) { _, _ in
+            clampPassword($model.currentPassword)
         }
-        .onChange(of: model.newPassword) { _, newValue in
-            if newValue.count > 64 {
-                model.newPassword = String(newValue.prefix(64))
-            }
+        .onChange(of: model.newPassword) { _, _ in
+            clampPassword($model.newPassword)
         }
-        .onChange(of: model.confirmPassword) { _, newValue in
-            if newValue.count > 64 {
-                model.confirmPassword = String(newValue.prefix(64))
-            }
+        .onChange(of: model.confirmPassword) { _, _ in
+            clampPassword($model.confirmPassword)
         }
         .sheet(item: $model.exportedFile) { file in
             BackupExportSheet(file: file)
@@ -319,6 +318,13 @@ struct SecuritySettingsView: View {
 
     // MARK: - 确认弹层绑定
 
+    /// 三个密码输入框统一限长 64 位
+    private func clampPassword(_ text: Binding<String>) {
+        if text.wrappedValue.count > 64 {
+            text.wrappedValue = String(text.wrappedValue.prefix(64))
+        }
+    }
+
     private var importConfirmPresented: Binding<Bool> {
         Binding(
             get: { model.pendingImport != nil },
@@ -354,29 +360,18 @@ struct SecuritySettingsView: View {
                         .foregroundStyle(Theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button {
+                AsyncActionButton(
+                    title: model.isChangingPassword ? "修改中…" : "确认修改密码",
+                    busy: model.isChangingPassword,
+                    disabled: model.currentPassword.isEmpty || model.newPassword.isEmpty
+                        || model.confirmPassword.isEmpty
+                ) {
                     Task { await model.changePassword(app) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if model.isChangingPassword {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Theme.onPrimary)
-                        }
-                        Text(model.isChangingPassword ? "修改中…" : "确认修改密码")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.isChangingPassword || model.currentPassword.isEmpty
-                          || model.newPassword.isEmpty || model.confirmPassword.isEmpty)
             }
             .padding(.vertical, 4)
         } header: {
-            sectionHeader("修改密码", caption: "修改后，所有设备都需要重新登录")
+            SectionHeader(title: "修改密码", caption: "修改后，所有设备都需要重新登录")
         }
     }
 
@@ -411,7 +406,7 @@ struct SecuritySettingsView: View {
                     .foregroundStyle(Theme.textMuted)
             }
         } header: {
-            sectionHeader("通行密钥",
+            SectionHeader(title: "通行密钥",
                           caption: "通行密钥在网页端（Safari）里添加，可用于网页端免密登录；这里可以查看与删除。原生端靠长效登录态与 Face ID 解锁保持便捷。")
         }
     }
@@ -472,39 +467,19 @@ struct SecuritySettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                Button {
+                AsyncActionButton(
+                    title: model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）",
+                    busy: model.isBackingUp
+                ) {
                     Task { await model.downloadBackup(app) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if model.isBackingUp {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Theme.onPrimary)
-                        }
-                        Text(model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.isBackingUp)
-                Button {
+                AsyncActionButton(
+                    title: model.isImporting ? "恢复中…" : "从备份文件恢复",
+                    style: .secondary,
+                    busy: model.isImporting
+                ) {
                     showImportPicker = true
-                } label: {
-                    HStack(spacing: 8) {
-                        if model.isImporting {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(model.isImporting ? "恢复中…" : "从备份文件恢复")
-                            .font(.body.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glass)
-                .disabled(model.isImporting)
                 Text("已存在的相同数据自动跳过，可重复执行；成员需先按备份内账号邀请加入。")
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
@@ -512,7 +487,7 @@ struct SecuritySettingsView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            sectionHeader("全量备份", caption: "家庭财务数据的完整 JSON 快照（含回收站与逐月预算）")
+            SectionHeader(title: "全量备份", caption: "家庭财务数据的完整 JSON 快照（含回收站与逐月预算）")
         }
     }
 
@@ -535,12 +510,6 @@ struct SecuritySettingsView: View {
                 }
             }
         )
-    }
-
-    // MARK: - 分区标题（复用 DesignSystem SectionHeader）
-
-    private func sectionHeader(_ title: String, caption: String) -> some View {
-        SectionHeader(title: title, caption: caption)
     }
 }
 

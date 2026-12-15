@@ -10,6 +10,8 @@ struct ReviewView: View {
     private var reviewRevisionKey: String {
         String(app.revisions.entries) + ":"
             + String(app.revisions.accounts) + ":"
+            + String(app.revisions.budget) + ":"
+            + String(app.revisions.categories) + ":"
             + String(app.revisions.statements) + ":"
             + String(app.revisions.receivables) + ":"
             + String(app.revisions.goals)
@@ -54,7 +56,10 @@ struct ReviewView: View {
         .task(id: model.month) {
             await model.load(app, regenerate: false)
         }
-        .refreshable { await model.load(app, regenerate: false, forceHealth: true) }
+        .onDisappear {
+            model.cancelRegenerate()
+        }
+        .refreshable { await model.reloadOnDataChange(app) }
         .onChange(of: reviewRevisionKey) { _, _ in
             // 仅相关领域变化才刷新；若 AI 摘要正在生成中，自动排队延后不打断模型返回
             Task { await model.reloadOnDataChange(app) }
@@ -105,7 +110,7 @@ struct ReviewView: View {
                   caption: model.summaryMeta.isEmpty ? nil : model.summaryMeta,
                   systemImage: "sparkles",
                   action: Button {
-                      Task { await model.load(app, regenerate: true) }
+                      model.startRegenerate(app)
                   } label: {
                       // 生成中给转圈反馈；44pt 高度保证面板标题行的触控目标
                       HStack(spacing: 6) {

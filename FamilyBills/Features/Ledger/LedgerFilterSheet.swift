@@ -93,13 +93,9 @@ import SwiftUI
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button {
+                    AsyncActionButton(title: "完成") {
                         applyDrafts()
-                    } label: {
-                        Text("完成")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
@@ -140,7 +136,7 @@ import SwiftUI
         let minText = amountMin.trimmingCharacters(in: .whitespaces)
         let maxText = amountMax.trimmingCharacters(in: .whitespaces)
         func validAmount(_ value: String) -> Bool {
-            value.isEmpty || value.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil
+            value.isEmpty || (!value.hasPrefix("-") && Money.isDecimalText(value))
         }
         if !validAmount(minText) || !validAmount(maxText) {
             formError = "金额区间最多两位小数"
@@ -277,23 +273,11 @@ import SwiftUI
     // MARK: - 区间行（草稿）
 
     private var dateStartRow: some View {
-        HStack {
-            Text("开始日期").foregroundColor(Theme.text)
-            Spacer(minLength: 12)
-            DatePicker("开始日期", selection: $dateStart, in: dateBounds,
-                       displayedComponents: .date)
-                .labelsHidden()
-        }
+        DateField("开始日期", date: $dateStart, in: Self.dateBounds)
     }
 
     private var dateEndRow: some View {
-        HStack {
-            Text("结束日期").foregroundColor(Theme.text)
-            Spacer(minLength: 12)
-            DatePicker("结束日期", selection: $dateEnd, in: dateBounds,
-                       displayedComponents: .date)
-                .labelsHidden()
-        }
+        DateField("结束日期", date: $dateEnd, in: Self.dateBounds)
     }
 
     private var amountMinRow: some View {
@@ -350,11 +334,11 @@ import SwiftUI
 
     // MARK: - 日期边界
 
-    private var dateBounds: ClosedRange<Date> {
+    private static let dateBounds: ClosedRange<Date> = {
         let lower = LedgerDate.parse("1900-01-01") ?? Date(timeIntervalSince1970: 0)
         let upper = LedgerDate.parse("9999-12-31") ?? Date()
         return lower...upper
-    }
+    }()
 
     // MARK: - 分类选项（随类型过滤）
 

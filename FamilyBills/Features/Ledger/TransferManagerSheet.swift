@@ -13,7 +13,7 @@ final class TransferManagerModel {
     private(set) var transfers: [Transfer] = []
     private(set) var totalAmount: Decimal = 0
     private(set) var total = 0
-    private(set) var page = 0
+    @ObservationIgnored private var page = 0
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
     private(set) var error = ""
@@ -185,13 +185,19 @@ final class TransferManagerModel {
         .presentationDetents([.medium, .large])
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
-        .task(id: app.revision) {
+        .task(id: app.revisions.accounts) {
             if model.consumeSuppressedRevisionReload() {
                 // 本次变化来自本页删除：列表已在本地同步，整表重载只会让滚动位置跳回第一页
                 return
             }
-            await model.load(app)
-            await model.checkAccounts(app)
+            let loadTask = Task { await model.load(app) }
+            let accountsTask = Task { await model.checkAccounts(app) }
+            defer {
+                loadTask.cancel()
+                accountsTask.cancel()
+            }
+            await loadTask.value
+            await accountsTask.value
         }
         .confirmationDialog("删除这笔转账？", isPresented: deleteBinding, titleVisibility: .visible) {
             Button("删除", role: .destructive) {

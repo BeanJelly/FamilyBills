@@ -55,15 +55,16 @@ import SwiftUI
     }
 
     private func row(_ template: RecentTemplate) -> some View {
-        HStack(spacing: 12) {
+        let category = model.app.session.category(id: template.categoryID)
+        return HStack(spacing: 12) {
             Button {
                 model.applyTemplate(template)
             } label: {
                 HStack(spacing: 10) {
-                    CategoryIconView(name: categoryIcon(template), color: categoryColor(template), size: 18)
+                    CategoryIconView(name: category?.icon ?? "shapes", color: category?.color, size: 18)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(categoryName(template))
+                            Text(category?.name ?? "")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
@@ -123,21 +124,5 @@ import SwiftUI
             title: "还没有常用组合",
             message: "当前类型还没有保存的常用组合，记一笔后会自动出现在这里。"
         )
-    }
-
-    private func categoryOf(_ template: RecentTemplate) -> Category? {
-        model.app.session.category(id: template.categoryID)
-    }
-
-    private func categoryIcon(_ template: RecentTemplate) -> String {
-        categoryOf(template)?.icon ?? "shapes"
-    }
-
-    private func categoryColor(_ template: RecentTemplate) -> String? {
-        categoryOf(template)?.color
-    }
-
-    private func categoryName(_ template: RecentTemplate) -> String {
-        categoryOf(template)?.name ?? ""
     }
 }

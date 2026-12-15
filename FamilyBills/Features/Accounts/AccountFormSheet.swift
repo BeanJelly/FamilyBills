@@ -105,10 +105,8 @@ struct AccountFormSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var model: AccountFormModel
-    private let editing: Account?
 
     init(account: Account?) {
-        editing = account
         _model = State(initialValue: AccountFormModel(account: account))
     }
 
@@ -163,7 +161,7 @@ struct AccountFormSheet: View {
                     }
                 }
             }
-            .navigationTitle(editing != nil ? "编辑账户" : "添加账户")
+            .navigationTitle(model.isEditing ? "编辑账户" : "添加账户")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .interactiveDismissDisabled(model.isSaving)
@@ -171,46 +169,20 @@ struct AccountFormSheet: View {
             .sensoryFeedback(.success, trigger: model.successTick)
             .sensoryFeedback(.error, trigger: model.errorTick)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(model.isSaving)
-                    Button {
+                SheetActionBar(
+                    cancelTitle: "取消",
+                    saveTitle: model.isSaving ? "保存中…" : "保存",
+                    isSaving: model.isSaving,
+                    onCancel: { dismiss() },
+                    onSave: {
+                        KeyboardHelper.dismiss()
                         Task {
                             if await model.save(app) {
                                 dismiss()
                             }
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.isSaving {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.onPrimary)
-                            }
-                            Text(model.isSaving ? "保存中…" : "保存")
-                        }
-                        .foregroundStyle(Theme.onPrimary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
-                    .disabled(model.isSaving)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
-                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Theme.borderLight)
-                        .frame(height: 1)
-                }
+                )
             }
         }
         .presentationDetents([.large])

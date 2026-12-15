@@ -98,12 +98,13 @@ import SwiftUI
     }
 
     var body: some View {
+        let categories = model.categoryList
         // 整块装进实底卡片：与下方详情卡呼应，表单层次更清晰
         VStack(alignment: .leading, spacing: 8) {
             Text("选择分类")
                 .font(.subheadline)
                 .foregroundStyle(Theme.textSecondary)
-            if model.categoryLoading && model.categoryList.isEmpty {
+            if model.categoryLoading && categories.isEmpty {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(0..<8, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: Theme.chipRadius)
@@ -112,9 +113,9 @@ import SwiftUI
                             .redacted(reason: .placeholder)
                     }
                 }
-            } else if model.categoryList.isEmpty {
+            } else if categories.isEmpty {
                 Button {
-                    Task { await model.loadCategories(app) }
+                    Task { await model.loadCategories(app, force: true) }
                 } label: {
                     Label("重新加载分类", systemImage: "arrow.uturn.backward")
                         .font(.footnote)
@@ -123,7 +124,7 @@ import SwiftUI
                 .buttonStyle(.plain)
             } else {
                 LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(model.categoryList) { category in
+                    ForEach(categories) { category in
                         Button {
                             model.categoryID = category.id
                             model.selectionTick += 1
@@ -270,12 +271,15 @@ import SwiftUI
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .buttonStyle(.plain)
-            if !model.detailsOpen && !model.detailSummaryChips.isEmpty {
-                // 收起时摘要胶囊放第二行横向滚动：不再和标题挤同一行
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(model.detailSummaryChips, id: \.self) { chip in
-                            StatusChip(chip)
+            if !model.detailsOpen {
+                let chips = model.detailSummaryChips
+                if !chips.isEmpty {
+                    // 收起时摘要胶囊放第二行横向滚动：不再和标题挤同一行
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(chips, id: \.self) { chip in
+                                StatusChip(chip)
+                            }
                         }
                     }
                 }

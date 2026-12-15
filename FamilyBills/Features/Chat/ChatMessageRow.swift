@@ -170,7 +170,7 @@ struct ChatBubbleShape: InsettableShape {
 }
 
 /// 左滑露出时刻的共享状态：偏移量收进独立小对象，拖动每帧只有「时刻」这个最小子视图
-/// 失效重绘；列表 body 不再读它，回执锚点 / nextSeqMap 的 O(N) 预计算不会被逐帧拖着重算
+/// 失效重绘；列表 body 不再读它，回执锚点 / 首条未读前驱的 O(N) 预计算不会被逐帧拖着重算
 @MainActor @Observable final class ChatTimeRevealState {
     /// 当前露出宽度（0…56pt）
     var offset: CGFloat = 0

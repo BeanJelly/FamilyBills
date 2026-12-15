@@ -148,6 +148,13 @@ enum RecurringMath {
         return daysBetween(today, next) ?? 0
     }
 
+    /// 倒计时文案：0 →「今天」，1 →「明天」，其余「N 天后」（周期账单列表与订阅日历共用）
+    static func countdownLabel(_ days: Int) -> String {
+        if days <= 0 { return "今天" }
+        if days == 1 { return "明天" }
+        return String(days) + " 天后"
+    }
+
     /// "每月 5 日" / "每周一" / "每年 3 月 5 日" / "每 3 天"
     static func frequencyLabel(_ item: Recurring) -> String {
         switch item.frequency {

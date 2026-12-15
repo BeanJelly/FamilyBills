@@ -19,7 +19,8 @@ import SwiftUI
     }
 }
 
-/// 表单 Sheet 底部「取消 / 保存」操作栏（统一 8 个编辑 Sheet 的 safeAreaInset 底部栏）
+/// 表单 Sheet 底部「取消 / 保存」操作栏（统一各编辑 Sheet 的 safeAreaInset 底部栏）：
+/// 实底 pageBackground + 顶部细线；取消 = 玻璃次按钮，保存 = 玻璃主按钮（与全 App 按钮一致）
 @MainActor struct SheetActionBar: View {
     var cancelTitle: String = "取消"
     var saveTitle: String = "保存"
@@ -30,51 +31,47 @@ import SwiftUI
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(cancelTitle, action: onCancel)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.text)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
-                        .fill(Theme.panel)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .disabled(isSaving)
+            Button {
+                onCancel()
+            } label: {
+                Text(cancelTitle)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.glass)
+            .disabled(isSaving)
 
-            Button(action: onSave) {
-                HStack(spacing: 6) {
+            Button {
+                onSave()
+            } label: {
+                HStack(spacing: 8) {
                     if isSaving {
                         ProgressView()
                             .controlSize(.small)
                             .tint(Theme.onPrimary)
                     }
                     Text(saveTitle)
-                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
                 }
-                .foregroundStyle(Theme.onPrimary)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
-                        .fill(Theme.primary)
-                )
-                .opacity(isSaving || isSaveDisabled ? 0.6 : 1)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glassProminent)
+            .tint(Theme.primary)
             .disabled(isSaving || isSaveDisabled)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Theme.panel.ignoresSafeArea(edges: .bottom))
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
-            Divider().overlay(Theme.border)
+            Rectangle()
+                .fill(Theme.borderLight)
+                .frame(height: 1)
         }
     }
 }
 
-/// 带忙碌态指示器的异步主/次操作按钮（替代 StatementSheet 与 ReceivableDetailSheet 的全局/重复按钮函数）
+/// 带忙碌态指示器的异步主 / 次 / 危险操作按钮（统一替代各页手写的玻璃按钮）。
+/// 主按钮 = glassProminent（品牌色），次 / 危险 = glass；busy 期间显示转圈并禁用
 enum AsyncActionButtonStyle: Hashable, Sendable {
     case primary
     case secondary
@@ -89,7 +86,21 @@ enum AsyncActionButtonStyle: Hashable, Sendable {
     var disabled: Bool = false
     let action: () -> Void
 
+    /// 大字号下允许折行；常规字号单行并轻微缩字，并排三按钮（详情页操作区）在窄屏上也不折成两行
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        if style == .primary {
+            button
+                .buttonStyle(.glassProminent)
+                .tint(Theme.primary)
+        } else {
+            button
+                .buttonStyle(.glass)
+        }
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if busy {
@@ -98,26 +109,17 @@ enum AsyncActionButtonStyle: Hashable, Sendable {
                         .tint(foreground)
                 } else if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote)
                 }
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.85)
             }
+            .font(.body.weight(.semibold))
             .foregroundStyle(foreground)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.horizontal, 14)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
-                    .fill(background)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.chipRadius, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: style == .secondary ? 1 : 0)
-            )
-            .opacity(busy || disabled ? 0.6 : 1)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(busy || disabled)
     }
 
@@ -128,16 +130,34 @@ enum AsyncActionButtonStyle: Hashable, Sendable {
         case .destructive: return Theme.danger
         }
     }
+}
 
-    private var background: Color {
-        switch style {
-        case .primary: return Theme.primary
-        case .secondary: return Theme.panel
-        case .destructive: return Theme.dangerBackground
-        }
+/// 常规字号横排、无障碍大字号自动改纵排：同一份子视图只写一遍，
+/// 不必在调用点用 if/else 把 VStack / HStack 两套布局各抄一遍
+@MainActor struct AdaptiveHStack<Content: View>: View {
+    private let alignment: VerticalAlignment
+    private let spacing: CGFloat
+    private let axSpacing: CGFloat
+    private let axAlignment: HorizontalAlignment
+    private let content: Content
+
+    init(alignment: VerticalAlignment = .center, spacing: CGFloat = 10,
+         axSpacing: CGFloat? = nil, axAlignment: HorizontalAlignment = .leading,
+         @ViewBuilder content: () -> Content) {
+        self.alignment = alignment
+        self.spacing = spacing
+        self.axSpacing = axSpacing ?? spacing
+        self.axAlignment = axAlignment
+        self.content = content()
     }
 
-    private var borderColor: Color {
-        style == .secondary ? Theme.border : .clear
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: axAlignment, spacing: axSpacing) { content }
+        } else {
+            HStack(alignment: alignment, spacing: spacing) { content }
+        }
     }
 }

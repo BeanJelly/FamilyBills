@@ -229,7 +229,8 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         downloadError = ""
         do {
             let downloadedFile = try await onDownload(file)
-            downloaded[file.id] = try await downloadedFile.writeToTempInBackground()
+            downloaded[file.id] = try await downloadedFile.writeToTempInBackground(
+                prefix: String(file.id.prefix(8)))
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 downloadError = APIError.message(error)
@@ -256,6 +257,10 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+
+    static func clear() {
+        cache.removeAllObjects()
+    }
 }
 
 /// 图片缩略图：缩略图 → 原图 → 失败占位（同样走带 Cookie 的 chat.attachmentContent）。
@@ -270,6 +275,11 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
 
     /// 原图缓存 / 显示的收边尺寸（pt ≈ px @2x 显示可以接受）
     static let fullImageMaxPixel: CGFloat = 600
+
+    /// 登出 / 401 / 切换服务器时清空聊天缩略图内存缓存，防止私密照片驻留
+    static func clearCache() {
+        ChatThumbnailCache.clear()
+    }
 
     private enum Stage {
         case thumb
@@ -329,12 +339,15 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             // 解码（含位图准备）在后台做，大图不再卡主线程；原图先压到 ≤600px 再进缓存
             if let decoded = await Self.downsampledImageInBackground(
                 data, maxPixelSize: Self.fullImageMaxPixel) {
+                guard !Task.isCancelled else { return }
                 ChatThumbnailCache.store(decoded, key: key)
                 image = decoded
             } else if let decoded = await ImageCompression.decodeInBackground(data) {
+                guard !Task.isCancelled else { return }
                 ChatThumbnailCache.store(decoded, key: key)
                 image = decoded
             } else {
+                guard !Task.isCancelled else { return }
                 advanceStage()
             }
         } catch {

@@ -185,27 +185,17 @@ struct FamilySettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button {
+                    AsyncActionButton(
+                        title: model.inviteBusy ? "正在生成…" : (model.invitation != nil ? "重新生成邀请" : "生成邀请链接"),
+                        style: .primary,
+                        busy: model.inviteBusy
+                    ) {
                         if model.invitation != nil {
                             showRegenerateConfirm = true
                         } else {
                             Task { await model.generateInvite(app) }
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.inviteBusy {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            Text(model.inviteBusy ? "正在生成…" : (model.invitation != nil ? "重新生成邀请" : "生成邀请链接"))
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Theme.onPrimary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
-                    .disabled(model.inviteBusy)
                     if let invitation = model.invitation {
                         invitationResult(invitation)
                     }
@@ -331,42 +321,16 @@ struct FamilySettingsView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
-                    Button {
-                        renameOpen = false
-                    } label: {
-                        Text("取消")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(isRenaming)
-                    Button {
+                SheetActionBar(
+                    cancelTitle: "取消",
+                    saveTitle: isRenaming ? "保存中…" : "保存名称",
+                    isSaving: isRenaming,
+                    onCancel: { renameOpen = false },
+                    onSave: {
+                        KeyboardHelper.dismiss()
                         Task { await submitRename() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isRenaming {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.onPrimary)
-                            }
-                            Text(isRenaming ? "保存中…" : "保存名称")
-                                .foregroundStyle(Theme.onPrimary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(Theme.primary)
-                    .disabled(isRenaming)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
-                .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Theme.borderLight)
-                        .frame(height: 1)
-                }
+                )
             }
         }
         .presentationDetents([.medium, .large])
@@ -377,6 +341,7 @@ struct FamilySettingsView: View {
         let name = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name.count > 40 {
             renameError = "家庭名须为 1–40 字"
+            model.errorTick += 1
             return
         }
         isRenaming = true
@@ -391,6 +356,7 @@ struct FamilySettingsView: View {
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             renameError = APIError.message(error)
+            model.errorTick += 1
         }
     }
 }

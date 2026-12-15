@@ -130,11 +130,8 @@ final class WeightsModel {
 
     /// 从离线缓存同步预填体重记录与身体档案（SWR：进页即显，后台静默刷新）
     @MainActor func hydrateFromCache(_ app: AppModel) {
-        guard !hasData, let familyId = app.session.family?.id else { return }
-        guard let cached = app.offlineCache.load(
-            WeightResponse.self,
-            key: "weights:\(String(familyId))"
-        ) else { return }
+        guard !hasData, let key = cacheKey(app) else { return }
+        guard let cached = app.offlineCache.load(WeightResponse.self, key: key) else { return }
         hasData = true
         offlineSince = nil
         loadError = ""
@@ -144,6 +141,7 @@ final class WeightsModel {
 
     @MainActor func load(_ app: AppModel, forceProfileSync: Bool = false) async {
         let request = gate.next()
+        // 同步预填缓存先于首个挂起点执行：首帧就是缓存数据，不闪骨架
         hydrateFromCache(app)
         isLoading = true
         loadError = ""
@@ -153,8 +151,7 @@ final class WeightsModel {
                 hasAttemptedLoad = true
             }
         }
-        var cacheKey: String?
-        if let familyId = app.session.family?.id { cacheKey = "weights:\(String(familyId))" }
+        let key = cacheKey(app)
         do {
             let data = try await app.services.weights.list()
             guard gate.isCurrent(request) else { return }
@@ -163,14 +160,14 @@ final class WeightsModel {
             applyResponse(data, userID: app.session.user?.id ?? 0,
                           syncProfile: forceProfileSync || !hasSyncedProfileForm,
                           members: app.session.members)
-            if let cacheKey {
-                app.offlineCache.save(data, key: cacheKey)
+            if let key {
+                app.offlineCache.save(data, key: key)
             }
             await refreshHealthSuggestion(app)
         } catch {
             guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
-            if let cacheKey, let cached = app.offlineCache.load(WeightResponse.self, key: cacheKey) {
+            if let key, let cached = app.offlineCache.load(WeightResponse.self, key: key) {
                 hasData = true
                 offlineSince = cached.savedAt
                 loadError = ""
@@ -186,7 +183,9 @@ final class WeightsModel {
     /// 记下（20–500 kg；日期 ≤ 今天，同一天覆盖）
     @MainActor func record(_ app: AppModel) async {
         let trimmed = weightDraft.trimmingCharacters(in: .whitespaces)
-        guard let value = Money.parse(trimmed), value >= 20, value <= 500 else {
+        // 先按纯数字格式校验：Decimal(string:) 会把 "7e1" 这类科学计数法也解析成功
+        guard Money.isValidAmount(trimmed), let value = Money.parse(trimmed),
+              value >= 20, value <= 500 else {
             app.toast.show("请输入 20–500 之间的体重", style: .warning)
             return
         }
@@ -206,14 +205,7 @@ final class WeightsModel {
                 recordedOn: dateText == today ? nil : dateText))
             guard gate.isCurrent(request) else { return }
             let userID = app.session.user?.id ?? 0
-            hasData = true
-            offlineSince = nil
-            applyResponse(data, userID: userID, syncProfile: false,
-                          members: app.session.members)
-            app.dataChanged(domains: .weights)
-            if let familyId = app.session.family?.id {
-                app.offlineCache.save(data, key: "weights:\(String(familyId))")
-            }
+            applyMutation(data, app: app)
             weightDraft = Money.compact(value)
             recordDate = LedgerDate.parse(today) ?? Date()
             // 每次记录后立即反馈体脂率（有档案才有）
@@ -248,13 +240,7 @@ final class WeightsModel {
             let data = try await app.services.weights.delete(id: item.id)
             guard gate.isCurrent(request) else { return }
             let userID = app.session.user?.id ?? 0
-            offlineSince = nil
-            applyResponse(data, userID: userID,
-                          syncProfile: false, members: app.session.members)
-            app.dataChanged(domains: .weights)
-            if let familyId = app.session.family?.id {
-                app.offlineCache.save(data, key: "weights:\(String(familyId))")
-            }
+            applyMutation(data, app: app)
             if app.settings.healthKitSyncEnabled && item.memberId == userID {
                 await HealthWeightService.deleteWeight(recordedOn: item.recordedOn)
             }
@@ -450,14 +436,7 @@ final class WeightsModel {
 
             guard gate.isCurrent(request) else { return }
             if let latestResponse {
-                hasData = true
-                offlineSince = nil
-                applyResponse(latestResponse, userID: userID, syncProfile: false,
-                              members: app.session.members)
-                app.dataChanged(domains: .weights)
-                if let familyId = app.session.family?.id {
-                    app.offlineCache.save(latestResponse, key: "weights:\(String(familyId))")
-                }
+                applyMutation(latestResponse, app: app)
             }
 
             if !abortedMessage.isEmpty {
@@ -506,6 +485,24 @@ final class WeightsModel {
 
     // MARK: - 内部
 
+    /// 离线缓存键 weights:<familyId>（未加入家庭时为 nil）
+    private func cacheKey(_ app: AppModel) -> String? {
+        guard let familyId = app.session.family?.id else { return nil }
+        return "weights:\(String(familyId))"
+    }
+
+    /// 记录 / 删除 / 健康导入成功后：应用服务端返回的全量最新数据、落缓存并广播领域变更
+    private func applyMutation(_ data: WeightResponse, app: AppModel) {
+        hasData = true
+        offlineSince = nil
+        applyResponse(data, userID: app.session.user?.id ?? 0,
+                      syncProfile: false, members: app.session.members)
+        app.dataChanged(domains: .weights)
+        if let key = cacheKey(app) {
+            app.offlineCache.save(data, key: key)
+        }
+    }
+
     private func applyResponse(_ data: WeightResponse, userID: Int,
                                syncProfile: Bool, members: [Member]) {
         items = data.items
@@ -527,6 +524,8 @@ final class WeightsModel {
     /// 之后 body 无论渲染多少次、表单敲多少个字都只读缓存
     private func rebuildDerivedData(members: [Member]) {
         let sorted = WeightsModel.sortedAscending(items)
+        // 按成员分组的升序记录：关键指标与折线共用，只分组一次
+        let recordsByMember = Dictionary(grouping: sorted, by: \.memberId)
 
         // 去重升序日期（x 轴）
         var seenDates = Set<String>()
@@ -539,8 +538,8 @@ final class WeightsModel {
 
         // 关键指标摘要：每位有记录的成员 → 起始 / 当前 / 变化 / 最新体脂率
         memberSummaries = members.compactMap { member -> WeightMemberSummary? in
-            let records = sorted.filter { $0.memberId == member.id }
-            guard let first = records.first, let last = records.last else { return nil }
+            guard let records = recordsByMember[member.id],
+                  let first = records.first, let last = records.last else { return nil }
             let change = (last.weightKg - first.weightKg).rounded(toPlaces: 1)
             // 最新一条带体脂率的记录（旧记录可能没有）
             let fat = records.reversed().first(where: { $0.bodyFatPct != nil })?.bodyFatPct
@@ -556,8 +555,7 @@ final class WeightsModel {
         // 成员头像用的金 / 玫色面积填充发灰，折线图里不用
         let lineColors: [Color] = [Theme.primary, Theme.income, Theme.beneficiaryChild, Theme.memberPartner]
         chartSeries = members.enumerated().compactMap { index, member -> WeightSeries? in
-            let records = sorted.filter { $0.memberId == member.id }
-            guard !records.isEmpty else { return nil }
+            guard let records = recordsByMember[member.id], !records.isEmpty else { return nil }
             let byDate = Dictionary(records.map { ($0.recordedOn, $0) },
                                     uniquingKeysWith: { first, _ in first })
             var previousWeight: Decimal?

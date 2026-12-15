@@ -131,16 +131,12 @@ final class StatisticsModel {
     private(set) var compareVisible: [YearCompareCategory] = []
     /// 全年周历网格（周一起始的周列）；heat 更新时一次重建
     private(set) var heatGrid: [[HeatCell]] = []
-    /// 全年单日支出峰值（色阶分母）
-    private(set) var heatMax: Decimal = 0
     /// 排行行预算 chip（categoryId → 百分比）：数据 / 预算到达时统一重建，渲染零线性查找
     private(set) var budgetPctByID: [Int: Double] = [:]
 
-    // —— 下钻抽屉与图表选中 ——
+    // —— 下钻抽屉 ——
     var trendSelection: CategoryTrend?
     var beneficiarySelection: BeneficiarySegment?
-    /// 总量趋势图选中的月份（Double，与 chartXSelection 对接）
-    var selectedMonth: Double?
 
     // —— 代数（丢弃过期响应）——
     @ObservationIgnored private var generation = 0
@@ -149,6 +145,7 @@ final class StatisticsModel {
     @ObservationIgnored private var rangeGeneration = 0
     @ObservationIgnored private var extrasGeneration = 0
     @ObservationIgnored private var visualsGeneration = 0
+    @ObservationIgnored private var lastLoadedAt = Date.distantPast
     @ObservationIgnored private var trendsLoadedKey = ""
     @ObservationIgnored private var extrasLoadedKey = ""
     @ObservationIgnored private var visualsLoadedKey = ""
@@ -473,7 +470,6 @@ final class StatisticsModel {
     private func rebuildHeatGrid() {
         guard let heat else {
             heatGrid = []
-            heatMax = 0
             return
         }
         let year = trendYear
@@ -484,7 +480,6 @@ final class StatisticsModel {
         guard let first = LedgerDate.parse(String(year) + "-01-01"),
               let last = LedgerDate.parse(String(year) + "-12-31") else {
             heatGrid = []
-            heatMax = 0
             return
         }
         var peak = Decimal(0)
@@ -492,16 +487,13 @@ final class StatisticsModel {
             peak = day.expense
         }
         let quarter = Swift.max(peak / 4, Decimal(string: "0.01") ?? 0)
-
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = LedgerDate.shanghai
+        let gregorian = LedgerDate.shanghaiCalendar
 
         // 回退到周一（weekday：周日 = 1）
         let weekday = gregorian.component(.weekday, from: first)
         let back = (weekday + 5) % 7
         guard var cursor = gregorian.date(byAdding: .day, value: -back, to: first) else {
             heatGrid = []
-            heatMax = 0
             return
         }
         let startBound = String(year) + "-01-01"
@@ -522,7 +514,6 @@ final class StatisticsModel {
             steps += 1
         }
         heatGrid = weeks
-        heatMax = peak
     }
 
     /// 色阶 0–4：支出 ÷（峰值 1/4）四舍五入封顶 4；先按 Double 预判封顶，避免超界转换
@@ -739,6 +730,11 @@ final class StatisticsModel {
         await visualsTask.value
     }
 
+    /// 切回前台是否需要静默刷新（避免刚刷完就拉 5~7 路请求）
+    func isStaleForResume(seconds: TimeInterval = 30) -> Bool {
+        current != nil && Date().timeIntervalSince(lastLoadedAt) > seconds
+    }
+
     /// 领域变更 / 手动刷新后的全量重载（清空年/趋势缓存键强制重拉）
     func reloadAll(_ app: AppModel) async {
         trendsLoadedKey = ""
@@ -775,6 +771,7 @@ final class StatisticsModel {
             data = next
             loadedKey = key
             offlineSince = nil
+            lastLoadedAt = Date()
             rebuildDerived(members: app.session.members, budgets: app.session.budgetCategories)
             if let familyId = app.session.family?.id {
                 app.offlineCache.save(next, key: "stats:\(String(familyId)):\(key)",
@@ -889,14 +886,7 @@ final class StatisticsModel {
 
     /// 年模式附加：两年对比 + 年预算进度并发拉取，支持 SWR 缓存与离线回退
     func loadYearExtras(_ app: AppModel) async {
-        guard mode == .year else {
-            compare = nil
-            compareVisible = []
-            yearlyBudget = nil
-            extrasLoadedKey = ""
-            extrasHydratedKey = ""
-            return
-        }
+        guard mode == .year else { return }
         let key = trendScopeKey
         if key == extrasLoadedKey { return }
         extrasGeneration += 1
@@ -976,14 +966,7 @@ final class StatisticsModel {
 
     /// 年模式附加：记账热力图 + 资金流向并发拉取，支持 SWR 缓存与离线回退
     func loadVisuals(_ app: AppModel) async {
-        guard mode == .year else {
-            heat = nil
-            flow = nil
-            visualsLoadedKey = ""
-            visualsHydratedKey = ""
-            rebuildHeatGrid()
-            return
-        }
+        guard mode == .year else { return }
         let key = trendScopeKey
         if key == visualsLoadedKey { return }
         visualsGeneration += 1

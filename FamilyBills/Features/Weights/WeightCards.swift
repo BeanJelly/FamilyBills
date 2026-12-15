@@ -32,24 +32,13 @@ struct WeightRecordCard: View {
                 if let suggestion = model.healthSuggestion {
                     healthSuggestionPill(suggestion)
                 }
-                Button {
+                AsyncActionButton(
+                    title: "记下",
+                    busy: model.isSaving,
+                    disabled: model.weightDraft.trimmingCharacters(in: .whitespaces).isEmpty
+                ) {
                     Task { await model.record(app) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if model.isSaving {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Theme.onPrimary)
-                        }
-                        Text("记下")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.onPrimary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.primary)
-                .disabled(model.isSaving || model.weightDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                 Text("重记同一天直接覆盖；改日期可补记历史")
                     .font(.caption2)
                     .foregroundStyle(Theme.textMuted)
@@ -230,24 +219,12 @@ struct WeightProfileCard: View {
     }
 
     private var saveProfileButton: some View {
-        Button {
+        AsyncActionButton(
+            title: myProfile == nil ? "保存" : "更新",
+            busy: model.isProfileSaving
+        ) {
             Task { await model.saveProfile(app) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.isProfileSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(myProfile == nil ? "保存" : "更新")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.onPrimary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.isProfileSaving)
     }
 }
 
@@ -313,25 +290,12 @@ struct WeightHealthSyncCard: View {
     }
 
     private var syncButton: some View {
-        Button {
+        AsyncActionButton(
+            title: syncButtonTitle,
+            busy: model.isHealthSyncing
+        ) {
             Task { await model.importFromHealth(app) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.isHealthSyncing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(syncButtonTitle)
-                    .font(.body.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.onPrimary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.isHealthSyncing)
     }
 
     private var syncButtonTitle: String {

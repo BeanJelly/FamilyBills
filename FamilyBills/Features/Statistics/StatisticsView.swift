@@ -17,8 +17,7 @@ import SwiftUI
             + String(app.revisions.accounts) + ":"
             + String(app.revisions.budget) + ":"
             + String(app.revisions.categories) + ":"
-            + String(app.revisions.receivables) + ":"
-            + String(app.revisions.tags)
+            + String(app.revisions.receivables)
     }
 
     var body: some View {
@@ -67,6 +66,7 @@ import SwiftUI
                 }
             }
             .onChange(of: app.resumeTick) { _, _ in
+                guard model.isStaleForResume() else { return }
                 if app.router.selectedTab == .statistics {
                     Task { await model.refresh(app) }
                 } else {
@@ -565,8 +565,7 @@ import SwiftUI
             if model.trendView == .total {
                 TrendChartView(months: current.months,
                                year: model.trendYear,
-                               highlightMonth: highlightMonthNumber,
-                               selectedMonth: $model.selectedMonth)
+                               highlightMonth: highlightMonthNumber)
             } else {
                 StructureChartView(series: model.structureSeries,
                                    year: model.trendYear,

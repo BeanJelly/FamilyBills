@@ -63,6 +63,11 @@ final class TrashModel {
     var total: Int { result?.total ?? 0 }
     var hasMore: Bool { result?.hasMore ?? false }
 
+    /// 三个筛选项的组合键：任一变化只触发一次列表重载
+    var filterKey: String {
+        String(typeSentinel) + ":" + String(memberFilter) + ":" + String(deleterFilter)
+    }
+
     var typeFilter: EntryType? {
         switch typeSentinel {
         case 1: return .expense
@@ -146,6 +151,19 @@ final class TrashModel {
         selected = nil
     }
 
+    /// 就地移除一行并同步总数：恢复 / 彻底删除成功后列表立即反馈，不必等重载返回
+    private func removeRow(_ id: Int) {
+        rows.removeAll { $0.id == id }
+        seenIDs.remove(id)
+        if let page = result {
+            result = TrashPage(
+                items: page.items.filter { $0.id != id },
+                total: max(0, page.total - 1),
+                nextCursor: page.nextCursor,
+                hasMore: page.hasMore)
+        }
+    }
+
     // MARK: - 恢复
 
     /// 确认弹层之后执行；普通 / 特殊回款分流（同 TrashView.vue 的 restore）
@@ -215,14 +233,7 @@ final class TrashModel {
             if response.currentState == "ACTIVE" {
                 app.toast.success(response.replayed ? "已确认这笔账处于有效状态" : "已恢复")
                 successTick += 1
-                rows.removeAll { $0.id == entry.id }
-                if let page = result {
-                    result = TrashPage(
-                        items: page.items,
-                        total: max(0, page.total - 1),
-                        nextCursor: page.nextCursor,
-                        hasMore: page.hasMore)
-                }
+                removeRow(entry.id)
             } else {
                 app.toast.show("上次恢复已完成，但这笔账后来又被删除；已刷新当前状态")
             }
@@ -255,14 +266,7 @@ final class TrashModel {
         do {
             try await app.services.entries.purgeEntry(id: entry.id)
             selected = nil
-            rows.removeAll { $0.id == entry.id }
-            if let page = result {
-                result = TrashPage(
-                    items: page.items,
-                    total: max(0, page.total - 1),
-                    nextCursor: page.nextCursor,
-                    hasMore: page.hasMore)
-            }
+            removeRow(entry.id)
             app.toast.success("已彻底删除")
             successTick += 1
             app.dataChanged(domains: .entriesAndAccounts)
@@ -322,13 +326,7 @@ final class TrashModel {
         .task {
             await model.load(app)
         }
-        .onChange(of: model.typeSentinel) { _, _ in
-            Task { await model.load(app) }
-        }
-        .onChange(of: model.memberFilter) { _, _ in
-            Task { await model.load(app) }
-        }
-        .onChange(of: model.deleterFilter) { _, _ in
+        .onChange(of: model.filterKey) { _, _ in
             Task { await model.load(app) }
         }
         .sheet(item: Binding(
@@ -793,65 +791,24 @@ final class TrashModel {
 
     // MARK: - 操作区
 
-    @ViewBuilder
+    /// 两颗按钮互斥：任一进行中时另一颗同时禁用
     private var actionsFooter: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 10) {
-                purgeButton
-                restoreButton
-            }
-        } else {
-            HStack(spacing: 10) {
-                purgeButton
-                restoreButton
-            }
+        AdaptiveHStack(spacing: 10) {
+            AsyncActionButton(
+                title: model.purgingID == entry.id ? "删除中…" : "彻底删除",
+                systemImage: "trash",
+                style: .destructive,
+                busy: model.purgingID == entry.id,
+                disabled: model.purgingID != nil || model.restoringID == entry.id,
+                action: { showPurgeConfirm = true }
+            )
+            AsyncActionButton(
+                title: model.restoringID == entry.id ? "恢复中…" : "恢复这笔账",
+                systemImage: "arrow.uturn.backward",
+                busy: model.restoringID == entry.id,
+                disabled: model.restoringID == entry.id || model.purgingID == entry.id,
+                action: { showRestoreConfirm = true }
+            )
         }
-    }
-
-    private var purgeButton: some View {
-        Button {
-            showPurgeConfirm = true
-        } label: {
-            HStack(spacing: 6) {
-                if model.purgingID == entry.id {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.danger)
-                } else {
-                    Image(systemName: "trash")
-                        .font(.footnote)
-                }
-                Text(model.purgingID == entry.id ? "删除中…" : "彻底删除")
-                    .foregroundStyle(Theme.danger)
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.glass)
-        .disabled(model.purgingID != nil || model.restoringID == entry.id)
-    }
-
-    private var restoreButton: some View {
-        Button {
-            showRestoreConfirm = true
-        } label: {
-            HStack(spacing: 6) {
-                if model.restoringID == entry.id {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                } else {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.footnote)
-                }
-                Text(model.restoringID == entry.id ? "恢复中…" : "恢复这笔账")
-                    .foregroundStyle(Theme.onPrimary)
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.restoringID == entry.id || model.purgingID == entry.id)
     }
 }

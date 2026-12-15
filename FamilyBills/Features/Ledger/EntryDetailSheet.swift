@@ -49,13 +49,29 @@ final class EntryDetailModel {
     // MARK: - 加载
 
     @MainActor func prepare(_ app: AppModel) async {
-        if let features = try? await app.features.get() {
-            reimbursementEnabled = features.settlement.createReimbursement
-            advanceEnabled = features.settlement.createAdvance
+        let shouldPreloadSettlement = showsSettlement
+        let featuresTask = Task {
+            if let features = try? await app.features.get() {
+                reimbursementEnabled = features.settlement.createReimbursement
+                advanceEnabled = features.settlement.createAdvance
+            }
         }
-        await refreshDetail(app)
-        await loadAttachments(app)
-        if showsSettlement {
+        let detailTask = Task { await refreshDetail(app) }
+        let attachmentsTask = Task { await loadAttachments(app) }
+        let settlementTask: Task<Void, Never>? = shouldPreloadSettlement
+            ? Task { await loadSettlement(app) }
+            : nil
+        defer {
+            featuresTask.cancel()
+            detailTask.cancel()
+            attachmentsTask.cancel()
+            settlementTask?.cancel()
+        }
+        await featuresTask.value
+        await detailTask.value
+        await attachmentsTask.value
+        await settlementTask?.value
+        if showsSettlement, !shouldPreloadSettlement, settlement == nil {
             await loadSettlement(app)
         }
     }
@@ -241,7 +257,7 @@ final class EntryDetailModel {
     }
 
     @MainActor func editEntry(_ app: AppModel) {
-        guard !deleting, !isLoadingDetail else { return }
+        guard !deleting, !isLoadingDetail, !busy else { return }
         app.sheets.replace(with: .editor(.editEntry(entry)))
     }
 
@@ -530,96 +546,35 @@ final class EntryDetailModel {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)
-        } else if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 10) {
-                deleteButton
-                copyButton
-                editButton
-            }
         } else {
-            HStack(spacing: 10) {
-                deleteButton
-                copyButton
-                editButton
+            // 任一操作进行中时三颗按钮一起禁用，避免并发操作同一条账目
+            let anyBusy = model.deleting || model.isLoadingDetail || model.busy
+            AdaptiveHStack(spacing: 10) {
+                AsyncActionButton(
+                    title: model.deleting ? "删除中…" : "删除",
+                    systemImage: "trash",
+                    style: .destructive,
+                    busy: model.deleting,
+                    disabled: anyBusy,
+                    action: { model.confirmDelete = true }
+                )
+                AsyncActionButton(
+                    title: "再记一笔",
+                    systemImage: "plus.square.on.square",
+                    style: .secondary,
+                    busy: model.busy,
+                    disabled: anyBusy,
+                    action: { Task { await model.copyEntry(app) } }
+                )
+                AsyncActionButton(
+                    title: model.isLoadingDetail ? "正在获取…" : "编辑",
+                    systemImage: "pencil",
+                    style: .primary,
+                    busy: model.isLoadingDetail,
+                    disabled: anyBusy,
+                    action: { model.editEntry(app) }
+                )
             }
         }
-    }
-
-    private var deleteButton: some View {
-        Button {
-            model.confirmDelete = true
-        } label: {
-            HStack(spacing: 6) {
-                if model.deleting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.danger)
-                } else {
-                    Image(systemName: "trash")
-                        .font(.footnote)
-                }
-                Text(model.deleting ? "删除中…" : "删除")
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.dangerBackground)
-        )
-        .foregroundColor(Theme.danger)
-        .disabled(model.deleting || model.isLoadingDetail)
-    }
-
-    private var copyButton: some View {
-        Button {
-            Task { await model.copyEntry(app) }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "plus.square.on.square")
-                    .font(.footnote)
-                Text("再记一笔")
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.subtleBackground)
-        )
-        .foregroundColor(Theme.text)
-        .disabled(model.deleting || model.isLoadingDetail)
-    }
-
-    private var editButton: some View {
-        Button {
-            model.editEntry(app)
-        } label: {
-            HStack(spacing: 6) {
-                if model.isLoadingDetail {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                } else {
-                    Image(systemName: "pencil")
-                        .font(.footnote)
-                }
-                Text(model.isLoadingDetail ? "正在获取…" : "编辑")
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .fill(Theme.primary)
-        )
-        .foregroundColor(Theme.onPrimary)
-        .disabled(model.deleting || model.isLoadingDetail)
     }
 }

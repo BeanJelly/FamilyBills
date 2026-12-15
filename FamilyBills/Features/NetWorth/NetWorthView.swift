@@ -8,8 +8,6 @@ struct NetWorthView: View {
     @Environment(AppModel.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 34
     @State private var model = NetWorthModel()
-    /// 走势图点按 / 拖动的 x 选区（点序号）；nil = 未选中
-    @State private var trendSelection: Double?
 
     private var netWorthRevisionKey: String {
         String(app.revisions.accounts) + ":" + String(app.revisions.entries)
@@ -77,6 +75,7 @@ struct NetWorthView: View {
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
+            .privacyRedacted()
             HStack(alignment: .top, spacing: 36) {
                 VStack(spacing: 2) {
                     Text("资产")
@@ -122,13 +121,8 @@ struct NetWorthView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 20)
                 } else {
-                    trendChart(points)
-                        .padding(.trailing, 4)
-                    // 点按 / 拖动图表时的读出条（无选中则不占位）
-                    if let selection = trendSelection,
-                       points.indices.contains(Int(selection.rounded())) {
-                        trendReadout(points[Int(selection.rounded())])
-                    }
+                    // 图表与读出条收进独立子视图自持选区状态：120Hz 划动不再重渲染 Hero 与账户面板
+                    NetWorthTrendInteractiveChart(points: points, privacyOn: app.settings.privacyOn)
                     // 折叠表格单独成视图、展开状态自己持有：展开 / 收起不再重算整张 Chart
                     NetWorthHistoryTable(points: points)
                 }
@@ -140,143 +134,27 @@ struct NetWorthView: View {
         }
     }
 
-    /// 选中月的读出条：金额逐个脱敏，月份与标签保持可读
-    private func trendReadout(_ point: NetWorthTrendPoint) -> some View {
-        HStack(spacing: 10) {
-            Text(point.label)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(Theme.textHeading)
-            Spacer(minLength: 8)
-            Text("资产 " + Money.compact(point.assets))
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundColor(Theme.income)
-                .privacyRedacted()
-            Text("负债 " + Money.compact(point.liabilities))
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundColor(Theme.danger)
-                .privacyRedacted()
-            Text("净 " + Money.signed(point.net))
-                .font(.caption2.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(Theme.textHeading)
-                .privacyRedacted()
-        }
-    }
-
-    /// 独立图例：实心圆点 + 细线 = 净资产；虚线示意 = 资产 / 负债（系统图例会压住 Y 轴顶部刻度，改自绘）
+    /// 独立图例：实心圆点 + 细线 = 净资产；虚线示意 = 资产 / 负债（复用 ChartLegendDashed）
     private var trendLegend: some View {
         HStack(spacing: 16) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(Theme.primary)
                     .frame(width: 7, height: 7)
-                legendLine(Theme.primary, dashed: false)
-                legendText("净资产")
+                Rectangle()
+                    .fill(Theme.primary)
+                    .frame(width: 13, height: 2)
+                Text("净资产")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            HStack(spacing: 5) {
-                legendLine(Theme.income, dashed: true)
-                legendText("资产")
-            }
-            HStack(spacing: 5) {
-                legendLine(Theme.danger, dashed: true)
-                legendText("负债")
-            }
+            ChartLegendDashed(color: Theme.income, label: "资产")
+            ChartLegendDashed(color: Theme.danger, label: "负债")
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
-    }
-
-    private func legendText(_ label: String) -> some View {
-        Text(label)
-            .font(.caption2)
-            .foregroundColor(Theme.textSecondary)
-            .lineLimit(1)
-            .fixedSize()
-    }
-
-    /// 图例细线：实线，或三段小段模拟虚线示意
-    private func legendLine(_ color: Color, dashed: Bool) -> some View {
-        Group {
-            if dashed {
-                HStack(spacing: 2) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        Rectangle()
-                            .fill(color)
-                            .frame(width: 3, height: 2)
-                    }
-                }
-            } else {
-                Rectangle()
-                    .fill(color)
-                    .frame(width: 13, height: 2)
-            }
-        }
-    }
-
-    /// 三条线：净资产 = 主色 + 面积；资产 / 负债 = 虚线（图例在卡片上方自绘）
-    private func trendChart(_ points: [NetWorthTrendPoint]) -> some View {
-        let privacyOn = app.settings.privacyOn
-        return Chart {
-            ForEach(points) { point in
-                AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.net.doubleValue))
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), Color.clear],
-                                                     startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.net.doubleValue))
-                    .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5))
-                    .foregroundStyle(by: .value("系列", "净资产"))
-                PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.net.doubleValue))
-                    .foregroundStyle(Theme.primary)
-                    .symbolSize(30)
-                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.assets.doubleValue))
-                    .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
-                    .foregroundStyle(by: .value("系列", "资产"))
-                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.liabilities.doubleValue))
-                    .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
-                    .foregroundStyle(by: .value("系列", "负债"))
-            }
-        }
-        .chartForegroundStyleScale(["净资产": Theme.primary, "资产": Theme.income, "负债": Theme.danger])
-        .chartLegend(.hidden)
-        // 两侧各留 0.3 的边距，最右的月份标签（26/11）不贴边
-        .chartXScale(domain: -0.3...Double(max(points.count - 1, 1)) + 0.3)
-        .chartXAxis {
-            AxisMarks(values: stride(from: 0, to: points.count, by: 2).map { Double($0) }) { value in
-                AxisValueLabel {
-                    if let index = value.as(Double.self), points.indices.contains(Int(index)) {
-                        Text(points[Int(index)].label)
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            // 数值标在左边；放右边会压住最右的数据点。
-            // 刻度显式用 compactAxisAmount 渲染成 Text，隐私模式下对金额刻度打码（AxisValueLabel 本体是 ChartContent，挂不了 .redacted）
-            AxisMarks(position: .leading) { value in
-                AxisGridLine().foregroundStyle(Theme.borderLight)
-                AxisValueLabel {
-                    if let amount = value.as(Double.self) {
-                        Text(ChartStyle.compactAxisAmount(amount))
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
-                            .redacted(reason: privacyOn ? .placeholder : [])
-                    }
-                }
-            }
-        }
-        .frame(height: 220)
-        // 点按 / 拖动读出选中月的资产 / 负债 / 净资产（读出条在 trendPanel 内）
-        .chartXSelection(value: $trendSelection)
     }
 
     // MARK: - 账户构成
@@ -356,6 +234,110 @@ struct NetWorthView: View {
                 .monospacedDigit()
                 .foregroundColor(account.type == .credit ? Theme.income : Theme.text)
             }
+        }
+    }
+}
+
+@MainActor
+private struct NetWorthTrendInteractiveChart: View {
+    let points: [NetWorthTrendPoint]
+    let privacyOn: Bool
+    @State private var trendSelection: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            trendChart
+                .padding(.trailing, 4)
+            if let selection = trendSelection, !points.isEmpty {
+                let clamped = min(max(Int(selection.rounded()), 0), points.count - 1)
+                trendReadout(points[clamped])
+            }
+        }
+        .onChange(of: points.count) { _, _ in
+            trendSelection = nil
+        }
+    }
+
+    private var trendChart: some View {
+        let xTicks = stride(from: 0, to: points.count, by: 2).map { Double($0) }
+        return Chart {
+            ForEach(points) { point in
+                AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.netDouble))
+                    .interpolationMethod(.catmullRom)
+                    .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), Color.clear],
+                                                     startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.netDouble))
+                    .interpolationMethod(.catmullRom)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5))
+                    .foregroundStyle(by: .value("系列", "净资产"))
+                PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.netDouble))
+                    .foregroundStyle(Theme.primary)
+                    .symbolSize(30)
+                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.assetsDouble))
+                    .interpolationMethod(.catmullRom)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
+                    .foregroundStyle(by: .value("系列", "资产"))
+                LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.liabilitiesDouble))
+                    .interpolationMethod(.catmullRom)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
+                    .foregroundStyle(by: .value("系列", "负债"))
+            }
+        }
+        .chartForegroundStyleScale(["净资产": Theme.primary, "资产": Theme.income, "负债": Theme.danger])
+        .chartLegend(.hidden)
+        .chartXScale(domain: -0.3...Double(max(points.count - 1, 1)) + 0.3)
+        .chartXAxis {
+            AxisMarks(values: xTicks) { value in
+                AxisValueLabel {
+                    if let index = value.as(Double.self), points.indices.contains(Int(index)) {
+                        Text(points[Int(index)].label)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine().foregroundStyle(Theme.borderLight)
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text(ChartStyle.compactAxisAmount(amount))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                            .redacted(reason: privacyOn ? .placeholder : [])
+                    }
+                }
+            }
+        }
+        .frame(height: 220)
+        .chartXSelection(value: $trendSelection)
+    }
+
+    private func trendReadout(_ point: NetWorthTrendPoint) -> some View {
+        HStack(spacing: 10) {
+            Text(point.label)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+            Spacer(minLength: 8)
+            Text("资产 " + Money.compact(point.assets))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(Theme.income)
+                .privacyRedacted()
+            Text("负债 " + Money.compact(point.liabilities))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(Theme.danger)
+                .privacyRedacted()
+            Text("净 " + Money.signed(point.net))
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(Theme.textHeading)
+                .privacyRedacted()
         }
     }
 }

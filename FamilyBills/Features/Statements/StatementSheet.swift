@@ -93,6 +93,10 @@ final class StatementSheetModel {
         // 功能开关与详情两笔请求并发，快的那笔先落地
         let featuresTask = Task { try await app.features.get() }
         let detailTask = Task { await load(app) }
+        defer {
+            featuresTask.cancel()
+            detailTask.cancel()
+        }
         _ = try? await featuresTask.value
         await detailTask.value
     }

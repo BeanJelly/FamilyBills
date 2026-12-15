@@ -166,11 +166,12 @@ import SwiftUI
 @MainActor struct TimeField: View {
     private let title: String
     private let time: Binding<String>
-    @State private var date = Date()
+    @State private var date: Date
 
     init(_ title: String, time: Binding<String>) {
         self.title = title
         self.time = time
+        _date = State(initialValue: Self.toDate(time.wrappedValue))
     }
 
     var body: some View {
@@ -182,7 +183,6 @@ import SwiftUI
                 .labelsHidden()
         }
         .frame(minHeight: 44)
-        .onAppear { date = toDate(time.wrappedValue) }
         .onChange(of: date) { _, newValue in
             let text = LedgerDate.clockTime(newValue)
             if text != time.wrappedValue {
@@ -190,15 +190,15 @@ import SwiftUI
             }
         }
         .onChange(of: time.wrappedValue) { _, newTime in
-            let converted = toDate(newTime)
+            let converted = Self.toDate(newTime)
             if converted != date {
                 date = converted
             }
         }
     }
 
-    /// "HH:mm" → 今天该时刻（本地时区）；解析失败 → 今天 00:00
-    private func toDate(_ value: String) -> Date {
+    /// "HH:mm" → 今天该时刻（本地时区，秒固定为 0）；解析失败 → 今天 00:00
+    private static func toDate(_ value: String) -> Date {
         let calendar = Calendar.current
         var components = calendar.dateComponents([.year, .month, .day], from: Date())
         let parts = value.split(separator: ":")
@@ -206,6 +206,7 @@ import SwiftUI
         let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
         components.hour = min(max(hour, 0), 23)
         components.minute = min(max(minute, 0), 59)
+        components.second = 0
         return calendar.date(from: components) ?? Date()
     }
 }

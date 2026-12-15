@@ -62,10 +62,11 @@ import UIKit
     // MARK: - 头部
 
     private var headerTitle: some View {
-        HStack(spacing: 10) {
-            AvatarView(name: avatarName, tone: .partner, size: 34)
+        let nickname = app.chat.state?.peer?.nickname ?? ""
+        return HStack(spacing: 10) {
+            AvatarView(name: nickname.isEmpty ? "聊" : nickname, tone: .partner, size: 34)
             VStack(alignment: .leading, spacing: 2) {
-                Text(peerName)
+                Text(nickname.isEmpty ? "家庭聊天" : nickname)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.text)
                     .lineLimit(1)
@@ -80,16 +81,6 @@ import UIKit
                 }
             }
         }
-    }
-
-    private var peerName: String {
-        let nickname = app.chat.state?.peer?.nickname ?? ""
-        return nickname.isEmpty ? "家庭聊天" : nickname
-    }
-
-    private var avatarName: String {
-        let nickname = app.chat.state?.peer?.nickname ?? ""
-        return nickname.isEmpty ? "聊" : String(nickname.prefix(1))
     }
 
     private var statusLine: String {
@@ -192,7 +183,7 @@ private struct ChatScrollCloseness: Equatable {
 /// 消息列表：只读 store 的消息 / 分页 / 未读状态，绝不读 draft / attachmentDrafts——
 /// 打字与上传进度不再让几百条消息行重算（分组 / 时间头已由 store 预计算进 messageRows）。
 /// 左滑时刻的偏移量收进 ChatTimeRevealState：列表 body 不读它，拖动帧不再触发
-/// 回执锚点 / nextSeqMap 的 O(N) 重算。
+/// 回执锚点 / 首条未读前驱的 O(N) 重算。
 @MainActor private struct ChatMessageListView: View {
     @Environment(AppModel.self) private var app
     let chat: ChatStore
@@ -204,12 +195,12 @@ private struct ChatScrollCloseness: Equatable {
     @State private var timeReveal = ChatTimeRevealState()
 
     var body: some View {
-        // 回执锚点：O(N) 一次，行内只做 seq 相等判断
+        // 回执锚点与首条未读前驱：单趟 O(N) 无字典分配，行内只做 seq 相等判断
         let receipts = Self.receiptAnchors(
             rows: chat.messageRows,
             userId: chat.userId,
-            peerLastReadSeq: chat.state?.peerLastReadSeq ?? ChatSeq.zero)
-        let nextSeqs = Self.nextSeqMap(rows: chat.messageRows)
+            peerLastReadSeq: chat.state?.peerLastReadSeq ?? ChatSeq.zero,
+            firstUnread: chat.firstUnread)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -219,7 +210,7 @@ private struct ChatScrollCloseness: Equatable {
                     }
                     ForEach(chat.messageRows) { item in
                         let mine = item.message.senderId == chat.userId
-                        let breaksNext = chat.firstUnread.map { nextSeqs[item.message.seq] == $0 } ?? false
+                        let breaksNext = item.message.seq == receipts.beforeFirstUnread
                         ChatMessageRow(
                             item: item,
                             isMine: mine,
@@ -444,13 +435,23 @@ private struct ChatScrollCloseness: Equatable {
 
     // MARK: - 回执与分组辅助（列表外 O(N) 一次）
 
-    /// 对方已读到的最后一条自己消息（「已读」）+ 自己最后一条入库消息（未读完时「已送达」）
-    private static func receiptAnchors(rows: [ChatMessageRowItem], userId: Int?,
-                                       peerLastReadSeq: String) -> (read: String?, delivered: String?) {
+    /// 对方已读到的最后一条自己消息（「已读」）+ 自己最后一条入库消息（未读完时「已送达」）+ 首条未读的前一条消息（隔断气泡分组）
+    private static func receiptAnchors(
+        rows: [ChatMessageRowItem],
+        userId: Int?,
+        peerLastReadSeq: String,
+        firstUnread: String?
+    ) -> (read: String?, delivered: String?, beforeFirstUnread: String?) {
         var latestMine: String?
         var latestReadMine: String?
+        var previousSeq: String?
+        var beforeUnread: String?
         for row in rows {
             let message = row.message
+            if let firstUnread, message.seq == firstUnread {
+                beforeUnread = previousSeq
+            }
+            previousSeq = message.seq
             guard !message.isSystem, message.senderId == userId else { continue }
             latestMine = message.seq
             if ChatSeq.compare(peerLastReadSeq, message.seq) >= 0 {
@@ -459,19 +460,9 @@ private struct ChatScrollCloseness: Equatable {
         }
         if latestReadMine == latestMine {
             // 自己的消息全部已读：只显示「已读」
-            return (latestReadMine, nil)
+            return (latestReadMine, nil, beforeUnread)
         }
-        return (latestReadMine, latestMine)
-    }
-
-    /// 每条消息的下一条 seq（把「以下为新消息」隔断处的 isGroupedWithNext 强制断开用）
-    private static func nextSeqMap(rows: [ChatMessageRowItem]) -> [String: String] {
-        var next: [String: String] = [:]
-        guard rows.count > 1 else { return next }
-        for index in 0..<(rows.count - 1) {
-            next[rows[index].message.seq] = rows[index + 1].message.seq
-        }
-        return next
+        return (latestReadMine, latestMine, beforeUnread)
     }
 
     // MARK: - 分享
@@ -484,7 +475,16 @@ private struct ChatScrollCloseness: Equatable {
         for file in files {
             do {
                 let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
-                urls.append(try await downloadedFile.writeToTempInBackground())
+                let url = try await downloadedFile.writeToTempInBackground(
+                    prefix: String(file.id.prefix(8)))
+                if Task.isCancelled {
+                    StorageProtection.removeTemporaryFile(url)
+                    for item in urls {
+                        StorageProtection.removeTemporaryFile(item)
+                    }
+                    return
+                }
+                urls.append(url)
             } catch {
                 for url in urls {
                     StorageProtection.removeTemporaryFile(url)

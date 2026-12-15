@@ -123,15 +123,20 @@ struct GoalFormSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                actions
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Theme.borderLight)
-                            .frame(height: 1)
+                SheetActionBar(
+                    cancelTitle: "取消",
+                    saveTitle: model.isSaving ? "保存中…" : "保存",
+                    isSaving: model.isSaving,
+                    onCancel: { dismiss() },
+                    onSave: {
+                        KeyboardHelper.dismiss()
+                        Task {
+                            if await model.save(app) {
+                                dismiss()
+                            }
+                        }
                     }
+                )
             }
         }
         .presentationDetents([.medium, .large])
@@ -239,43 +244,6 @@ struct GoalFormSheet: View {
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.insetBackground)
             )
-        }
-    }
-
-    private var actions: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Text("取消")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.glass)
-            .disabled(model.isSaving)
-            Button {
-                Task {
-                    if await model.save(app) {
-                        dismiss()
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if model.isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(Theme.onPrimary)
-                    }
-                    Text(model.isSaving ? "保存中…" : "保存")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.onPrimary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.primary)
-            // 只锁保存进行中；空名称 / 非法金额交给 save() 的校验给 formError，按钮禁死会让错误提示永远出不来
-            .disabled(model.isSaving)
         }
     }
 }

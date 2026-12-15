@@ -10,11 +10,17 @@ struct DownloadedFile: Sendable {
     let data: Data
     let fileName: String
 
-    /// 写入临时目录并返回 URL（启用系统文件保护；同名覆盖）
-    func writeToTemporaryDirectory() throws -> URL {
+    /// 写入临时目录并返回 URL（启用系统文件保护；支持可选唯一前缀避免同名附件互相覆盖）
+    func writeToTemporaryDirectory(prefix: String? = nil) throws -> URL {
         var safeName = (fileName as NSString).lastPathComponent
         if safeName.isEmpty || safeName == "." || safeName == ".." {
             safeName = "download.bin"
+        }
+        if let prefix, !prefix.isEmpty {
+            let cleanPrefix = (prefix as NSString).lastPathComponent
+            if !cleanPrefix.isEmpty, cleanPrefix != ".", cleanPrefix != ".." {
+                safeName = cleanPrefix + "-" + safeName
+            }
         }
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
         try data.write(to: destination, options: StorageProtection.strictTemporaryWriteOptions)
@@ -22,8 +28,8 @@ struct DownloadedFile: Sendable {
     }
 
     /// 后台写入临时目录（非隔离 async，自动离开主线程）
-    nonisolated func writeToTempInBackground() async throws -> URL {
-        try writeToTemporaryDirectory()
+    nonisolated func writeToTempInBackground(prefix: String? = nil) async throws -> URL {
+        try writeToTemporaryDirectory(prefix: prefix)
     }
 }
 
@@ -186,17 +192,20 @@ final class APIClient {
         try APIJSON.encoder.encode(value)
     }
 
-    /// 二进制下载（导出 CSV / xlsx、备份 JSON）；校验 Content-Type 为 csv / xlsx / json
+    /// 二进制下载（导出 CSV / xlsx、备份 JSON 默认校验 Content-Type；聊天任意附件传 validateExportType = false）
     func download(_ path: String, query: Query = [:], chatUser: Int? = nil,
+                  validateExportType: Bool = true,
                   timeout: TimeInterval = 120) async throws -> DownloadedFile {
         let httpRequest = makeRequest(.get, path, query: query, body: nil, chatUser: chatUser, timeout: timeout)
         let (data, http) = try await executeWithRetry(httpRequest, method: .get, path: path)
         let mimeType = (http.mimeType ?? "").lowercased()
-        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        let acceptable = mimeType.contains("text/csv") || mimeType.contains("spreadsheetml") || mimeType.contains("json")
-            || contentType.contains("text/csv") || contentType.contains("spreadsheetml") || contentType.contains("json")
-        guard acceptable else {
-            throw APIError(status: 502, code: "INVALID_EXPORT", message: "导出文件格式不正确，请重试", existing: nil)
+        if validateExportType {
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            let acceptable = mimeType.contains("text/csv") || mimeType.contains("spreadsheetml") || mimeType.contains("json")
+                || contentType.contains("text/csv") || contentType.contains("spreadsheetml") || contentType.contains("json")
+            guard acceptable else {
+                throw APIError(status: 502, code: "INVALID_EXPORT", message: "导出文件格式不正确，请重试", existing: nil)
+            }
         }
         return DownloadedFile(data: data, fileName: fileName(from: http, mimeType: mimeType))
     }

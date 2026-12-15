@@ -53,6 +53,10 @@ final class AppModel {
     @ObservationIgnored private var lastBillReminderSyncAt: Date?
     /// 预算预警检查的上次执行时间（1 分钟去抖）
     @ObservationIgnored private var lastBudgetCheckAt: Date?
+    /// 已执行过 didSignIn 的会话作用域（防止登录页显式调用与 RootView 监听 scope 变更重复执行）
+    @ObservationIgnored private var signedInScope = ""
+    @ObservationIgnored private var isSyncingBills = false
+    @ObservationIgnored private var isCheckingBudget = false
 
     init() {
         let settings = AppSettings()
@@ -215,6 +219,7 @@ final class AppModel {
     /// 统一登出与 401 清理路径：消除两处清理状态漂移（补齐 Cookie、demo、路由栈、临时文件与图片缓存清理）
     private func resetLocalState(preserveDraft: Bool, clearSessionAfterLogout: Bool = false) {
         isLocked = false
+        signedInScope = ""
         lastBillReminderSyncAt = nil
         lastBudgetCheckAt = nil
         QuickActionBridge.shared.clear()
@@ -266,11 +271,16 @@ final class AppModel {
             // 功能开关与图片缓存都属旧服务器：立即失效 / 清空，避免登录取到旧站的注册开关
             features.invalidate()
             AuthenticatedImage.clearCache()
+            ChatImageThumbnail.clearCache()
         }
     }
 
     /// 登录 / 注册 / 邀请加入成功、`session.setSession` 之后调用：启动聊天，并发刷新分类、预算、离线队列与通知
     func didSignIn() async {
+        let scope = session.scope
+        guard !scope.isEmpty else { return }
+        guard signedInScope != scope else { return }
+        signedInScope = scope
         chat.start()
         let categoriesTask = Task { await session.loadCategories() }
         let budgetTask = Task { await session.loadBudget() }
@@ -327,6 +337,7 @@ final class AppModel {
             }
             Task { await didSignIn() }
         } else {
+            signedInScope = ""
             chat.stop()
         }
     }
@@ -469,7 +480,7 @@ final class AppModel {
     private func openSheetDestination(_ sheet: AppSheet) {
         if sheets.current == sheet { return }
         guard ensureNoUnsavedEditor() else { return }
-        presentOrReplaceSheet(sheet)
+        sheets.replace(with: sheet)
     }
 
     private func openRouteDestination(_ route: Route) {
@@ -488,35 +499,37 @@ final class AppModel {
         return true
     }
 
-    private func presentOrReplaceSheet(_ sheet: AppSheet) {
-        if sheets.current != nil {
-            sheets.replace(with: sheet)
-        } else {
-            sheets.present(sheet)
-        }
-    }
-
     // MARK: - 通知与提醒
 
-    /// 通知排期总入口（自带去抖，仅在对应步骤真正成功后推进去抖时间戳，避免断网失败锁死 10 分钟不重试）
+    /// 通知排期总入口（自带去抖与在途互斥，仅在对应步骤真正成功后推进去抖时间戳）
     func syncNotifications(forceBills: Bool = false) async {
+        let startScope = session.scope
         await notifications.syncDailyReminders(settings: settings)
-        var shouldSyncBills = true
-        if let last = lastBillReminderSyncAt, !forceBills {
+        guard !startScope.isEmpty, session.scope == startScope else { return }
+
+        var shouldSyncBills = !isSyncingBills
+        if shouldSyncBills, let last = lastBillReminderSyncAt, !forceBills {
             shouldSyncBills = Date().timeIntervalSince(last) > 600
         }
         if shouldSyncBills {
+            isSyncingBills = true
             let ok = await notifications.syncBillReminders(app: self)
+            isSyncingBills = false
+            guard session.scope == startScope else { return }
             if ok {
                 lastBillReminderSyncAt = Date()
             }
         }
-        var shouldCheckBudget = true
-        if let last = lastBudgetCheckAt {
+
+        var shouldCheckBudget = !isCheckingBudget
+        if shouldCheckBudget, let last = lastBudgetCheckAt {
             shouldCheckBudget = Date().timeIntervalSince(last) > 60
         }
         if shouldCheckBudget {
+            isCheckingBudget = true
             let checked = await checkBudgetAlert()
+            isCheckingBudget = false
+            guard session.scope == startScope else { return }
             if checked {
                 lastBudgetCheckAt = Date()
             }
@@ -535,7 +548,7 @@ final class AppModel {
         if demo {
             if destination == .openChat {
                 if sheets.current == .chat { return }
-                presentOrReplaceSheet(.chat)
+                sheets.replace(with: .chat)
             } else {
                 toast.show("示例模式下暂不支持该跳转", style: .warning)
             }

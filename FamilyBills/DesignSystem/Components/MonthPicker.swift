@@ -297,18 +297,20 @@ enum MonthPickerStyle: Hashable, Sendable {
     }
 
     var body: some View {
+        let current = currentMonth
+        let label = labelText
         let content = HStack(spacing: style == .inline ? 4 : 0) {
             stepButton("chevron.left", label: "上个月", disabled: prevDisabled) {
                 commitChange(MonthPickerMath.step(month, by: -1,
                                                   allowFuture: allowFuture,
-                                                  currentMonth: currentMonth))
+                                                  currentMonth: current))
             }
 
             Button {
                 showPicker = true
             } label: {
                 HStack(spacing: 2) {
-                    Text(labelText)
+                    Text(label)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -325,16 +327,16 @@ enum MonthPickerStyle: Hashable, Sendable {
             .buttonStyle(.plain)
             .layoutPriority(1)
             .accessibilityLabel("选择年月")
-            .accessibilityValue(labelText)
+            .accessibilityValue(label)
             .popover(isPresented: $showPicker, arrowEdge: .top) {
                 pickerPopover
                     .presentationCompactAdaptation(.popover)
             }
 
-            stepButton("chevron.right", label: "下个月", disabled: nextDisabled) {
+            stepButton("chevron.right", label: "下个月", disabled: nextDisabled(current: current)) {
                 commitChange(MonthPickerMath.step(month, by: 1,
                                                   allowFuture: allowFuture,
-                                                  currentMonth: currentMonth))
+                                                  currentMonth: current))
             }
         }
         .sensoryFeedback(.selection, trigger: month)
@@ -403,8 +405,8 @@ enum MonthPickerStyle: Hashable, Sendable {
         month <= MonthPickerMath.lowerBound
     }
 
-    private var nextDisabled: Bool {
+    private func nextDisabled(current: String) -> Bool {
         if allowFuture { return month >= MonthPickerMath.upperBoundAll }
-        return month >= currentMonth
+        return month >= current
     }
 }

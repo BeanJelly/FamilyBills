@@ -86,10 +86,8 @@ final class ReceivableHistoryModel {
                         if !model.error.isEmpty {
                             ErrorBanner(message: model.error)
                         }
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            ForEach(model.rows) { row in
-                                historyRow(row)
-                            }
+                        ForEach(model.rows) { row in
+                            historyRow(row)
                         }
                     }
                     loadMoreButton
@@ -137,6 +135,7 @@ final class ReceivableHistoryModel {
                     .font(.caption)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
+                    .privacyRedacted()
                 Text(row.stampText)
                     .font(.caption2)
                     .monospacedDigit()

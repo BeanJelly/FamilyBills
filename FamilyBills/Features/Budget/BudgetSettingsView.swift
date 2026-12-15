@@ -271,6 +271,10 @@ struct BudgetSettingsView: View {
                 await app.session.loadCategories()
             }
         }
+        .onChange(of: app.revisions.budget) { _, _ in
+            guard !model.isDirty, !model.isSaving else { return }
+            Task { await model.load(app) }
+        }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
         .confirmationDialog("切换预算月份？", isPresented: $showScopeConfirm, titleVisibility: .visible) {
@@ -691,11 +695,12 @@ struct BudgetSettingsView: View {
     /// 行内金额直接用下标 Binding（O(1) 写入）；分类名 / 颜色走一次性建好的索引
     private func budgetRow(_ row: Binding<CategoryBudgetInput>, _ categoriesByID: [Int: Category]) -> some View {
         let value = row.wrappedValue
+        let name = categoryName(value.categoryId, categoriesByID)
         return HStack(spacing: 10) {
             Circle()
                 .fill(Theme.categoryColor(categoriesByID[value.categoryId]?.color))
                 .frame(width: 10, height: 10)
-            Text(categoryName(value.categoryId, categoriesByID))
+            Text(name)
                 .font(.subheadline)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
@@ -711,7 +716,7 @@ struct BudgetSettingsView: View {
                         .fill(Theme.insetBackground)
                 )
                 .frame(maxWidth: 120)
-                .accessibilityLabel(categoryName(value.categoryId, categoriesByID) + "预算")
+                .accessibilityLabel(name + "预算")
             Button {
                 model.removeCategoryBudget(value.categoryId)
             } label: {
@@ -721,7 +726,7 @@ struct BudgetSettingsView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.textMuted)
-            .accessibilityLabel("删除" + categoryName(value.categoryId, categoriesByID) + "预算")
+            .accessibilityLabel("删除" + name + "预算")
             .disabled(model.isSaving)
         }
     }
@@ -731,24 +736,16 @@ struct BudgetSettingsView: View {
     }
 
     private var saveButton: some View {
-        Button {
+        AsyncActionButton(
+            title: model.isSaving
+                ? "保存中…"
+                : (model.scope.isEmpty ? "保存默认预算" : "保存 " + model.scope + " 预算"),
+            style: .primary,
+            busy: model.isSaving,
+            disabled: model.isLoading
+        ) {
+            KeyboardHelper.dismiss()
             Task { await model.save(app) }
-        } label: {
-            HStack(spacing: 8) {
-                if model.isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(model.isSaving
-                     ? "保存中…"
-                     : (model.scope.isEmpty ? "保存默认预算" : "保存 " + model.scope + " 预算"))
-                    .foregroundStyle(Theme.onPrimary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(model.isSaving || model.isLoading)
     }
 }

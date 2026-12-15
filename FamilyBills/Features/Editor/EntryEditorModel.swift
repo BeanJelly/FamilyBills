@@ -72,11 +72,11 @@ final class EntryEditorModel {
     /// 优惠券（仅支出，选填）
     var discountAmount = ""
     /// 编辑时带（乐观锁）；新建为 nil
-    var version: Int?
+    @ObservationIgnored var version: Int?
     /// 疑似重复确认后置 true 重提
-    var force: Bool?
+    @ObservationIgnored var force: Bool?
     /// 幂等键：新建 / 复制 / 新建转账时生成，保存成功或入队后重新生成；编辑为 nil
-    var requestId: String?
+    @ObservationIgnored var requestId: String?
 
     // MARK: - 运行状态
 
@@ -91,7 +91,7 @@ final class EntryEditorModel {
     /// 「已保存 ¥x」闪现文案（1.8 秒后清空）
     var savedFlash: String?
     /// 闪现文案的代次：连续保存时旧定时器不再清掉新一轮文案
-    var flashToken = 0
+    @ObservationIgnored var flashToken = 0
     var markAfterSave: MarkAfterSave?
     var recognizedItems: [RecognizedItem]?
     var isRecognizing = false
@@ -115,9 +115,11 @@ final class EntryEditorModel {
     var markContext: ReceivableEditorContext?
 
     /// 最近一次识别成功的压缩图，保存成功后自动上传为票据附件
-    private(set) var recognizedImage: Data?
+    @ObservationIgnored private(set) var recognizedImage: Data?
+    /// 在途截图识别任务：关闭弹层或切到转账时立即取消，防幽灵回填
+    @ObservationIgnored private var recognitionTask: Task<Void, Never>?
     /// 打开时的表单快照：isDirty = 当前快照 != 它
-    private var originalSnapshot = EditorSnapshot(
+    @ObservationIgnored private var originalSnapshot = EditorSnapshot(
         type: .expense, amount: "", categoryID: 1, memberID: 0, beneficiary: "",
         accountID: nil, outAccountID: 0, inAccountID: 0, occurredOn: "", occurredTime: "",
         note: "", discountAmount: "", feeAmount: "", markAfterSave: nil)
@@ -190,6 +192,7 @@ final class EntryEditorModel {
         detailsOpen = restoredFromParked || details
         // 恢复出来的草稿算「有未保存的修改」：直接下滑关闭时要照常确认
         originalSnapshot = restoredFromParked ? blankSnapshot : snapshot()
+        refreshTemplates()
     }
 
     // MARK: - 派生状态
@@ -262,13 +265,12 @@ final class EntryEditorModel {
             managedTemplates = []
             return
         }
+        let validIDs = Set(app.session.categories.filter { $0.type == entryType }.map(\.id))
         templates = app.quickEntry.recentTemplates().filter { item in
-            item.type == entryType
-                && app.session.categories.contains { $0.id == item.categoryID && $0.type == item.type }
+            item.type == entryType && validIDs.contains(item.categoryID)
         }
         managedTemplates = app.quickEntry.allTemplates().filter { item in
-            item.type == entryType
-                && app.session.categories.contains { $0.id == item.categoryID && $0.type == item.type }
+            item.type == entryType && validIDs.contains(item.categoryID)
         }
     }
 
@@ -345,6 +347,7 @@ final class EntryEditorModel {
                 ?? (newType == .expense ? 1 : 101)
         }
         if newType == .transfer {
+            cancelRecognition()
             outAccountID = 0
             inAccountID = 0
         }
@@ -352,11 +355,11 @@ final class EntryEditorModel {
 
     // MARK: - 加载
 
-    /// 强制刷新分类（分类区「重新加载」按钮与打开时）
-    @MainActor func loadCategories(_ app: AppModel) async {
+    /// 刷新分类（打开时优先复用会话缓存，分类区「重新加载」传 force: true）
+    @MainActor func loadCategories(_ app: AppModel, force: Bool = false) async {
         categoryLoading = true
         defer { categoryLoading = false }
-        await app.session.loadCategories(force: true)
+        await app.session.loadCategories(force: force)
         // 分类列表变化会影响组合胶囊的「分类已删」过滤
         refreshTemplates()
         formError = ""
@@ -400,13 +403,13 @@ final class EntryEditorModel {
             formError = "请选择 1900 年至今天之间的日期"
             return
         }
-        occurredTime = LedgerDate.normalizeTime(occurredTime.isEmpty ? LedgerDate.nowTime() : occurredTime)
+        let normalizedTime = LedgerDate.normalizeTime(occurredTime.isEmpty ? LedgerDate.nowTime() : occurredTime)
         if isTransfer {
-            await saveTransfer(app)
+            await saveTransfer(app, normalizedTime: normalizedTime)
             return
         }
         guard !categoryList.isEmpty else { return }
-        await submit(app)
+        await submit(app, normalizedTime: normalizedTime)
     }
 
     /// 手续费校验：非法格式返回错误文案（由保存流阻断提交，不再静默清零按 0 入账）
@@ -420,7 +423,7 @@ final class EntryEditorModel {
     }
 
     /// 转账保存：校验手续费与账户 → createTransfer / updateTransfer；新建遇网络错误入离线队列
-    @MainActor private func saveTransfer(_ app: AppModel) async {
+    @MainActor private func saveTransfer(_ app: AppModel, normalizedTime: String) async {
         if let feeError = validateFee() {
             errorTick += 1
             formError = feeError
@@ -450,7 +453,7 @@ final class EntryEditorModel {
             feeAmount: fee.isEmpty ? nil : fee,
             memberId: memberID,
             occurredOn: occurredOn,
-            occurredTime: occurredTime,
+            occurredTime: normalizedTime,
             note: note,
             version: editing?.version,
             requestId: editing == nil ? requestId : nil
@@ -507,9 +510,9 @@ final class EntryEditorModel {
     }
 
     /// 收支保存：先编码得到原始请求体，再用同一份 bodyData 发请求（离线入队需要一致）
-    @MainActor private func submit(_ app: AppModel) async {
+    @MainActor private func submit(_ app: AppModel, normalizedTime: String) async {
         let editing = editingEntry
-        let input = entryInput()
+        let input = entryInput(normalizedTime: normalizedTime)
         let bodyData: Data
         do {
             bodyData = try app.api.encode(input)
@@ -756,6 +759,21 @@ final class EntryEditorModel {
 
     // MARK: - 截图识别
 
+    /// 启动可取消的截图识别任务（关闭弹层或切到转账时自动取消）
+    @MainActor func startRecognition(image: Data, app: AppModel) {
+        guard !isRecognizing, !isSaving else { return }
+        recognitionTask?.cancel()
+        recognitionTask = Task { [weak self] in
+            guard let self else { return }
+            await self.recognize(image: image, app: app)
+        }
+    }
+
+    func cancelRecognition() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
+    }
+
     /// 压缩 → base64 → 识别 → 回填（具体步骤在 RecognitionController，这里转发的规格入口）
     @MainActor func recognize(image: Data, app: AppModel) async {
         await RecognitionController.recognize(image: image, app: app, model: self)
@@ -773,7 +791,7 @@ final class EntryEditorModel {
     /// 识别结果回填：空值保留表单默认；收入把归属重置家庭公共；时刻截到分钟
     func applyRecognized(_ item: RecognizedItem) {
         recognizedItems = nil
-        guard editingTransfer == nil else { return }
+        guard editingTransfer == nil, !isTransfer else { return }
         type = item.type == .income ? .income : .expense
         if item.type == .income {
             beneficiary = APIConstants.beneficiaryHome
@@ -810,7 +828,7 @@ final class EntryEditorModel {
     }
 
     /// 组装 EntryInput：优惠券仅支出且填了才带；编辑带 version 不带 requestId
-    private func entryInput() -> EntryInput {
+    private func entryInput(normalizedTime: String) -> EntryInput {
         let discount = discountAmount.trimmingCharacters(in: .whitespaces)
         return EntryInput(
             type: type == .income ? .income : .expense,
@@ -820,7 +838,7 @@ final class EntryEditorModel {
             beneficiary: beneficiary,
             accountId: accountID,
             occurredOn: occurredOn,
-            occurredTime: occurredTime,
+            occurredTime: normalizedTime,
             note: note,
             discountAmount: type == .expense && !discount.isEmpty ? discount : nil,
             version: editingEntry?.version,
@@ -833,17 +851,13 @@ final class EntryEditorModel {
     @MainActor private func uploadRecognizedImageIfNeeded(_ app: AppModel, entryID: Int) {
         guard let image = recognizedImage else { return }
         clearRecognizedImage()
-        Task { [weak self] in
+        Task {
             do {
                 _ = try await app.services.entries.uploadAttachment(
                     entryID: entryID, fileData: image, fileName: "票据.jpg", mimeType: "image/jpeg")
                 app.dataChanged(domains: .entries)
                 app.toast.success("识别图已自动附到这笔账目")
             } catch {
-                // 若编辑器仍打开且尚未加载新识别图，把原图保留回来便于继续使用或提示
-                if let self, self.recognizedImage == nil {
-                    self.recognizedImage = image
-                }
                 app.toast.show("票据自动附上失败，可在账单详情手动补传", style: .warning, duration: 4)
             }
         }

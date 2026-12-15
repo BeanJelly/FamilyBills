@@ -2,7 +2,7 @@ import SwiftUI
 
 // 家庭净资产状态机（拆离自 NetWorthView.swift，使用 GenerationGate 防竞态）
 
-/// 走势图数据点（x = 点序号）
+/// 走势图数据点（x = 点序号，预存 Double 避免划动图表时重复构造 NSDecimalNumber）
 struct NetWorthTrendPoint: Identifiable {
     let index: Int
     let label: String
@@ -10,6 +10,9 @@ struct NetWorthTrendPoint: Identifiable {
     let assets: Decimal
     let liabilities: Decimal
     let net: Decimal
+    let assetsDouble: Double
+    let liabilitiesDouble: Double
+    let netDouble: Double
 
     var id: Int { index }
 }
@@ -92,7 +95,10 @@ final class NetWorthModel {
                 month: point.month,
                 assets: point.assets,
                 liabilities: point.liabilities,
-                net: point.net
+                net: point.net,
+                assetsDouble: point.assets.doubleValue,
+                liabilitiesDouble: point.liabilities.doubleValue,
+                netDouble: point.net.doubleValue
             )
         }
     }

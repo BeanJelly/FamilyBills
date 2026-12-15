@@ -119,7 +119,7 @@ final class ImportModel {
     var step: ImportStep = .pick
     var parseResult: ImportParseResult?
     var fileName = ""
-    var accounts: [AccountOption] = []
+    @ObservationIgnored private var accounts: [AccountOption] = []
     var progress = ImportProgress()
     var failures: [ImportFailure] = []
     /// 失败或未执行完的可重试行（配合 requestId 幂等键安全重跑）
@@ -130,6 +130,7 @@ final class ImportModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored var aborted = false
+    @ObservationIgnored private var importTask: Task<Void, Never>?
 
     private(set) var importableRows: [ImportRow] = []
     private(set) var previewRows: [ImportPreviewRow] = []
@@ -206,10 +207,14 @@ final class ImportModel {
         netAmount = Decimal(0)
     }
 
-    /// 主动暂停/取消正在进行的导入循环
+    /// 主动暂停/取消正在进行的导入循环（立即取消在途 HTTP 请求，避免等待超时）
     func cancelRunning() {
         aborted = true
-        pauseBanner = "已暂停导入，可点击「重试失败/未完成项」继续（已导入的不会重复）。"
+        importTask?.cancel()
+        importTask = nil
+        if step == .importing {
+            pauseBanner = "已暂停导入，可点击「重试失败/未完成项」继续（已导入的不会重复）。"
+        }
     }
 
     // MARK: - 派生数据重建
@@ -237,6 +242,24 @@ final class ImportModel {
     }
 
     // MARK: - 导入执行（串行逐行 POST + 连续瞬时错误熔断 + 仅重试失败项）
+
+    @MainActor func startRun(_ app: AppModel) {
+        guard step != .importing else { return }
+        importTask?.cancel()
+        importTask = Task { [weak self] in
+            guard let self else { return }
+            await self.run(app)
+        }
+    }
+
+    @MainActor func startRetryFailed(_ app: AppModel) {
+        guard step != .importing, !retryableRows.isEmpty else { return }
+        importTask?.cancel()
+        importTask = Task { [weak self] in
+            guard let self else { return }
+            await self.retryFailed(app)
+        }
+    }
 
     @MainActor func run(_ app: AppModel) async {
         await executeRows(importableRows, app: app)
@@ -319,6 +342,10 @@ final class ImportModel {
                 consecutiveTransient = 0
             } catch {
                 let api = error as? APIError
+                if api?.isCancelled == true || aborted || Task.isCancelled {
+                    nextRetryable.append(contentsOf: targetRows[position...])
+                    break
+                }
                 if api?.code == "DUPLICATE_SUSPECTED" {
                     progress.duplicated += 1
                     consecutiveTransient = 0
@@ -347,16 +374,19 @@ final class ImportModel {
         }
         retryableRows = nextRetryable
         step = .done
+        importTask = nil
         if progress.ok > 0 {
             app.usage.track(.csvImport)
+            app.session.invalidateBudget()
+            await app.session.loadBudget(force: true)
+            app.dataChanged(domains: .entriesAndAccounts)
         }
         if progress.failed > 0 || !pauseBanner.isEmpty {
             errorTick += 1
-        } else {
+        } else if !(aborted || Task.isCancelled) {
+            // 用户暂停 / 离开页面（被中断）不报错，也不给「成功」反馈
             successTick += 1
         }
-        app.session.invalidateBudget()
-        app.dataChanged(domains: .entriesAndAccounts)
     }
 
     private static func computeOccurrenceByLine(_ rows: [ImportRow]) -> [Int: Int] {

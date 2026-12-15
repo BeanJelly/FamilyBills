@@ -19,9 +19,11 @@ final class ReviewModel {
     private(set) var healthError = ""
     var successTick = 0
     var errorTick = 0
+    private(set) var hasAttemptedLoad = false
 
     @ObservationIgnored private var gate = GenerationGate()
-    @ObservationIgnored private var hasAttemptedLoad = false
+    @ObservationIgnored private var healthGate = GenerationGate()
+    @ObservationIgnored private var regenerateTask: Task<Void, Never>?
     /// AI 摘要生成期间若收到外部领域变更，暂存标志待生成完毕后再静默补刷，避免打断 AI 请求
     @ObservationIgnored private var pendingReloadAfterRegenerate = false
 
@@ -44,7 +46,7 @@ final class ReviewModel {
 
     // MARK: - 加载
 
-    /// 外部领域变更触发的刷新：AI 重新生成期间延迟执行，不覆盖正在进行的模型请求
+    /// 外部领域变更或下拉刷新触发：AI 重新生成期间延迟执行，不覆盖正在进行的模型请求
     func reloadOnDataChange(_ app: AppModel) async {
         if isRegenerating {
             pendingReloadAfterRegenerate = true
@@ -53,12 +55,26 @@ final class ReviewModel {
         await load(app, regenerate: false, forceHealth: true)
     }
 
+    func startRegenerate(_ app: AppModel) {
+        guard !isRegenerating else { return }
+        regenerateTask?.cancel()
+        regenerateTask = Task { [weak self] in
+            guard let self else { return }
+            await self.load(app, regenerate: true)
+        }
+    }
+
+    func cancelRegenerate() {
+        regenerateTask?.cancel()
+        regenerateTask = nil
+    }
+
     func load(_ app: AppModel, regenerate: Bool, forceHealth: Bool = false) async {
-        hasAttemptedLoad = true
         let targetMonth = month
         if regenerate {
             isRegenerating = true
         } else {
+            cancelRegenerate()
             isLoading = true
             loadError = ""
             isRegenerating = false
@@ -69,6 +85,9 @@ final class ReviewModel {
             if gate.isCurrent(request) {
                 isLoading = false
                 isRegenerating = false
+                if !Task.isCancelled {
+                    hasAttemptedLoad = true
+                }
             }
         }
         do {
@@ -128,10 +147,14 @@ final class ReviewModel {
 
     private func loadHealth(_ app: AppModel, force: Bool) async {
         if !force, health != nil { return }
+        let token = healthGate.next()
         healthError = ""
         do {
-            health = try await app.services.statistics.healthCheck()
+            let report = try await app.services.statistics.healthCheck()
+            guard healthGate.isCurrent(token) else { return }
+            health = report
         } catch {
+            guard healthGate.isCurrent(token) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             healthError = APIError.message(error)
         }
@@ -157,7 +180,7 @@ final class ReviewModel {
     }
 
     private static func localStamp(_ date: Date) -> String {
-        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let parts = LedgerDate.shanghaiCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         func two(_ value: Int?) -> String {
             let number = value ?? 0
             return number >= 10 ? String(number) : "0" + String(number)
@@ -169,9 +192,9 @@ final class ReviewModel {
 
     var statementStatusLabel: String {
         switch current?.statementStatus {
-        case "CLOSED":
+        case APIConstants.statementClosed:
             return "该月已对清"
-        case "OPEN":
+        case APIConstants.statementOpen:
             return "对账单确认中"
         default:
             return "当月还没有对账单"

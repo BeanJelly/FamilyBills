@@ -504,7 +504,43 @@ struct AuthenticatedImage: View {
 struct ToastOverlay: View
 ```
 
-### 6.11 使用约定
+### 6.11 `Components/CommonChrome.swift` · 图例（`Components/ChartStyle.swift`）
+
+```swift
+/// 分区标题（List 分组的 header）；替代各页自己包一层的 sectionHeader(_:caption:)
+@MainActor struct SectionHeader: View {
+    init(title: String, caption: String? = nil)
+}
+
+/// 表单 Sheet 底部「取消 / 保存」操作栏：pageBackground 实底 + 顶部细线；
+/// 取消 = .glass，保存 = .glassProminent + tint(Theme.primary)；保存中转圈并禁用
+@MainActor struct SheetActionBar: View {
+    init(cancelTitle: String = "取消", saveTitle: String = "保存", isSaving: Bool = false,
+         isSaveDisabled: Bool = false, onCancel: @escaping () -> Void, onSave: @escaping () -> Void)
+}
+
+/// 带忙碌态的整行宽按钮，外观就是系统 Liquid Glass 按钮：
+/// primary = glassProminent + tint(Theme.primary)，secondary / destructive = glass + 对应文字色；
+/// busy 时显示转圈并禁用
+enum AsyncActionButtonStyle: Hashable, Sendable { case primary, secondary, destructive }
+@MainActor struct AsyncActionButton: View {
+    init(title: String, systemImage: String? = nil, style: AsyncActionButtonStyle = .primary,
+         busy: Bool = false, disabled: Bool = false, action: @escaping () -> Void)
+}
+
+/// 常规字号横排、无障碍大字号自动改纵排（同一组子视图只写一遍）
+@MainActor struct AdaptiveHStack<Content: View>: View {
+    init(alignment: VerticalAlignment = .center, spacing: CGFloat = 10,
+         axSpacing: CGFloat? = nil, axAlignment: HorizontalAlignment = .leading,
+         @ViewBuilder content: () -> Content)
+}
+
+/// 图例：实心圆点 / 虚线示意
+@MainActor struct ChartLegendDot: View { init(color: Color, label: String) }
+@MainActor struct ChartLegendDashed: View { init(color: Color, label: String) }
+```
+
+### 6.12 使用约定
 
 * 金额一律用 `MoneyText` / `AnimatedMoneyText`（自带隐私打码）；不要自己拼 `"¥" + 字符串`。
 * 页面状态三件套统一：加载中 `SkeletonListView` / `ProgressView`；无数据 `AsyncStateView(kind: .empty, …)`；
@@ -512,6 +548,10 @@ struct ToastOverlay: View
 * 实底卡片用 `PanelCard` 或 `.cardSurface()`；行内小标签用 `StatusChip`。
 * **不要往内容上叠悬浮按钮**。「记一笔 / 聊天」在 Tab 首页导航栏右上角（`AddEntryToolbarButton` / `ChatToolbarButton`，
   在 `DesignSystem/Components/PrimaryActions.swift`）；页面底部不用再留空。
+* **整行宽的保存 / 提交 / 主操作按钮一律用 `AsyncActionButton`**，表单 Sheet 底部的「取消 / 保存」用 `SheetActionBar`。
+  两个组件的外观固定为系统 Liquid Glass，**不要改成 `.buttonStyle(.plain)` 加自绘圆角底色**——全 App 的操作按钮是同一套玻璃外观，
+  改扁了会和其余 40 多处对不上。图标按钮（只有图标、不撑满整行）和小号文字链接不在此列。
+* 「常规字号横排、无障碍大字号纵排」用 `AdaptiveHStack`，不要在调用点把 `VStack` / `HStack` 两套布局各抄一遍。
 
 
 ## 修订 · 2026-12-10 审计修复
@@ -569,3 +609,14 @@ CI 每次推送都会在模拟器里截一批图（见 README「自动截图」�
 - **年报「月度节奏」**：12 根柱子太窄，柱顶的金额和柱底的「全年最高」放不下。改成月份只标数字，最高的月份写在柱子下面。
 - **账目详情的录入 / 修改时间**用 `LedgerDate.shortStamp`（「Hel · 12-11 14:06」），不再折行。
 - **统计页维度卡**的两排分段控件撑满整行。
+
+## 修订 · 2026-12-15 全页面复查（接续 2026-12-14 的业务修复）
+
+- **公共组件收口**：§6.11 新增，§6.12 补了两条约定。`AsyncActionButton` / `SheetActionBar` 的外观定死为系统 Liquid Glass
+  （中途有一版做成了扁平填充，和全 App 其余玻璃按钮对不上，已改回）。登录 / 注册 / 导入 / 记账 / 各设置页手写的
+  「ProgressView + 文字 + glassProminent」都并进了 `AsyncActionButton`；「大字号纵排」并进了 `AdaptiveHStack`。
+- **二级推入页的 `.contentMargins(.bottom, 96, for: .scrollContent)` 保留**（`specs/ui-polish-plan.md` #14、
+  `specs/deep-audit-polish-plan.md` §3 明确要求补的），示例模式的两个 Tab 根视图同样要有。
+- **周期账单的写操作按领域广播**：新增 / 编辑 / 立即记账会广播 `entries` + `accounts` + `recurring`（本期扣款日已到时服务端会立刻补记一笔），
+  跳过 / 停用广播 `recurring`。账单页、订阅日历、「我的」的周期账单计数与到期提醒随之刷新。
+- 从备份恢复后作废并重取预算 / 分类的会话缓存，不再等下次登录才更新。

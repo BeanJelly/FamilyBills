@@ -5,6 +5,17 @@ import UIKit
 // 任务 B2 · 识别行的三个图片来源：相册选图（PhotosPicker）、拍照（UIImagePickerController）、剪贴板读取（UIPasteboard）。
 // 对应 Web 端 EntryEditor.vue 的识别截图 / 拍照 / 粘贴识别入口。
 
+@MainActor private func recognitionCapsuleLabel(_ title: String, systemImage: String) -> some View {
+    Label(title, systemImage: systemImage)
+        .font(.footnote)
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .background(Capsule().fill(Theme.primarySoft))
+        .foregroundStyle(Theme.primary)
+}
+
 /// 相册选图按钮「识别截图」：选中图片读出 Data 后回调（识别由调用方接手）
 @MainActor struct PhotoPickerButton: View {
     var label: String = "识别截图"
@@ -15,14 +26,7 @@ import UIKit
 
     var body: some View {
         PhotosPicker(selection: $selection, matching: .images) {
-            Label(label, systemImage: systemImage)
-                .font(.footnote)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(Capsule().fill(Theme.primarySoft))
-                .foregroundStyle(Theme.primary)
+            recognitionCapsuleLabel(label, systemImage: systemImage)
         }
         .disabled(disabled)
         .onChange(of: selection) { _, item in
@@ -102,14 +106,7 @@ final class CameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, 
         Button {
             showCamera = true
         } label: {
-            Label("拍照", systemImage: "camera")
-                .font(.footnote)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(Capsule().fill(Theme.primarySoft))
-                .foregroundStyle(Theme.primary)
+            recognitionCapsuleLabel("拍照", systemImage: "camera")
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -140,14 +137,7 @@ final class CameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, 
         Button {
             Task { await readPasteboard() }
         } label: {
-            Label("粘贴识别", systemImage: "doc.on.clipboard")
-                .font(.footnote)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(Capsule().fill(Theme.primarySoft))
-                .foregroundStyle(Theme.primary)
+            recognitionCapsuleLabel("粘贴识别", systemImage: "doc.on.clipboard")
         }
         .buttonStyle(.plain)
         .disabled(disabled)

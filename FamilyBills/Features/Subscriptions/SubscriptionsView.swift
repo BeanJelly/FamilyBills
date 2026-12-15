@@ -225,7 +225,6 @@ final class SubscriptionsModel {
 
 @MainActor struct SubscriptionsView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = SubscriptionsModel()
 
     var body: some View {
@@ -316,18 +315,10 @@ final class SubscriptionsModel {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // 无障碍大字号：三列改纵向堆叠，数字不再被压扁
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 12) {
-                    expenseColumn
-                    incomeColumn
-                    rulesColumn
-                }
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    expenseColumn
-                    incomeColumn
-                    rulesColumn
-                }
+            AdaptiveHStack(alignment: .top, spacing: 12) {
+                expenseColumn
+                incomeColumn
+                rulesColumn
             }
         }
     }
@@ -385,7 +376,7 @@ final class SubscriptionsModel {
                     .monospacedDigit()
                     .foregroundColor(Theme.textHeading)
                     .privacyRedacted()
-                Text(countdownLabel(item.daysUntil))
+                Text(RecurringMath.countdownLabel(item.daysUntil))
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundColor(item.daysUntil <= 3 ? Theme.danger : Theme.textMuted)
@@ -403,12 +394,6 @@ final class SubscriptionsModel {
             return "每 " + (item.intervalDays.map(String.init) ?? "?") + " 天"
         }
         return "每月"
-    }
-
-    private func countdownLabel(_ days: Int) -> String {
-        if days == 0 { return "今天" }
-        if days == 1 { return "明天" }
-        return String(days) + " 天后"
     }
 }
 
@@ -463,18 +448,9 @@ private struct FinanceCalendar: View {
     /// 禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
     private var switcher: some View {
         HStack(alignment: .center, spacing: 2) {
-            Button {
+            stepButton("chevron.left", label: "上个月", disabled: prevDisabled) {
                 model.shiftCalendar(-1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(prevDisabled ? Theme.textFaint : Theme.textSecondary)
-                    .frame(width: 28, height: 36)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(prevDisabled)
-            .accessibilityLabel("上个月")
 
             Button {
                 showMonthPopover = true
@@ -506,20 +482,26 @@ private struct FinanceCalendar: View {
                 .presentationCompactAdaptation(.popover)
             }
 
-            Button {
+            stepButton("chevron.right", label: "下个月", disabled: nextDisabled) {
                 model.shiftCalendar(1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(nextDisabled ? Theme.textFaint : Theme.textSecondary)
-                    .frame(width: 28, height: 36)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(nextDisabled)
-            .accessibilityLabel("下个月")
         }
         .layoutPriority(1)
+    }
+
+    /// 紧凑箭头钮：禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
+    private func stepButton(_ systemImage: String, label: String, disabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(disabled ? Theme.textFaint : Theme.textSecondary)
+                .frame(width: 28, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(label)
     }
 
     // MARK: - 网格
@@ -596,23 +578,12 @@ private struct FinanceCalendar: View {
 
     private var legend: some View {
         HStack(alignment: .center, spacing: 12) {
-            legendItem(color: Theme.primary, label: "周期扣款")
-            legendItem(color: Theme.danger, label: "信用卡")
-            legendItem(color: Theme.income, label: "储蓄目标")
+            ChartLegendDot(color: Theme.primary, label: "周期扣款")
+            ChartLegendDot(color: Theme.danger, label: "信用卡")
+            ChartLegendDot(color: Theme.income, label: "储蓄目标")
             Spacer(minLength: 0)
         }
         .padding(.top, 4)
-    }
-
-    private func legendItem(color: Color, label: String) -> some View {
-        HStack(alignment: .center, spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(Theme.textMuted)
-        }
     }
 
     private var eventList: some View {

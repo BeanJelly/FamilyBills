@@ -12,13 +12,18 @@ final class BudgetYearlyModel {
     private(set) var isBusy = false
     var successTick = 0
     var errorTick = 0
+    @ObservationIgnored private var gate = GenerationGate()
 
     /// 动态取当前年：跨年驻留页面后 load / save 都落到新年份，不再冻结启动时的年份
     var yearValue: Int { LedgerDate.currentYear() }
 
     /// 请求失败静默（预算页其余部分不受影响）
     @MainActor func load(_ app: AppModel) async {
-        data = try? await app.services.budgets.yearly(year: yearValue)
+        let token = gate.next()
+        if let loaded = try? await app.services.budgets.yearly(year: yearValue),
+           gate.isCurrent(token) {
+            data = loaded
+        }
     }
 
     func startEdit() {
@@ -37,10 +42,7 @@ final class BudgetYearlyModel {
 
     /// 年度预算允许 0（留空才清除），格式与上限规则同 Money（≤ 99,999,999.99）
     private func isValidDraft(_ text: String) -> Bool {
-        guard text.range(of: "^\\d{1,8}(\\.\\d{1,2})?$", options: .regularExpression) != nil,
-              let value = Money.parse(text),
-              let limit = Decimal(string: Money.maxText) else { return false }
-        return value >= 0 && value <= limit
+        !text.hasPrefix("-") && Money.isDecimalText(text)
     }
 
     /// YTD 进度百分比（total 未设 / ≤ 0 → nil）
@@ -66,6 +68,7 @@ final class BudgetYearlyModel {
         }
         isBusy = true
         defer { isBusy = false }
+        gate.invalidate()
         do {
             data = try await app.services.budgets.saveYearly(
                 year: yearValue,
@@ -74,6 +77,7 @@ final class BudgetYearlyModel {
             isEditing = false
             draft = ""
             successTick += 1
+            app.dataChanged(domains: .budget)
             app.toast.success(clean.isEmpty ? "年度预算已清除" : "年度预算已保存")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -125,7 +129,8 @@ struct BudgetYearlyCard: View {
                 })
             }
         }
-        .task {
+        .task(id: String(app.revisions.budget) + ":" + String(app.revisions.entries)) {
+            guard !model.isBusy else { return }
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

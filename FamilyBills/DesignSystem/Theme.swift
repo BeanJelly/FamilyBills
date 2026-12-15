@@ -47,7 +47,7 @@ fileprivate func parseHexColor(_ raw: String) -> ParsedHexColor? {
     func component(_ index: Int) -> Double {
         Double(bytes[index]) / 255
     }
-    if bytes.count == 8 {
+    if bytes.count == 4 {
         return ParsedHexColor(red: component(0), green: component(1), blue: component(2), opacity: component(3))
     }
     return ParsedHexColor(red: component(0), green: component(1), blue: component(2), opacity: 1)

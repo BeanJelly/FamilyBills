@@ -10,22 +10,38 @@ import UserNotifications
 @MainActor @Observable
 final class NotificationSettingsModel {
     var isSendingTest = false
+    var grantedTick = 0
+    var deniedTick = 0
 
     /// 首次开启任一提醒开关时请求系统授权；被拒绝则回拨开关并提示
-    func enableReminder(app: AppModel, revert: @MainActor () -> Void) async {
+    func enableReminder(
+        app: AppModel,
+        revert: @MainActor () -> Void,
+        onAuthorized: (@MainActor () async -> Void)? = nil
+    ) async {
         let scheduler = app.notifications
         await scheduler.refreshStatus()
         if scheduler.authorizationStatus == .notDetermined {
             let granted = await scheduler.requestAuthorization()
-            if !granted {
+            if granted {
+                grantedTick += 1
+            } else {
+                deniedTick += 1
                 app.toast.show("未获得通知权限，可到系统设置开启", style: .warning)
                 revert()
+                return
             }
         } else if !scheduler.isAuthorized {
+            deniedTick += 1
             app.toast.show("通知权限已被关闭，请到系统设置开启", style: .warning)
             revert()
+            return
         }
-        await scheduler.syncDailyReminders(settings: app.settings)
+        if let onAuthorized {
+            await onAuthorized()
+        } else {
+            await scheduler.syncDailyReminders(settings: app.settings)
+        }
     }
 
     /// 权限卡上的主动授权按钮
@@ -33,8 +49,11 @@ final class NotificationSettingsModel {
         let scheduler = app.notifications
         let granted = await scheduler.requestAuthorization()
         if granted {
+            grantedTick += 1
             app.toast.success("通知权限已开启")
-            await scheduler.syncDailyReminders(settings: app.settings)
+            await app.syncNotifications(forceBills: true)
+        } else {
+            deniedTick += 1
         }
     }
 
@@ -66,6 +85,9 @@ final class NotificationSettingsModel {
     /// 拒权回滚守卫：由 revert() 造成的开关变化不再走一遍 onChange 的排期逻辑
     @State private var ledgerReminderReverting = false
     @State private var weightReminderReverting = false
+    @State private var billReminderReverting = false
+    @State private var budgetAlertReverting = false
+    @State private var chatNotificationReverting = false
 
     var body: some View {
         @Bindable var settings = app.settings
@@ -130,7 +152,8 @@ final class NotificationSettingsModel {
                 Task { await app.notifications.refreshStatus() }
             }
         }
-        .sensoryFeedback(.success, trigger: app.notifications.authorizationStatus)
+        .sensoryFeedback(.success, trigger: model.grantedTick)
+        .sensoryFeedback(.error, trigger: model.deniedTick)
         .onChange(of: settings.dailyLedgerReminderEnabled) { _, enabled in
             if ledgerReminderReverting {
                 ledgerReminderReverting = false
@@ -157,13 +180,64 @@ final class NotificationSettingsModel {
         .onChange(of: settings.dailyWeightReminderMinutes) { _, _ in
             Task { await app.notifications.syncDailyReminders(settings: app.settings) }
         }
-        .onChange(of: settings.billDueReminderEnabled) { _, _ in
-            Task { await app.syncNotifications(forceBills: true) }
+        .onChange(of: settings.billDueReminderEnabled) { _, enabled in
+            if billReminderReverting {
+                billReminderReverting = false
+                return
+            }
+            if enabled {
+                Task {
+                    await model.enableReminder(
+                        app: app,
+                        revert: {
+                            billReminderReverting = true
+                            app.settings.billDueReminderEnabled = false
+                        },
+                        onAuthorized: {
+                            await app.syncNotifications(forceBills: true)
+                        }
+                    )
+                }
+            } else {
+                Task { await app.syncNotifications(forceBills: true) }
+            }
         }
         .onChange(of: settings.budgetAlertEnabled) { _, enabled in
+            if budgetAlertReverting {
+                budgetAlertReverting = false
+                return
+            }
             if enabled {
-                // 打开时立即做一次检查：若本月早已跨过阈值，当场补一条
-                Task { await app.syncNotifications() }
+                Task {
+                    await model.enableReminder(
+                        app: app,
+                        revert: {
+                            budgetAlertReverting = true
+                            app.settings.budgetAlertEnabled = false
+                        },
+                        onAuthorized: {
+                            await app.syncNotifications()
+                        }
+                    )
+                }
+            }
+        }
+        .onChange(of: settings.chatNotificationEnabled) { _, enabled in
+            if chatNotificationReverting {
+                chatNotificationReverting = false
+                return
+            }
+            if enabled {
+                Task {
+                    await model.enableReminder(
+                        app: app,
+                        revert: {
+                            chatNotificationReverting = true
+                            app.settings.chatNotificationEnabled = false
+                        },
+                        onAuthorized: {}
+                    )
+                }
             }
         }
     }

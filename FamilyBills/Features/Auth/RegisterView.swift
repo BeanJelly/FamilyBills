@@ -24,13 +24,14 @@ import SwiftUI
     @State private var errorTick = 0
 
     var body: some View {
+        let resolved = features ?? app.features.current
         Group {
-            if !featuresError.isEmpty && features == nil {
+            if !featuresError.isEmpty && resolved == nil {
                 errorState
-            } else if features == nil {
+            } else if resolved == nil {
                 // features 未就绪（注册开关 / 邀请码要求未知）：先给加载占位，不放行表单
                 loadingState
-            } else if let features, !features.system.registrationOpen {
+            } else if let resolved, !resolved.system.registrationOpen {
                 closedState
             } else {
                 formPage
@@ -67,12 +68,8 @@ import SwiftUI
             }
         }
         .onChange(of: inviteCode) { _, newValue in
-            var next = newValue
-            if next.count > 32 {
-                next = String(next.prefix(32))
-            }
-            let upper = next.uppercased()
-            if upper != next {
+            let upper = String(newValue.prefix(32)).uppercased()
+            if upper != newValue {
                 inviteCode = upper
             }
         }
@@ -189,24 +186,9 @@ import SwiftUI
     }
 
     private var submitButton: some View {
-        Button {
+        AsyncActionButton(title: busy ? "正在创建…" : "创建我们的账本", busy: busy) {
             Task { await submit() }
-        } label: {
-            HStack(spacing: 8) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Theme.onPrimary)
-                }
-                Text(busy ? "正在创建…" : "创建我们的账本")
-                    .font(.body.weight(.semibold))
-            }
-            .foregroundStyle(Theme.onPrimary)
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.primary)
-        .disabled(busy)
     }
 
     private var footerLink: some View {
@@ -226,7 +208,7 @@ import SwiftUI
     }
 
     private var inviteCodeRequired: Bool {
-        features?.system.inviteCodeRequired == true
+        (features ?? app.features.current)?.system.inviteCodeRequired == true
     }
 
     private func formField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
@@ -322,11 +304,10 @@ import SwiftUI
         formError = ""
         defer { busy = false }
         do {
-            let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedFamily = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedCode = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
             let session = try await app.services.auth.register(RegisterRequest(
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: trimmedUsername,
                 nickname: trimmedNickname,
                 password: password,
                 familyName: trimmedFamily.isEmpty ? nil : trimmedFamily,

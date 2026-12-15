@@ -97,6 +97,7 @@ final class AccountsModel {
                 do {
                     nextBills = try await app.services.accounts.creditBills()
                 } catch {
+                    if (error as? APIError)?.isCancelled == true { return }
                     // 账单请求失败不整体降级：沿用缓存里的旧账单（同 Web 端 catch）
                     if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
                         nextBills = cached.data.bills
