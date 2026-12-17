@@ -337,7 +337,11 @@ struct EntryEditorAndSheetTests {
         #expect(editor.beneficiary == APIConstants.beneficiaryHome)
         #expect(editor.categoryID == 101)
 
-        // 本地校验拦截：非法金额、非法日期（先折算算式 10+5 → 15 再拦截未来日期）
+        // 本地校验拦截：非法金额、非法日期（先折算算式 10+5 → 15.00 再拦截未来日期）
+        #expect(ArithmeticEvaluator.evaluate("10+5") == "15.00")
+        #expect(ArithmeticEvaluator.evaluate("12.5-3-0.5") == "9.00")
+        #expect(ArithmeticEvaluator.evaluate("12") == nil)
+        #expect(ArithmeticEvaluator.evaluate("5-8") == nil)
         editor.changeType(.expense)
         editor.amount = "0"
         await editor.save(app)
@@ -346,7 +350,7 @@ struct EntryEditorAndSheetTests {
         editor.amount = "10+5"
         editor.occurredOn = "2099-01-01"
         await editor.save(app)
-        #expect(editor.amount == "15")
+        #expect(editor.amount == "15.00")
         #expect(editor.formError.contains("1900"))
 
         // 转账手续费校验与同账户拦截
