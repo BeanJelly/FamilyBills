@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import FamilyBills
 
 private struct OfflineCacheSamplePayload: Codable, Equatable, Sendable {
@@ -81,5 +82,87 @@ struct OfflineCacheTests {
         try? await Task.sleep(for: .milliseconds(30))
 
         #expect(cache.load(OfflineCacheSamplePayload.self, key: "ttl:1", maxAge: 0.001) == nil)
+    }
+
+    @Test("trimMemory 仅清空内存缓存层，保留磁盘快照供后续按需回填")
+    func trimMemoryClearsMemoryLayerWhilePreservingDisk() async {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = OfflineCache(directory: dir)
+        let original = OfflineCacheSamplePayload(name: "内存快照", amount: 10)
+        cache.save(original, key: "ledger:1:2026-06")
+        await cache.flushForTesting()
+        #expect(cache.memoryEntryCountForTesting == 1)
+
+        // 用另一实例覆盖磁盘文件，证明 trimMemory 前命中内存层、之后回退读盘
+        let writer = OfflineCache(directory: dir)
+        let updated = OfflineCacheSamplePayload(name: "磁盘新快照", amount: 25)
+        writer.save(updated, key: "ledger:1:2026-06")
+        await writer.flushForTesting()
+
+        #expect(cache.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06")?.data == original)
+
+        cache.trimMemory()
+        #expect(cache.memoryEntryCountForTesting == 0)
+
+        let reloaded = cache.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06")
+        #expect(reloaded?.data == updated)
+        #expect(cache.memoryEntryCountForTesting == 1)
+    }
+
+    @Test("收到系统内存告警通知时触发 OfflineCache.trimMemory 并随 AppModel 释放自动解绑")
+    func memoryWarningNotificationTrimsCacheAndReleasesCleanly() async throws {
+        let cacheDir = makeTempDir()
+        let sessionDir = makeTempDir()
+        let quickEntryDir = makeTempDir()
+        let suiteName = "FamilyBillsOfflineCacheMemoryWarningTests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: cacheDir)
+            try? FileManager.default.removeItem(at: sessionDir)
+            try? FileManager.default.removeItem(at: quickEntryDir)
+        }
+
+        let center = NotificationCenter()
+        let cache = OfflineCache(directory: cacheDir)
+        let payload = OfflineCacheSamplePayload(name: "告警测试", amount: 88)
+        cache.save(payload, key: "stats:1:2026-06")
+        await cache.flushForTesting()
+        #expect(cache.memoryEntryCountForTesting == 1)
+
+        weak var weakApp: AppModel?
+        do {
+            let app = AppModel(
+                offlineCache: cache,
+                notificationCenter: center,
+                sessionDirectory: sessionDir,
+                quickEntryDirectory: quickEntryDir,
+                quickEntryLegacyDefaults: defaults
+            )
+            weakApp = app
+            #expect(weakApp != nil)
+
+            center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            for _ in 0..<50 {
+                if cache.memoryEntryCountForTesting == 0 { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(cache.memoryEntryCountForTesting == 0)
+
+            // 磁盘文件仍完整，重新加载会回填内存层
+            let fromDisk = cache.load(OfflineCacheSamplePayload.self, key: "stats:1:2026-06")
+            #expect(fromDisk?.data == payload)
+            #expect(cache.memoryEntryCountForTesting == 1)
+        }
+
+        // AppModel 释放后无循环引用，且观察者已自动解绑，不再响应后续通知
+        await Task.yield()
+        #expect(weakApp == nil)
+        center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(cache.memoryEntryCountForTesting == 1)
     }
 }

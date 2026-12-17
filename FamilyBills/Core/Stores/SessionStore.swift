@@ -38,6 +38,10 @@ final class SessionStore {
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let cache: OfflineCache
+    /// 可选自定义目录（单元测试指到临时目录，生产为 nil 使用 Application Support/FamilyBills）
+    @ObservationIgnored private let customDirectory: URL?
+    /// 会话清空回调（传入清空前的 scope，供关联存储按当前用户/家庭作用域同步清理）
+    @ObservationIgnored var onClear: (@MainActor (String) -> Void)?
     /// 换账号后丢弃过期响应
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var categoriesAt: Date?
@@ -54,9 +58,10 @@ final class SessionStore {
     /// 已从磁盘回填过预算缓存的家庭 ID（避免后台 refresh 重复读盘）
     @ObservationIgnored private var budgetHydratedFamilyID: Int?
 
-    init(api: APIClient, cache: OfflineCache) {
+    init(api: APIClient, cache: OfflineCache, directory: URL? = nil) {
         self.api = api
         self.cache = cache
+        self.customDirectory = directory
         restoreCachedIdentityOnLaunch()
     }
 
@@ -255,6 +260,7 @@ final class SessionStore {
     /// 登出 / 401：清会话、分类、预算、离线缓存与搜索历史
     func clear() {
         revision += 1
+        let clearedScope = scope
         let familyId = current?.family.id
         resetBudgetMemory()
         // 在途请求一并取消置空：响应回来也会因 revision 变化作废，不能让它挂在旧会话上
@@ -280,6 +286,9 @@ final class SessionStore {
         removeAllScopedSupportFiles()
         cache.clearAll()
         KeyValueStore.removeAll(withPrefix: "jz-search-history:")
+        if !clearedScope.isEmpty {
+            onClear?(clearedScope)
+        }
     }
 
     // MARK: - 查询
@@ -386,6 +395,7 @@ final class SessionStore {
     }
 
     private var supportDirectory: URL {
+        if let customDirectory { return customDirectory }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("FamilyBills", isDirectory: true)
