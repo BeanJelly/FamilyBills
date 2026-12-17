@@ -1,0 +1,11 @@
+// FamilyBills 基础构建配置（默认指向仓库基线环境）
+// 团队协作或本地切换环境时，请复制 Config/Local.xcconfig.example 为 Config/Local.xcconfig 并修改，
+// 或在 xcodebuild 命令行通过 APP_BUNDLE_IDENTIFIER / APP_SERVER_SCHEME / APP_SERVER_HOST 覆盖。
+
+APP_BUNDLE_IDENTIFIER = net.wangmazi.familybills
+APP_DISPLAY_NAME = 小家账本
+APP_SERVER_SCHEME = https
+APP_SERVER_HOST = money.wangmazi.net
+
+// 可选本地覆盖文件（已加入 .gitignore，不存在时不报错）
+#include? "Local.xcconfig"

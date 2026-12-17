@@ -30,3 +30,7 @@ __pycache__/
 
 # ---- CI 截图（本地查看用）----
 .ci-screens/
+
+# ---- 本地环境覆盖配置（参考 Config/Local.xcconfig.example）----
+Config/Local.xcconfig
+Config/Local.*.xcconfig

@@ -368,6 +368,17 @@ class Index:
                     names = [t.text for t in part if t.kind in ("id", "kw")]
                     if names:
                         supers.append(names[0])
+                is_private_decl = False
+                q = i - 1
+                while q >= 0 and tokens[q].kind == "nl":
+                    q -= 1
+                while q >= 0 and (tokens[q].text in MODIFIERS or tokens[q].text == "@"
+                                  or (q > 0 and tokens[q - 1].text == "@")):
+                    if tokens[q].text in ("private", "fileprivate"):
+                        is_private_decl = True
+                    q -= 1
+                    while q >= 0 and tokens[q].kind == "nl":
+                        q -= 1
                 if t.text == "extension":
                     info = self.types.get(name)
                     if info is None:
@@ -375,30 +386,25 @@ class Index:
                         self.types[name] = info
                 else:
                     existing, nested_decl = self.types.get(name), dep[i] > 0
+                    # 不同文件里的同名 private / fileprivate 顶层辅助类型（如多个测试文件里的 Mock 桩）互不干扰，不覆盖全局索引
+                    private_shadow = is_private_decl and not nested_decl and existing is not None and existing.path != path
                     # 顶层声明总是占用简单名；嵌套类型与已有同名类型不是同一个，单独建一份、只经 Outer.nested 访问
                     fresh = (existing is None or existing.kind == "extension"
+                             or private_shadow
                              or (nested_decl and existing.path != path)
                              or (not nested_decl and existing.from_nested))
                     if fresh:
                         info = TypeInfo(name, t.text, path)
-                        if existing is not None and not nested_decl and existing.kind == "extension":
+                        if existing is not None and not nested_decl and not private_shadow and existing.kind == "extension":
                             info.props, info.funcs, info.inits, info.cases, info.order = (
                                 existing.props, existing.funcs, existing.inits, existing.cases, existing.order)
                     else:
                         info = existing
-                    if existing is None or not nested_decl:
+                    if not private_shadow and (existing is None or not nested_decl):
                         self.types[name] = info
                     info.from_nested = nested_decl
-                q = i - 1
-                while q >= 0 and tokens[q].kind == "nl":
-                    q -= 1
-                while q >= 0 and (tokens[q].text in MODIFIERS or tokens[q].text == "@"
-                                  or (q > 0 and tokens[q - 1].text == "@")):
-                    if tokens[q].text == "private":
-                        info.private = True
-                    q -= 1
-                    while q >= 0 and tokens[q].kind == "nl":
-                        q -= 1
+                if is_private_decl:
+                    info.private = True
                 info.generic = tokens[i + 2].text == "<"
                 if info.generic:
                     # 泛型形参名：<T: Decodable, U> → T、U

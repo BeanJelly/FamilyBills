@@ -60,10 +60,16 @@ struct LedgerDateTests {
     @Test("Date → yyyy-MM-dd 按上海时区取年月日")
     func stringFromDateTimezone() {
         // 2026-12-10 00:30 上海时间 = 2026-12-09 16:30 UTC：即使设备在别的时区，也要写成 12-10
-        let utc = TimeZone(identifier: "UTC")!
+        guard let utc = TimeZone(identifier: "UTC") else {
+            Issue.record("无法构造 UTC 时区")
+            return
+        }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
-        let date = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 16, minute: 30))!
+        guard let date = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 16, minute: 30)) else {
+            Issue.record("无法构造测试日期")
+            return
+        }
         #expect(LedgerDate.string(from: date) == "2026-12-10")
     }
 

@@ -27,16 +27,31 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "FamilyBills")
+SCAN_DIRS = ("FamilyBills", "FamilyBillsTests", "FamilyBillsUITests")
 
 # ---------------------------------------------------------------------------
 # 1. 去掉字符串内容与注释（保留换行，便于报行号）
 # ---------------------------------------------------------------------------
 
 
+def _string_open(src: str, i: int) -> tuple[str, int, int] | None:
+    """识别普通或扩展字符串起始定界符（" / \"\"\" / #" / #\"\"\" …），返回 (引号串, hash 数量, 总长度)。"""
+    n = len(src)
+    j = i
+    while j < n and src[j] == "#":
+        j += 1
+    hashes = j - i
+    if j >= n or src[j] != '"':
+        return None
+    if src.startswith('"""', j):
+        return '"""', hashes, hashes + 3
+    return '"', hashes, hashes + 1
+
+
 def blank_code(src: str) -> str:
     out = []
     i, n = 0, len(src)
-    in_string = None          # None / '"' / '"""'
+    in_string = None          # None / ('"' | '"""', hashes)
     saved_strings = []        # 进入插值前的字符串定界符栈
     interp = []               # 进入插值时的括号深度栈
     depth = 0
@@ -67,15 +82,12 @@ def blank_code(src: str) -> str:
                 i = j
                 continue
             # 字符串整体替换成空字面量 `""`：调用点检查需要知道「这里有一个字符串实参」
-            if src.startswith('"""', i):
-                in_string = '"""'
+            opened = _string_open(src, i)
+            if opened is not None:
+                quote, hashes, span = opened
+                in_string = (quote, hashes)
                 out.append('""')
-                i += 3
-                continue
-            if c == '"':
-                in_string = '"'
-                out.append('""')
-                i += 1
+                i += span
                 continue
             if c in "([{":
                 depth += 1
@@ -92,34 +104,33 @@ def blank_code(src: str) -> str:
             i += 1
             continue
         # —— 字符串内 ——
+        quote, hashes = in_string
         if escaped:
             escaped = False
             out.append("\n" if c == "\n" else " ")
             i += 1
             continue
-        if c == "\\":
-            if i + 1 < n and src[i + 1] == "(":
+        esc_prefix = "\\" + ("#" * hashes)
+        if src.startswith(esc_prefix, i):
+            after = i + len(esc_prefix)
+            if after < n and src[after] == "(":
                 # 进入插值：把这个 "(" 计入深度，遇到配对的 ")" 时回到字符串
                 saved_strings.append(in_string)
                 interp.append(depth)
                 depth += 1
                 in_string = None
-                out.append("  ")
-                i += 2
+                out.append(" " * (len(esc_prefix) + 1))
+                i = after + 1
                 continue
             escaped = True
-            out.append(" ")
-            i += 1
+            out.append(" " * len(esc_prefix))
+            i = after
             continue
-        if in_string == '"""' and src.startswith('"""', i):
+        closing = quote + ("#" * hashes)
+        if src.startswith(closing, i):
             in_string = None
-            out.append("   ")
-            i += 3
-            continue
-        if in_string == '"' and c == '"':
-            in_string = None
-            out.append(" ")
-            i += 1
+            out.append(" " * len(closing))
+            i += len(closing)
             continue
         out.append("\n" if c == "\n" else " ")
         i += 1
@@ -202,15 +213,12 @@ def check_string_literal_newlines(rel: str, src: str) -> list[str]:
                         j += 1
                 i = j
                 continue
-            if src.startswith('"""', i):
-                in_string = '"""'
+            opened = _string_open(src, i)
+            if opened is not None:
+                quote, hashes, span = opened
+                in_string = (quote, hashes)
                 lit_start = line
-                i += 3
-                continue
-            if c == '"':
-                in_string = '"'
-                lit_start = line
-                i += 1
+                i += span
                 continue
             if c in "([{":
                 depth += 1
@@ -225,44 +233,44 @@ def check_string_literal_newlines(rel: str, src: str) -> list[str]:
                     continue
             if c == "\n":
                 # 在某个单行字面量的插值内部遇到换行：这个字面量要跨行了
-                if interp and saved_strings[-1] == '"':
+                if interp and saved_strings[-1][0] == '"':
                     report(lit_starts[-1])
                 line += 1
             i += 1
             continue
         # —— 字符串内 ——
+        quote, hashes = in_string
         if escaped:
             escaped = False
             if c == "\n":
                 # \ 后面跟真实换行：单行字符串里没有这种合法转义，同样算跨行
                 # （多行字符串里 \ 结尾是合法的续行，不报）
-                if in_string == '"':
+                if quote == '"':
                     report(lit_start)
                 line += 1
             i += 1
             continue
-        if c == "\\":
-            if i + 1 < n and src[i + 1] == "(":
+        esc_prefix = "\\" + ("#" * hashes)
+        if src.startswith(esc_prefix, i):
+            after = i + len(esc_prefix)
+            if after < n and src[after] == "(":
                 saved_strings.append(in_string)
                 lit_starts.append(lit_start)
                 interp.append(depth)
                 depth += 1
                 in_string = None
-                i += 2
+                i = after + 1
                 continue
             escaped = True
-            i += 1
+            i = after
             continue
-        if in_string == '"""' and src.startswith('"""', i):
+        closing = quote + ("#" * hashes)
+        if src.startswith(closing, i):
             in_string = None
-            i += 3
-            continue
-        if in_string == '"' and c == '"':
-            in_string = None
-            i += 1
+            i += len(closing)
             continue
         if c == "\n":
-            if in_string == '"':
+            if quote == '"':
                 report(lit_start)
             line += 1
             i += 1
@@ -490,28 +498,34 @@ def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
             j = n if j < 0 else j + 2
             line += src.count("\n", i, j)
             i = j
-        elif src.startswith('"""', i) or c == '"':
-            triple = src.startswith('"""', i)
-            closing = '"""' if triple else '"'
-            i += 3 if triple else 1
+        elif _string_open(src, i) is not None:
+            quote, hashes, span = _string_open(src, i)
+            closing = quote + ("#" * hashes)
+            esc_prefix = "\\" + ("#" * hashes)
+            i += span
             while i < n and not src.startswith(closing, i):
-                if src.startswith("\\(", i):
-                    depth, j = 1, i + 2
+                if src.startswith(esc_prefix + "(", i):
+                    start_expr = i + len(esc_prefix) + 1
+                    depth, j = 1, start_expr
                     while j < n and depth:
                         if src[j] == "(":
                             depth += 1
                         elif src[j] == ")":
                             depth -= 1
                         j += 1
-                    found.append((line, i, j, src[i + 2:j - 1]))
+                    found.append((line, i, j, src[start_expr:j - 1]))
                     i = j
-                else:
-                    if src[i] == "\\":
+                elif src.startswith(esc_prefix, i):
+                    i += len(esc_prefix)
+                    if i < n:
+                        if src[i] == "\n":
+                            line += 1
                         i += 1
-                    if i < n and src[i] == "\n":
+                else:
+                    if src[i] == "\n":
                         line += 1
                     i += 1
-            i += 3 if triple else 1
+            i += len(closing)
         else:
             i += 1
     return found
@@ -544,7 +558,7 @@ def check_int_interp(rel: str, raw: str) -> list[str]:
 
 # 金额类图表的 Y 轴刻度只能用 ChartStyle.amountTicks（2026-12-15，用户真机截图）：
 # niceRangeTicks 是体重图的小量级步长表（最大到 100），分类走势误用它，月峰值近万元时算出 107 个刻度糊成一团。
-RANGE_TICKS_FILES = {"ChartStyle.swift", "WeightTrendCard.swift"}
+RANGE_TICKS_FILES = {"ChartStyle.swift", "WeightTrendCard.swift", "ChartStyleTests.swift"}
 RANGE_TICKS_CALL = re.compile(r"\bniceRangeTicks\s*\(")
 
 
@@ -855,6 +869,66 @@ def collect_blocks(codes: dict[str, str]) -> dict[str, list[str]]:
     return blocks
 
 
+# 顶层类型重名检测：同一 target 内不得重复声明同名非 private 顶层类型（防止单测 / 拆分文件重名直到 CI 才暴露）
+TOP_LEVEL_TYPE_DECL = re.compile(
+    r"^[ \t]*(?:(?:@\w+(?:\([^)\n]*\))?\s+)*)"
+    r"(?P<mods>(?:(?:public|internal|private|fileprivate|open|final|indirect)\s+)*)"
+    r"(?:final\s+)?(?P<kind>class|struct|enum|protocol|actor)\s+(?P<name>[A-Za-z_]\w*)\b",
+    re.M,
+)
+
+
+def _brace_depths(code: str, positions: list[int]) -> list[int]:
+    out: list[int] = []
+    pos_idx, depth, total = 0, 0, len(positions)
+    for i, ch in enumerate(code):
+        while pos_idx < total and positions[pos_idx] == i:
+            out.append(depth)
+            pos_idx += 1
+        if pos_idx >= total:
+            break
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+    while pos_idx < total:
+        out.append(depth)
+        pos_idx += 1
+    return out
+
+
+def check_duplicate_top_level_types(all_codes: dict[str, str], only: str = "") -> list[str]:
+    """按顶层目录（FamilyBills / FamilyBillsTests / FamilyBillsUITests）分别检测非 private 顶层类型重名。"""
+    seen: dict[tuple[str, str], tuple[str, int]] = {}
+    errors: list[str] = []
+    for rel in sorted(all_codes):
+        code = all_codes[rel]
+        target = rel.split("/", 1)[0]
+        matches = list(TOP_LEVEL_TYPE_DECL.finditer(code))
+        if not matches:
+            continue
+        depths = _brace_depths(code, [m.start("kind") for m in matches])
+        for m, depth in zip(matches, depths):
+            if depth != 0:
+                continue
+            mods = set(m.group("mods").split())
+            if "private" in mods or "fileprivate" in mods:
+                continue
+            name = m.group("name")
+            line = code.count("\n", 0, m.start("name")) + 1
+            key = (target, name)
+            if key in seen:
+                first_rel, first_line = seen[key]
+                if not only or only in rel or only in first_rel:
+                    errors.append(
+                        f"{rel}:{line}: [ERROR] 同一目标（{target}）重复声明顶层类型 '{name}'"
+                        f"（首次见于 {first_rel}:{first_line}）"
+                    )
+            else:
+                seen[key] = (rel, line)
+    return errors
+
+
 def check_contract(codes: dict[str, str], strict: bool) -> tuple[list[str], list[str]]:
     errors, missing = [], []
     blocks = collect_blocks(codes)
@@ -893,23 +967,33 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="FamilyBills Swift 自检")
     parser.add_argument("--only", default="", help="只检查路径包含该子串的文件")
     parser.add_argument("--strict", action="store_true", help="缺失契约符号视为错误")
+    parser.add_argument("--app-only", action="store_true", help="仅检查 FamilyBills 主目标（跳过测试目标）")
     args = parser.parse_args()
 
+    scan_dirs = ("FamilyBills",) if args.app_only else SCAN_DIRS
     files = []
-    for base, _dirs, names in os.walk(SRC):
-        for nm in names:
-            if nm.endswith(".swift"):
-                files.append(os.path.join(base, nm))
+    for sub in scan_dirs:
+        root_dir = os.path.join(ROOT, sub)
+        if not os.path.isdir(root_dir):
+            continue
+        for base, _dirs, names in os.walk(root_dir):
+            for nm in names:
+                if nm.endswith(".swift"):
+                    files.append(os.path.join(base, nm))
     files.sort()
 
     # 先读全部文件（不受 --only 影响），得到「类型名 → 是否 @MainActor」，供 extension 的隔离判断使用
     isolated_types: dict[str, bool] = {}
     all_codes: dict[str, str] = {}
+    app_codes: dict[str, str] = {}
     for path in files:
         rel_all = os.path.relpath(path, ROOT).replace("\\", "/")
         with open(path, "r", encoding="utf-8") as fh:
-            all_codes[rel_all] = blank_code(fh.read())
-        for _s, _e, isolated, kind, name, _inh, _line in type_intervals(all_codes[rel_all], {}):
+            blanked = blank_code(fh.read())
+        all_codes[rel_all] = blanked
+        if rel_all.startswith("FamilyBills/"):
+            app_codes[rel_all] = blanked
+        for _s, _e, isolated, kind, name, _inh, _line in type_intervals(blanked, {}):
             if kind != "extension":
                 isolated_types[name] = isolated_types.get(name, False) or isolated
 
@@ -925,8 +1009,10 @@ def main() -> int:
         errors.extend(problems)
         codes[rel] = code
 
-    # 契约符号按全仓统计（--only 只缩小语法 / 禁用写法的检查范围），这样 MISS 列表始终反映全局缺什么
-    contract_errors, missing = check_contract(all_codes, args.strict)
+    errors.extend(check_duplicate_top_level_types(all_codes, args.only))
+
+    # 契约符号仅按主工程（FamilyBills/）统计，避免测试桩掩盖主工程缺失
+    contract_errors, missing = check_contract(app_codes, args.strict)
     errors.extend(contract_errors)
 
     for line in errors:

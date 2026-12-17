@@ -9,7 +9,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
-	<string>小家账本</string>
+	<string>$(APP_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -24,6 +24,9 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- 默认后端地址（由 Config/Base.xcconfig 的 APP_SERVER_SCHEME / APP_SERVER_HOST 注入，支持本地覆盖与命令行覆写） -->
+	<key>FamilyBillsDefaultServerURL</key>
+	<string>$(APP_SERVER_SCHEME)://$(APP_SERVER_HOST)</string>
 
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.finance</string>
@@ -79,7 +82,7 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-			<string>net.wangmazi.familybills</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>familybills</string>

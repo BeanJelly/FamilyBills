@@ -214,6 +214,43 @@ eq("同一文件两处（含空格写法）→ 每个文件只报一条", len(ti
     "Features/Statistics/CategoryTrendSheet.swift",
     "ChartStyle.niceRangeTicks(1, 2)\nChartStyle.niceRangeTicks (3, 4)\n")), 1)
 
+# ---- check_swift.check_duplicate_top_level_types（同目标重复顶层类型声明，如 a7784d3 单测重名）----
+
+
+def dup_check(files_map, only=""):
+    blanked = {k: sw.blank_code(v) for k, v in files_map.items()}
+    return sw.check_duplicate_top_level_types(blanked, only)
+
+
+eq("同测试目标两个文件声明同名非 private 顶层 struct → 报错", len(dup_check({
+    "FamilyBillsTests/ATests.swift": "struct SameTests {\n    func a() {}\n}\n",
+    "FamilyBillsTests/BTests.swift": "struct SameTests {\n    func b() {}\n}\n",
+})), 1)
+eq("同目标两个文件各自声明同名 private struct → 不报", dup_check({
+    "FamilyBillsTests/ATests.swift": "private struct MockBox { let id: Int }\n",
+    "FamilyBillsTests/BTests.swift": "private struct MockBox { let name: String }\n",
+}), [])
+eq("不同目标（主工程 vs 单测）同名不报", dup_check({
+    "FamilyBills/App/Foo.swift": "struct HelperBox {}\n",
+    "FamilyBillsTests/FooTests.swift": "struct HelperBox {}\n",
+}), [])
+eq("多文件 extension 同名类型 → 不报", dup_check({
+    "FamilyBills/Features/Chat/ChatStore.swift": "final class ChatStore {}\n",
+    "FamilyBills/Features/Chat/ChatStore+Transport.swift": "extension ChatStore {}\n",
+}), [])
+eq("不同外层类型内的同名嵌套类型 → 不报", dup_check({
+    "FamilyBills/A.swift": "struct OuterA {\n    struct Row {}\n}\n",
+    "FamilyBills/B.swift": "struct OuterB {\n    struct Row {}\n}\n",
+}), [])
+eq("扩展多行字符串 #\"\"\"...\"\"\"# 括号配对正常",
+   sw.check_brackets("t.swift", sw.blank_code(
+       'struct S {\n    let s = #"""\n    "a""b"""\n    """#\n}\n')), [])
+eq("check_usage 识别 convenience init",
+   us.TypeIndex({"a.swift": us.blank_code(
+       "final class Foo {\n    init(a: Int) {}\n    convenience init(b: String, c: Int = 1) { self.init(a: c) }\n}\n"
+   )}).init_signatures("Foo"),
+   [(["a"], set(), set()), (["b", "c"], {"c"}, set())])
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

@@ -1,0 +1,15 @@
+// 本地多环境配置示例：复制本文件为 Config/Local.xcconfig（或 Local.Debug.xcconfig / Local.Release.xcconfig）
+// 这些本地文件已被 .gitignore 忽略，不会误提交到仓库。
+//
+// 1) 自定义团队 / 个人签名 Bundle ID（自动同步到 FamilyBills / FamilyBillsTests / FamilyBillsUITests 及 URLName）
+// APP_BUNDLE_IDENTIFIER = com.example.familybills
+//
+// 2) 自定义应用显示名（例如区分测试版与正式版）
+// APP_DISPLAY_NAME = 小家账本 Dev
+//
+// 3) 自定义默认后端地址（拆分为 scheme 与 host，避免 .xcconfig 把 // 识别为注释；支持带端口或路径）
+// APP_SERVER_SCHEME = https
+// APP_SERVER_HOST = bills-staging.example.com
+// 或内网调试：
+// APP_SERVER_SCHEME = http
+// APP_SERVER_HOST = 192.168.1.10:8080
