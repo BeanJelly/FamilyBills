@@ -1,0 +1,12 @@
+run: https://github.com/BeanJelly/FamilyBills/actions/runs/50014494325
+commit: 0ca09b5c02792f3b79c69b0c99791dde1d63b185
+2026-12-17 09:09:27Z
+
+===== build.log error 行（去重，最多 300 条）=====
+
+===== tests.log 错误与失败行（最多 300 条）=====
+✘ Test "表单初始化、脏检查、类型切换约束、算式折算与本地校验" recorded an issue at CoreStateMachineTests.swift:349:9: Expectation failed: editor.amount == "15"
+✘ Test "表单初始化、脏检查、类型切换约束、算式折算与本地校验" failed after 0.031 seconds with 1 issue.
+✘ Suite "EntryEditorModel 与 SheetCoordinator 状态机" failed after 0.045 seconds with 1 issue.
+✘ Test run with 138 tests in 31 suites failed after 3.309 seconds with 1 issue.
+** TEST FAILED **
