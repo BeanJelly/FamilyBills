@@ -19,7 +19,7 @@
 ### M0 · 方案与脚手架（协调者）
 
 - [x] `project.yml`（XcodeGen）与手写 `FamilyBills/Support/Info.plist`
-- [x] `.github/workflows/build-ipa.yml`（`xcode-27` 镜像 + Xcode 27 / iOS 27 SDK → XcodeGen → 无签名 Release → Payload → `.ipa` → upload-artifact v4；2026-12-10 由 `macos-latest` + Xcode 26 切换）
+- [x] `.github/workflows/build-ipa.yml`（`xcode-27` 镜像 + Xcode 27 / iOS 27 SDK → XcodeGen → 无签名 Release → iOS 模拟器执行 `FamilyBillsTests` 阻塞单测 → ad-hoc 嵌入 HealthKit 能力打包 `.ipa` → `upload-artifact v7` → GitHub Release `latest`；2026-12-10 由 `macos-latest` + Xcode 26 切换）
 - [x] 资源：`AppIcon`（1024，无 alpha）、`AccentColor`（深浅色）
 - [x] 方案文档：`01` 架构 · `01a` 模型 · `01b` Core · `01c` 应用壳 · `02` 设计系统 · `03` 迁移映射与业务规则 · `04` 开发约定
 - [x] 自检脚本 `tools/check_swift.py`（括号配对 / 禁用写法 / 契约符号）与 `tools/check_usage.py`（调用点核对）
@@ -75,8 +75,8 @@
      跨文件使用 `private` / 赋值 `private(set)` 成员、`switch` 是否穷举；
    - `python -I tools/selftest_checkers.py`、`python -I tools/ct_selftest.py`：检查脚本自身的回归用例。
 2. **协调者验收**：逐任务通读产出文件、跑三个检查脚本、对照真实声明核对成员与参数标签、抽查业务规则、修掉发现的问题、打勾。
-3. **云端编译**：推送到 `BeanJelly/FamilyBills` 的 `main` 后自动触发 `Build IPA`（`xcode-27` 镜像，Xcode 27 / iOS 27 SDK）。
-   编译失败时，错误清单和完整日志会自动提交到 `ci-log` 分支（`ci-errors.txt` / `ci-build.log`），按它修完再推。
+3. **云端编译与单测门禁**：推送到 `BeanJelly/FamilyBills` 的 `main`、提 PR 或手动触发时自动运行 `Build IPA`（`xcode-27` 镜像，Xcode 27 / iOS 27 SDK）：编译无签名 Release、动态探测可用 iPhone 模拟器执行 `FamilyBillsTests`（阻塞门禁，失败阻断打包与发布）、嵌入并校验 HealthKit entitlements 后产出 `.ipa` 并更新 `main` 的 `latest` Release。
+   编译或单测失败时，错误清单和完整日志会自动提交到 `ci-log` 分支（`ci-errors.txt` / `ci-build.log` / `ci-tests.log`）并上传失败日志 Artifact，按它修完再推。
    注意：job 显示 cancelled、steps 全空、持续约 15 分钟，不是编译错误——是 `xcode-27` 托管 runner 抢不到机器，重新触发即可。
 
 ## 5. 执行记录
@@ -110,7 +110,8 @@
 | 2026-12-11 | **UI-04**：月份 / 年份胶囊放回导航栏中间；记一笔保存栏加底色；体重趋势图不堆叠；年报月份柱状图、账目详情时间、帮助文案修正；字符串里的整数插值全仓统一包 `String(…)`（60 多处），检查脚本加规则。详见 `02-DESIGN-SYSTEM.md` 最后一次修订。 |
 | 2026-12-14 | **全仓业务审计与修复**（`426731f`，另一会话；80 个文件）：核心业务缺陷（聊天 SSE 帧边界被吞、断网打开 App 会清光到期提醒、周期账单期数 / 日历漏日、转账非法手续费被静默归零等）；按领域通知的版本号 `DataDomain` / `DataRevisions` 与公共原语 `GenerationGate` / `OrderedPageMerger`；拆分体重 / 年报 / 复盘 / 净资产 / 导入的巨型文件；`APIClient` 注入接缝与 6 套单元测试。CI：#41 没抢到 runner；#42 报 1 处（`OfflineQueue` 静态常量的隔离，`bb9548d`）；#43 的 IPA 已发布，单元测试编译因重名类型失败（`a7784d3`）；#44 全绿。 |
 | 2026-12-15 | **全页面复查收口**（本次提交）：接续中断的「全页面审查」。复核了上一轮未提交的 60 个文件，补完剩余二级页面（周期账单 / 订阅日历 / 安全 / 对账单 / 回收站 / 体重），75 个 Swift 文件净减约 400 行。公共组件 `AsyncActionButton` / `SheetActionBar` / `SectionHeader` / `AdaptiveHStack` 收口（`02-DESIGN-SYSTEM.md` §6.11–6.12）。复核时纠正了三处：示例模式底部留白被误删、共用按钮被改成扁平样式、导入刚启动就离开时误报成功。顺带修了：周期账单停用 / 跳过后「我的」计数与订阅日历不刷新、备份恢复后预算与分类缓存不更新、撤销 Token 后多余的整表重拉。三个检查脚本对 170 个文件均 0 问题。推送后 CI（运行 49502800211）报 1 处：`PhotosPicker` 的 label 闭包是 `@Sendable`、不继承主线程隔离，`@MainActor` 的文件级函数不能在里面调用（规则 30）；去掉该函数的 `@MainActor`（`d2606b4`）后运行 #46（49514890189）全绿：编译、打包、Release 发布、单元测试编译都成功。 |
-| 2026-12-15 | **自适应 Y 轴**（用户真机截图之后）：「分类走势」的 Y 轴糊成一团——2026-12-13 的深度审计让它复用了体重图的 `niceRangeTicks`（步长表最大到 100），月峰值近万元时算出 107 个刻度。新增 `ChartStyle.amountTicks`（步长按 1 / 2 / 5 × 10ⁿ 自适应、最多 5 个刻度）和按步长补精度的 `axisAmountLabel`，趋势双柱、结构堆叠柱、分类走势折线统一改用；删除固定 3 条线的 `niceAxisTicks`，`check_swift.py` 加规则。净资产走势（系统自动刻度）和体重图不变（`d285081`）。推送后 CI 运行 #47（49529062362）一轮全绿：编译、打包、Release 发布、单元测试编译都成功。刻度算法在开发机上用 Python 镜像跑过 20 万组随机数据（本机没有 Swift 工具链，CI 也只编译、不运行单元测试）；界面效果等用户装新包后在真机上确认。详见 `02-DESIGN-SYSTEM.md` 最后一次修订。 |
+| 2026-12-15 | **自适应 Y 轴**（用户真机截图之后）：「分类走势」的 Y 轴糊成一团——2026-12-13 的深度审计让它复用了体重图的 `niceRangeTicks`（步长表最大到 100），月峰值近万元时算出 107 个刻度。新增 `ChartStyle.amountTicks`（步长按 1 / 2 / 5 × 10ⁿ 自适应、最多 5 个刻度）和按步长补精度的 `axisAmountLabel`，趋势双柱、结构堆叠柱、分类走势折线统一改用；删除固定 3 条线的 `niceAxisTicks`，`check_swift.py` 加规则。净资产走势（系统自动刻度）和体重图不变（`d285081`）。推送后 CI 运行 #47（49529062362）一轮全绿：编译、打包、Release 发布、单元测试编译都成功。刻度算法在开发机上用 Python 镜像跑过 20 万组随机数据（本机没有 Swift 工具链，当时 CI 也只编译、不运行单元测试）；界面效果等用户装新包后在真机上确认。详见 `02-DESIGN-SYSTEM.md` 最后一次修订。 |
+| 2026-12-17 | **补齐 CI 单测阻塞门禁并同步基线文档（HEL-2）**：将 `.github/workflows/build-ipa.yml` 的 `Compile unit tests (non-blocking)` 升级为动态探测可用 iPhone 模拟器并实际执行 `FamilyBillsTests`（16 个文件 / 117 个 `@Test`）的阻塞步骤（位于打包与 Release 发布之前，失败一并写入 `ci-log` 与失败 Artifact）；同步修正 `README.md`、`docs/00-DEVELOPMENT-PLAN.md`、`docs/01-ARCHITECTURE.md`、`docs/04-WORKER-RULES.md` 中关于已移除的 CI 自动截图（`e9cb144`）、真机实测记录、单测数量、原生能力清单、`nonisolated async` 后台函数及允许 import 框架的漂移描述。 |
 
 **首次编译暴露的问题（三轮共 39 条错误，按根因分类；绝大多数是静态检查脚本查不出来的）**：
 
@@ -129,20 +130,17 @@
 - **排他性访问（1 处）**：同一语句里对 `components?.path` 既读又写。
 - **表达式太复杂（2 处）**：`Text + Text` 长拼接、带 `.privacyRedacted()` 的 `Text` 传参——类型检查超时或诊断失败，拆成局部变量或简化。
 
-**当前状态（2026-12-11）**
+**当前状态（2026-12-17）**
 
-- `main` 上每次有代码改动，GitHub Actions 都会用 **Xcode 27 / iOS 27 SDK** 编译；编译通过后自动更新 Release 里的
-  `FamilyBills.ipa`（固定下载地址见 README「安装」），并在模拟器里截图发到 `ci-screens` 分支。首次编译通过是 run #9（提交 `f748c94`）。
-- 单元测试**能编译**，但**没有运行过**。App 已经装到用户的 iPhone 上跑过，界面问题正对着真机截图和 CI 模拟器截图逐轮修（见上面执行记录）。
+- `main` 上每次有代码改动（以及 PR / 手动触发），GitHub Actions 都会用 **Xcode 27 / iOS 27 SDK** 编译无签名 Release，并在动态探测的 iPhone 模拟器上实际执行 `FamilyBillsTests` 单元测试（阻塞门禁）；编译与单测均通过后自动嵌入 HealthKit entitlements 打包 `FamilyBills.ipa`，并在 `main` 上更新 Release 里的 `FamilyBills.ipa`（固定下载地址见 README「安装」）。CI 自动截图任务（`screenshots` → `ci-screens`）已于 `e9cb144`（2026-12-11）移除，不再随推送自动运行。
+- 单元测试（`FamilyBillsTests/` 共 16 个文件 / 117 个 `@Test` 用例）已由早期「仅编译且不阻塞」升级为 CI 模拟器实际运行并作为阻塞门禁。App 已多次在真机 iPhone 上安装实测，并按真机反馈持续迭代（见上面执行记录）。
 - 工具链：Xcode 27（Swift 6.4、iOS 27 SDK），部署目标 iOS 26.0（iOS 26、27 的设备都能装）。逐项对照见 `docs/05-IOS27-READINESS.md`。
 
-**当前在跑的 worker**：界面修整由 glm-5.3-flash 的 Orca worker 按任务书执行（UI-01 起）；glm-5.4 负责出方案、看图验收。
-
-**全部任务已完成**：M0、A1–A7、B1–B11、C1、C2 都通过协调者验收，三个检查脚本对源码均 0 问题；界面修整在继续。
+**全部任务已完成**：M0、A1–A7、B1–B11、C1、C2 都通过协调者验收，三个静态检查脚本对全仓 170 个 Swift 源码文件均 0 问题；本地通知体系（`c5a2c0c`）、主屏快捷动作与三态图标（`e9cb144`）、Apple 健康体重双向同步与 HealthKit entitlements 校验（`fef8492` / `31e7863`）等原生能力也已落地。
 
 **下一步**
 
-1. 继续对着截图修界面（协调者出任务书，worker 执行）；用户用 Release 里的新包实测。
+1. 依托已接入阻塞门禁的 CI 单测与真机实测持续推进专项质量与体验迭代。
 2. 可选：iPhone Duo 适配、改用 iOS 27 新接口（`05-IOS27-READINESS.md` §5）。
 
 > 本机是 Windows、没有 Xcode：`tools/` 下的检查脚本只能查出部分错误，真实编译以 GitHub Actions 为准。

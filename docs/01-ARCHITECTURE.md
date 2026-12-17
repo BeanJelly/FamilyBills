@@ -21,7 +21,7 @@
 | 状态管理 | `@Observable` + `@MainActor`；视图用 `@Environment(AppModel.self)` 取依赖 |
 | 异步 | `async/await`；视图内用 `.task` / `.task(id:)` / `Task { }` |
 | 工程 | XcodeGen（`project.yml`），**不手写** `.xcodeproj` |
-| 第三方依赖 | **零**（SwiftUI / Foundation / Charts / PhotosUI / LocalAuthentication / Network / AVKit / UIKit / PhotosUI） |
+| 第三方依赖 | **零**（仅使用 Apple 原生框架：`SwiftUI` / `Foundation` / `Charts` / `PhotosUI` / `UIKit` / `LocalAuthentication` / `Network` / `CryptoKit` / `ImageIO` / `CoreGraphics` / `UniformTypeIdentifiers` / `HealthKit` / `UserNotifications` / `Observation` / `os` 等，详见 `04-WORKER-RULES.md` 规则 3） |
 | 禁止 | `WKWebView`、`SFSafariViewController`、任何网页套壳；任何 SPM / CocoaPods 包 |
 | 设备 | iPhone 竖屏（`TARGETED_DEVICE_FAMILY=1`） |
 | 账本时区 | 业务上的「今天 / 本月」一律按 `Asia/Shanghai` 计算（与后端、Web 端一致） |
@@ -31,9 +31,9 @@
 
 1. 所有 `@Observable` 类、所有 Service、`APIClient`、所有 ViewModel（`XxxModel`）一律标注 `@MainActor`。
 2. DTO 是纯值类型：`struct ... : Decodable, Hashable, Sendable`。
-3. 不写 `actor`、`Task.detached`、`nonisolated async` 函数、全局可变变量、`@unchecked Sendable`
-   （唯一允许的 NSObject 子类是上传进度委托 `UploadProgressDelegate`，它也不声明 `Sendable`，见 01b §2）。
-4. `JSONDecoder` / `JSONEncoder` 不是 `Sendable`：单例只能放在 `@MainActor enum APIJSON` 的静态常量里。
+3. 不写 `actor`、`Task.detached`、全局可变变量、`@unchecked Sendable`（系统委托类如 `UploadProgressDelegate`、`FamilyBillsAppDelegate`、`NotificationCenterDelegate` 等可按需继承 `NSObject`，但不得用 `@unchecked Sendable` 绕过并发检查）。
+   对于耗时的同步工作（文件读写、大响应 JSON 解码、CSV 解析、图片解码 / 压缩 / 转码、HealthKit 查询等），**允许且应当**通过非隔离的 `nonisolated` `async` 静态或辅助函数（典型命名为 `*InBackground`，入参与返回值均须满足 `Sendable`，如 `FileReading.readInBackground`、`APIJSON.decodeInBackground`、`MultipartBody.buildInBackground`、`ImageCompression.*InBackground`、`CSVImportParser.parseInBackground`、`HealthWeightService.*`）卸载到后台执行，调用处直接 `await`（详见 `04-WORKER-RULES.md` 规则 12）；不要在任意业务代码里滥用非隔离并发或 `Task.detached`。
+4. `JSONDecoder` / `JSONEncoder` 不是 `Sendable`：主线程轻量读写复用 `@MainActor enum APIJSON` 的静态单例；后台解码通过 `APIJSON.makeDecoder()` / `APIJSON.decodeInBackground` 每次在非隔离上下文独立创建实例。
 5. 定时 / 轮询一律用 `Task.sleep` 循环，不用 `Timer`、不用 `NotificationCenter` 回调。
 6. UI 文案沿用 Web 端中文原文，不自行改写措辞（原生交互调整见 `03-MIGRATION-MAP.md`）。
 
@@ -44,11 +44,11 @@
 ```text
 familyBills/
 ├── project.yml                      XcodeGen 工程（协调者维护，worker 勿改）
-├── .github/workflows/build-ipa.yml  云端打包（协调者维护，worker 勿改）
+├── .github/workflows/build-ipa.yml  云端打包与单测门禁（协调者维护，worker 勿改）
 ├── tools/check_swift.py             语法/契约自检（协调者维护）
 ├── docs/                            方案与任务规格（协调者维护，worker 勿改）
 └── FamilyBills/
-    ├── Support/Info.plist           手写 Info.plist（勿改）
+    ├── Support/                     手写 Info.plist 与 FamilyBills.entitlements（勿改）
     ├── Resources/Assets.xcassets    AppIcon / AccentColor（勿改）
     ├── App/                         应用壳：入口、AppModel、路由、根视图、Sheet 协调
     ├── Core/
