@@ -15,7 +15,7 @@
 | --- | --- |
 | 1 | 只创建 / 修改规格里「你负责的文件」。**不要动** `docs/`、`project.yml`、`.github/`、`tools/`、`FamilyBills/Support/`、`FamilyBills/Resources/`，也不要动别的任务的文件。 |
 | 2 | 不运行任何 `git` 命令；不生成 `.xcodeproj`；不创建规格之外的文件。 |
-| 3 | 不引入第三方依赖；不 `import WebKit`；不用 `UIViewRepresentable` 包网页。允许的 import：`SwiftUI` `Foundation` `Charts` `PhotosUI` `UIKit` `LocalAuthentication` `Network` `CryptoKit` `ImageIO` `AVKit` `UniformTypeIdentifiers` `CoreGraphics` `AuthenticationServices`（仅 B10 明确允许时）。 |
+| 3 | 不引入第三方依赖；不 `import WebKit`；不用 `UIViewRepresentable` 包网页。允许的 import：`SwiftUI` `Foundation` `Charts` `PhotosUI` `UIKit` `LocalAuthentication` `Network` `CryptoKit` `ImageIO` `AVKit` `UniformTypeIdentifiers` `CoreGraphics` `HealthKit` `UserNotifications` `Observation` `os` `AuthenticationServices`（仅 B10 明确允许时）；单元测试目标 `FamilyBillsTests/` 另允许 `Testing`。 |
 | 4 | 所有 `@Observable` 类、Service、`XxxModel` 标 `@MainActor`；DTO 用契约里的现成类型，不重复定义。 |
 | 5 | UI 文案**逐字沿用** Web 端中文（去对应的 `.vue` / `.ts` 里抄）。 |
 | 6 | 组件只用 `02-DESIGN-SYSTEM.md` §6 列出的；颜色只用 `Theme.*`；不写字面量颜色（白色 `Color.white` / `.clear` / 渐变两端除外）。 |

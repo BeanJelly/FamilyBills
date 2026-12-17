@@ -12,9 +12,10 @@
 #   3. 安装并运行 XcodeGen，生成 .xcodeproj
 #   4. xcodebuild 编译 Release —— 默认【无签名】（CODE_SIGNING_ALLOWED=NO），
 #      产物可直接用于自签工具 / TrollStore 安装
-#   5. 把 .app 打包为标准 Payload 结构的 .ipa
-#   6. 上传 .ipa 产物（Actions 页面该次运行底部的 Artifacts 里下载）
-#   7. 把 .ipa 发布到 GitHub Release（tag 为 latest，每次 main 编译成功后自动更新）
+#   5. 动态探测可用的 iPhone 模拟器并实际运行单元测试（FamilyBillsTests，阻塞门禁）
+#   6. 把 .app 打包为标准 Payload 结构的 .ipa（补做 ad-hoc 签名嵌入并校验 HealthKit 能力）
+#   7. 上传 .ipa 产物（Actions 页面该次运行底部的 Artifacts 里下载）
+#   8. 把 .ipa 发布到 GitHub Release（tag 为 latest，每次 main 编译与单测均通过后自动更新）
 #
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
@@ -34,9 +35,9 @@ on:
   # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
-# contents: write 用于两件事：① 编译失败时把错误日志提交到 ci-log 分支（见「Collect build errors」）；
-# ② 编译成功后创建 / 更新 GitHub Release（见「Publish to GitHub Release」）。
-# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来修编译错误。
+# contents: write 用于两件事：① 编译或单测失败时把错误日志提交到 ci-log 分支（见「Collect build errors」）；
+# ② 编译与单测均通过后创建 / 更新 GitHub Release（见「Publish to GitHub Release」）。
+# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
 permissions:
   contents: write
 
@@ -102,46 +103,90 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      # 编译失败时：① 在日志里输出 error 行汇总；② 把错误行 + 完整日志提交到 ci-log 分支
-      # （覆盖式更新）。开发机匿名读 raw.githubusercontent.com/BeanJelly/FamilyBills/ci-log/ci-errors.txt
-      # 就能修编译错误，不需要 API token。推到 ci-log 不会再次触发本工作流（只在 main 上触发）。
-      - name: Summarize build errors
-        if: failure()
+      # ---------- 5. 运行单元测试（iOS 模拟器，阻塞门禁）----------
+      # 动态探测当前 runner 上可用的 iPhone 模拟器（避免写死在 xcode-27 镜像中可能不存在的固定机型名），
+      # 优先选择最高可用 iOS 运行时（>= 26.0）上的 iPhone 设备，并以 UDID 指定 destination。
+      - name: Pick iOS Simulator
         run: |
-          echo "::group::编译错误汇总（error 行）"
-          grep -nE "(^| )error: " "$RUNNER_TEMP/build.log" | sort -u | head -n 120 || echo "（日志中没有 error: 行）"
-          echo "::endgroup::"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
 
-      - name: Collect build errors
-        if: failure()
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              text=True,
+          )
+          data = json.loads(raw)
+
+          def parse_ios_version(runtime_id):
+              match = re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime_id)
+              if not match:
+                  return None
+              return tuple(int(part) for part in match.group(1).split("-"))
+
+          def iphone_rank(device):
+              name = device.get("name", "")
+              state_score = 1 if device.get("state") == "Booted" else 0
+              regular_score = 0 if re.search(r"\b(SE|mini)\b", name, re.I) else 1
+              num_match = re.search(r"iPhone\s+(\d+)", name)
+              gen = int(num_match.group(1)) if num_match else 0
+              base_score = 1 if re.fullmatch(r"iPhone\s+\d+", name.strip()) else 0
+              return (state_score, regular_score, gen, base_score, name)
+
+          candidates = []
+          all_ios_iphones = []
+          for runtime_id, devices in data.get("devices", {}).items():
+              version = parse_ios_version(runtime_id)
+              if version is None:
+                  continue
+              for device in devices:
+                  if not device.get("isAvailable", True) or device.get("availabilityError"):
+                      continue
+                  name = device.get("name", "")
+                  dev_type = device.get("deviceTypeIdentifier", "")
+                  if "iPhone" not in name and "iPhone" not in dev_type:
+                      continue
+                  udid = device.get("udid", "")
+                  if not udid:
+                      continue
+                  entry = (version, iphone_rank(device), runtime_id, name, udid, device.get("state", ""))
+                  all_ios_iphones.append(entry)
+                  if version[0] >= 26:
+                      candidates.append(entry)
+
+          if not candidates:
+              summary = [f"{name} ({rt}, {udid})" for _, _, rt, name, udid, _ in all_ios_iphones]
+              sys.exit(f"未找到满足 iOS >= 26.0 的可用 iPhone 模拟器；当前可用 iOS iPhone：{summary}")
+
+          candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+          _, _, runtime_id, name, udid, state = candidates[0]
+          safe_name = name.replace("\n", " ").strip()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"SIM_UDID={udid}\n")
+              fh.write(f"SIM_NAME={safe_name}\n")
+          print(f"已选择 iOS 模拟器：{safe_name}（runtime={runtime_id}，state={state}，UDID={udid}）")
+          PY
+
+      # 在 iOS 模拟器上实际运行 FamilyBillsTests 单元测试（阻塞门禁：任一编译错误或用例失败均阻断打包与发布）。
+      # 说明：使用 -only-testing:FamilyBillsTests 仅执行单元测试目标，不触发 FamilyBillsUITests；
+      # 使用独立 DerivedDataTests 目录，避免干扰上方 Release-iphoneos 产物。
+      - name: Run unit tests
         run: |
-          {
-            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "commit: $GITHUB_SHA"
-            date -u +"%Y-%m-%d %H:%M:%SZ"
-            echo
-            echo "===== error 行（去重，最多 300 条）====="
-            grep -E "(^| )error: " "$RUNNER_TEMP/build.log" | sed -E 's#^\./##' | sort -u | head -n 300
-          } > "$RUNNER_TEMP/ci-errors.txt" || true
-          git config user.name "ci-log-bot"
-          git config user.email "actions@github.com"
-          git checkout -B ci-log
-          cp "$RUNNER_TEMP/ci-errors.txt" ci-errors.txt
-          cp "$RUNNER_TEMP/build.log" ci-build.log || true
-          git add -f ci-errors.txt ci-build.log
-          git commit -m "CI 编译错误（run $GITHUB_RUN_ID）" || echo "（没有可提交的内容）"
-          git push -f origin ci-log || echo "::warning::ci-log 分支推送失败"
+          set -o pipefail
+          test -n "${SIM_UDID}"
+          echo "运行单元测试，目标模拟器：${SIM_NAME}（${SIM_UDID}）"
+          xcodebuild test \
+            -project "$PROJECT_NAME.xcodeproj" \
+            -scheme "$SCHEME_NAME" \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedDataTests" \
+            -only-testing:FamilyBillsTests \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/tests.log"
 
-      - name: Upload build log (on failure)
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: build-log-${{ github.run_id }}
-          path: ${{ runner.temp }}/build.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # ---------- 5. 打包 Payload → .ipa ----------
+      # ---------- 6. 打包 Payload → .ipa ----------
       - name: Package Payload → .ipa
         run: |
           APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" -print -quit)
@@ -171,7 +216,7 @@ jobs:
           (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/dist/${PROJECT_NAME}-unsigned-$(echo "${GITHUB_SHA}" | cut -c1-7).ipa" Payload)
           ls -lh "$GITHUB_WORKSPACE/dist"
 
-      # ---------- 6. 上传产物 ----------
+      # ---------- 7. 上传产物 ----------
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
@@ -180,10 +225,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # ---------- 7. 发布到 GitHub Release ----------
+      # ---------- 8. 发布到 GitHub Release ----------
       # Actions 的 Artifacts 要登录才能下载、14 天过期；Release 的附件不用登录、不过期，手机浏览器可以直接下。
       # 用的是工作流自带的 GITHUB_TOKEN（上面 permissions.contents: write），不用另外配置密钥。
-      # 每次 main 编译成功都重建 tag 为 latest 的 Release（指向本次提交），附件名固定 FamilyBills.ipa，
+      # 每次 main 编译与单元测试均通过后重建 tag 为 latest 的 Release（指向本次提交），附件名固定 FamilyBills.ipa，
       # 所以固定下载地址是：<仓库地址>/releases/latest/download/FamilyBills.ipa
       # 只在 main 分支上做：PR（尤其是 fork 来的）的 token 是只读的，别的分支的构建也不该冒充「最新」。
       - name: Publish to GitHub Release
@@ -197,7 +242,7 @@ jobs:
           cp "$IPA" "$RUNNER_TEMP/FamilyBills.ipa"
           # 注意：runner 上是 bash 3.2，变量后面直接跟全角字符会被吃掉，一律写成 ${VAR}
           cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
-          自动构建：每次 main 分支编译成功后更新这个 Release。
+          自动构建：每次 main 分支编译与单元测试均通过后更新这个 Release。
 
           - 提交：${GITHUB_SHA}（$(git log -1 --pretty=%s)）
           - 构建时间：$(date -u +"%Y-%m-%d %H:%M:%SZ")
@@ -216,19 +261,71 @@ jobs:
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             --latest
 
-      # ---------- 8. 顺带确认单元测试能编译（不阻塞打包）----------
-      # 单元测试（FamilyBillsTests）是在没有 Xcode 的环境里写的：这里只验证它能编译，不运行。
-      # 失败只会标成警告，IPA 照常上传；本地运行测试的方法见 README「单元测试」。
-      - name: Compile unit tests (non-blocking)
-        continue-on-error: true
+      # ---------- 失败日志汇总与收集（编译或单元测试任一步骤失败时触发）----------
+      # ① 在日志里输出 error / 单测失败行汇总；② 把错误行 + 完整日志提交到 ci-log 分支（覆盖式更新）。
+      # 开发机匿名读 raw.githubusercontent.com/BeanJelly/FamilyBills/ci-log/ci-errors.txt
+      # 就能定位编译或单测失败，不需要 API token。推到 ci-log 不会再次触发本工作流（只在 main 上触发）。
+      - name: Summarize build errors
+        if: failure()
         run: |
-          set -o pipefail
-          xcodebuild \
-            -project "$PROJECT_NAME.xcodeproj" \
-            -scheme "$SCHEME_NAME" \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedDataTests" \
-            CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          if [ -f "$RUNNER_TEMP/build.log" ]; then
+            echo "::group::编译错误汇总（build.log）"
+            grep -nE "(^| )error: " "$RUNNER_TEMP/build.log" | sort -u | head -n 120 || echo "（build.log 中没有 error: 行）"
+            echo "::endgroup::"
+          fi
+          if [ -f "$RUNNER_TEMP/tests.log" ]; then
+            echo "::group::单元测试错误与失败汇总（tests.log）"
+            grep -nE "(^| )error: |recorded an issue|Expectation failed|failed after|\*\* TEST FAILED \*\*|Testing failed:" "$RUNNER_TEMP/tests.log" | head -n 200 || echo "（tests.log 中没有匹配到失败摘要行）"
+            echo "::endgroup::"
+          fi
+
+      - name: Collect build errors
+        if: failure()
+        run: |
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            date -u +"%Y-%m-%d %H:%M:%SZ"
+            echo
+            echo "===== build.log error 行（去重，最多 300 条）====="
+            if [ -f "$RUNNER_TEMP/build.log" ]; then
+              grep -E "(^| )error: " "$RUNNER_TEMP/build.log" | sed -E 's#^\./##' | sort -u | head -n 300 || true
+            else
+              echo "（未生成 build.log）"
+            fi
+            if [ -f "$RUNNER_TEMP/tests.log" ]; then
+              echo
+              echo "===== tests.log 错误与失败行（最多 300 条）====="
+              grep -E "(^| )error: |recorded an issue|Expectation failed|failed after|\*\* TEST FAILED \*\*|Testing failed:" "$RUNNER_TEMP/tests.log" | sed -E 's#^\./##' | head -n 300 || true
+            fi
+          } > "$RUNNER_TEMP/ci-errors.txt" || true
+          git config user.name "ci-log-bot"
+          git config user.email "actions@github.com"
+          git checkout -B ci-log
+          cp "$RUNNER_TEMP/ci-errors.txt" ci-errors.txt
+          FILES_TO_ADD="ci-errors.txt"
+          if [ -f "$RUNNER_TEMP/build.log" ]; then
+            cp "$RUNNER_TEMP/build.log" ci-build.log
+            FILES_TO_ADD="$FILES_TO_ADD ci-build.log"
+          fi
+          if [ -f "$RUNNER_TEMP/tests.log" ]; then
+            cp "$RUNNER_TEMP/tests.log" ci-tests.log
+            FILES_TO_ADD="$FILES_TO_ADD ci-tests.log"
+          fi
+          git add -f $FILES_TO_ADD
+          git commit -m "CI 失败日志（run ${GITHUB_RUN_ID}）" || echo "（没有可提交的内容）"
+          git push -f origin ci-log || echo "::warning::ci-log 分支推送失败"
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/tests.log
+          if-no-files-found: ignore
+          retention-days: 7
 
 # =============================================================================
 # 附录：正式签名扩展位（默认不启用）
@@ -243,7 +340,7 @@ jobs:
 #        DEVELOPMENT_TEAM_ID              Apple Developer Team ID（10 位）
 #   2) 修改 project.yml：PRODUCT_BUNDLE_IDENTIFIER 改成你团队下的 Bundle ID，
 #      DEVELOPMENT_TEAM 改成 Team ID（或沿用命令行覆盖，见下）。
-#   3) 把第 4 步的「无签名 build」替换为「archive + exportArchive」，并把第 5 步的
+#   3) 把第 4 步的「无签名 build」替换为「archive + exportArchive」，并把第 6 步的
 #      打包对象从 .app 换成 export 出的 .ipa。参考写法：
 #
 #   - name: Import code signing certificate
