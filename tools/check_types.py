@@ -574,19 +574,25 @@ class Checker:
 
 
 # ---------------------------------------------------------------------- 入口
-SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "FamilyBills")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "FamilyBills")
+TESTS_SRC = os.path.join(ROOT, "FamilyBillsTests")
 
 
-def load_sources():
+def load_sources(include_tests: bool = True):
     out = {}
-    for base, _dirs, names in os.walk(SRC):
-        for nm in names:
-            if nm.endswith(".swift"):
-                path = os.path.join(base, nm)
-                rel = os.path.relpath(path, os.path.dirname(SRC)).replace("\\", "/")
-                with open(path, "r", encoding="utf-8") as fh:
-                    toks = lex(fh.read())
-                out[rel] = (toks, match_brackets(toks))
+    roots = [SRC]
+    if include_tests and os.path.isdir(TESTS_SRC):
+        roots.append(TESTS_SRC)
+    for root_dir in roots:
+        for base, _dirs, names in os.walk(root_dir):
+            for nm in sorted(names):
+                if nm.endswith(".swift"):
+                    path = os.path.join(base, nm)
+                    rel = os.path.relpath(path, ROOT).replace("\\", "/")
+                    with open(path, "r", encoding="utf-8") as fh:
+                        toks = lex(fh.read())
+                    out[rel] = (toks, match_brackets(toks))
     return out
 
 
@@ -598,8 +604,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="FamilyBills 成员 / 参数标签检查")
     ap.add_argument("--only", default="", help="只报告路径包含该子串的文件")
     ap.add_argument("--dump", default="", help="打印某个类型的索引信息（调试用）")
+    ap.add_argument("--app-only", action="store_true", help="仅检查 FamilyBills 主目标（跳过 FamilyBillsTests）")
     args = ap.parse_args()
-    sources = load_sources()
+    sources = load_sources(include_tests=not args.app_only)
     index = Index(sources)
     if args.dump:
         info = index.types.get(args.dump)

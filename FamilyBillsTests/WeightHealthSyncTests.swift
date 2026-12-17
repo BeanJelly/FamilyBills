@@ -108,8 +108,8 @@ struct WeightHealthSyncTests {
         // 明天的样本被过滤（健康库可能预录了计划数据），今天和昨天的按日期升序保留
         #expect(planned.map(\.recordedOn) == [yesterday, today])
         #expect(planned.map(\.weightKg) == [
-            Decimal(string: "73.0", locale: nil)!,
-            Decimal(string: "72.0", locale: nil)!,
+            Decimal(73),
+            Decimal(72),
         ])
     }
 }

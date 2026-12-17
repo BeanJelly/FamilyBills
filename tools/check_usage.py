@@ -26,6 +26,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "FamilyBills")
+TESTS_SRC = os.path.join(ROOT, "FamilyBillsTests")
 
 _spec = importlib.util.spec_from_file_location("chk", os.path.join(ROOT, "tools", "check_swift.py"))
 chk = importlib.util.module_from_spec(_spec)
@@ -69,16 +70,20 @@ DECL = re.compile(
 EXT = re.compile(r"\bextension\s+([A-Za-z_]\w*)\s*(:\s*[^{]*?)?\{")
 
 
-def load_sources() -> dict[str, str]:
+def load_sources(include_tests: bool = True) -> dict[str, str]:
     out = {}
-    for base, _d, names in os.walk(SRC):
-        for nm in names:
-            if nm.endswith(".swift"):
-                path = os.path.join(base, nm)
-                rel = os.path.relpath(path, ROOT).replace("\\", "/")
-                with open(path, "r", encoding="utf-8") as fh:
-                    raw = fh.read()
-                out[rel] = blank_code(raw)
+    roots = [SRC]
+    if include_tests and os.path.isdir(TESTS_SRC):
+        roots.append(TESTS_SRC)
+    for root_dir in roots:
+        for base, _d, names in os.walk(root_dir):
+            for nm in sorted(names):
+                if nm.endswith(".swift"):
+                    path = os.path.join(base, nm)
+                    rel = os.path.relpath(path, ROOT).replace("\\", "/")
+                    with open(path, "r", encoding="utf-8") as fh:
+                        raw = fh.read()
+                    out[rel] = blank_code(raw)
     return out
 
 
@@ -105,8 +110,14 @@ class TypeIndex:
     def __init__(self, sources: dict[str, str]):
         self.types: dict[str, dict] = {}
         for rel, code in sources.items():
+            is_test = rel.startswith("FamilyBillsTests/")
             for m in DECL.finditer(code):
                 name = m.group(2)
+                line_start = code.rfind("\n", 0, m.start()) + 1
+                prefix = code[line_start:m.start()]
+                is_private = re.search(r"\b(?:private|fileprivate)\b", prefix) is not None
+                if is_test and is_private and name in self.types:
+                    continue
                 brace = code.find("{", m.end() - 1)
                 t = self.types.get(name)
                 if t is None:
@@ -149,7 +160,10 @@ class TypeIndex:
         # 显式 init 只认「类型自身缩进 + 4」那一层（嵌套类型的 init 不算）
         base = t["indent"] + "    "
         init_line = re.compile(
-            r"^" + re.escape(base) + r"(?:@\w+(?:\([^)\n]*\))?[ \t]+)*init\b[ \t]*(?:<[^>\n]*>)?[ \t]*\(", re.M)
+            r"^" + re.escape(base)
+            + r"(?:@\w+(?:\([^)\n]*\))?[ \t]+)*"
+            + r"(?:(?:public|internal|private|fileprivate|open|convenience|required|override|nonisolated)[ \t]+)*"
+            + r"init[?!]?[ \t]*(?:<[^>\n]*>)?[ \t]*\(", re.M)
         explicit = []
         for block in t["blocks"]:
             for mm in init_line.finditer(block):
@@ -324,9 +338,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="FamilyBills 调用点检查")
     ap.add_argument("--only", default="")
     ap.add_argument("--types", action="store_true", help="只检查 app 链 / 静态成员 / 枚举 case")
+    ap.add_argument("--app-only", action="store_true", help="仅检查 FamilyBills 主目标（跳过 FamilyBillsTests）")
     args = ap.parse_args()
 
-    everything = load_sources()
+    everything = load_sources(include_tests=not args.app_only)
     idx = TypeIndex(everything)
     targets = everything if not args.only else {k: v for k, v in everything.items() if args.only in k}
     problems: list[str] = []
