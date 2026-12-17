@@ -196,6 +196,11 @@ final class OfflineCache {
         }
     }
 
+    /// 测试辅助：当前内存缓存层条数（验证内存告警裁剪与磁盘回填用）
+    var memoryEntryCountForTesting: Int {
+        memory.count
+    }
+
     // MARK: - 内部实现
 
     private var directory: URL {

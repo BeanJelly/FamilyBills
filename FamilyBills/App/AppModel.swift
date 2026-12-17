@@ -1,9 +1,37 @@
 import SwiftUI
 import LocalAuthentication
+import UIKit
 
 // 任务 A6 · 唯一依赖容器（docs/01c-CONTRACT-APP.md §4）
 // 持有全部基础设施与共享状态；生命周期、离线队列重放、深链与应用锁在此联动
 // （对应 Web 端 AppLayout.vue 的全局监听与 stores/ui.ts 的变更通知）。
+
+/// 系统内存告警订阅令牌：非隔离 RAII 包装，释放时自动解绑观察者（兼容 Swift 6 nonisolated deinit 且无循环引用）
+final class MemoryWarningObserver {
+    private let center: NotificationCenter
+    private let token: any NSObjectProtocol
+
+    init(
+        center: NotificationCenter? = nil,
+        onMemoryWarning: @escaping @MainActor () -> Void
+    ) {
+        let targetCenter = center ?? .default
+        self.center = targetCenter
+        self.token = targetCenter.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task { @MainActor in
+                onMemoryWarning()
+            }
+        }
+    }
+
+    deinit {
+        center.removeObserver(token)
+    }
+}
 
 @MainActor @Observable
 final class AppModel {
@@ -57,8 +85,15 @@ final class AppModel {
     @ObservationIgnored private var signedInScope = ""
     @ObservationIgnored private var isSyncingBills = false
     @ObservationIgnored private var isCheckingBudget = false
+    @ObservationIgnored private var memoryWarningObserver: MemoryWarningObserver?
 
-    init() {
+    init(
+        offlineCache: OfflineCache? = nil,
+        notificationCenter: NotificationCenter? = nil,
+        sessionDirectory: URL? = nil,
+        quickEntryDirectory: URL? = nil,
+        quickEntryLegacyDefaults: UserDefaults? = nil
+    ) {
         let settings = AppSettings()
         self.settings = settings
         let baseURL = settings.baseURL
@@ -76,21 +111,32 @@ final class AppModel {
         self.toast = toast
         let connectivity: ConnectivityMonitor = .init()
         self.connectivity = connectivity
-        let offlineCache: OfflineCache = .init()
-        self.offlineCache = offlineCache
-        let session = SessionStore(api: api, cache: offlineCache)
+        let resolvedCache: OfflineCache = offlineCache ?? OfflineCache()
+        self.offlineCache = resolvedCache
+        let session = SessionStore(api: api, cache: resolvedCache, directory: sessionDirectory)
         self.session = session
         self.features = FeaturesStore(api: api)
         self.editor = EditorState()
         self.offlineQueue = OfflineQueue(send: { item in
             try await api.requestEmpty(.post, item.path, body: item.body)
         })
-        self.quickEntry = QuickEntryStore(scopeProvider: { session.scope })
+        let quickEntry = QuickEntryStore(
+            scopeProvider: { [weak session] in session?.scope ?? "" },
+            directory: quickEntryDirectory,
+            legacyDefaults: quickEntryLegacyDefaults
+        )
+        self.quickEntry = quickEntry
         self.usage = UsageTracker(api: api)
         self.chat = ChatStore(api: api, chat: services.chat, session: session)
         self.notifications = NotificationScheduler()
+        session.onClear = { [weak quickEntry] clearedScope in
+            quickEntry?.clear(scope: clearedScope)
+        }
         api.onUnauthorized = { [weak self] in
             self?.handleUnauthorized()
+        }
+        self.memoryWarningObserver = MemoryWarningObserver(center: notificationCenter) { [weak self] in
+            self?.didReceiveMemoryWarning()
         }
         // 磁盘缓存会话已同步恢复登录态时，首帧即按设置上锁，避免验证前露出一帧缓存数据
         if session.phase == .signedIn {
@@ -156,6 +202,11 @@ final class AppModel {
         chat.pause()
         backgroundedAt = Date()
         lockIfNeeded()
+    }
+
+    /// 收到系统内存告警：主动释放离线缓存内存层（保留磁盘文件，下次读取按需回填）
+    func didReceiveMemoryWarning() {
+        offlineCache.trimMemory()
     }
 
     // MARK: - 变更通知与登录态
@@ -224,6 +275,7 @@ final class AppModel {
         lastBudgetCheckAt = nil
         QuickActionBridge.shared.clear()
         NotificationCoordinator.shared.clear()
+        quickEntry.clearCurrentScope()
         chat.stop()
         Task {
             await notifications.clearAllOnSignOut()

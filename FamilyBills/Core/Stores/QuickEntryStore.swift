@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct RecentTemplate: Hashable, Sendable, Identifiable {
@@ -9,11 +10,11 @@ struct RecentTemplate: Hashable, Sendable, Identifiable {
     let at: Date
     let pinned: Bool
     /// 组合唯一键（类型 + 金额 + 分类 + 备注），供去重、置顶与删除共用
-    var key: String { "\(type.rawValue)|\(amount)|\(categoryID)|\(note)" }
+    var key: String { "\(type.rawValue)|\(amount)|\(String(categoryID))|\(note)" }
 }
 
-/// 读盘用的宽容行结构；校验在读取侧逐条做（类型 / 金额字符串 / 分类 id / 时间戳 / pinned）
-private struct RawTemplate: Decodable {
+/// 读盘与写盘共用的宽容行结构；校验在读取侧逐条做（类型 / 金额字符串 / 分类 id / 时间戳 / pinned）
+private struct RawTemplate: Codable {
     let type: String
     let amount: String
     let categoryId: Int
@@ -22,17 +23,15 @@ private struct RawTemplate: Decodable {
     let pinned: Bool?
 }
 
-private struct RawTemplateOut: Encodable {
-    let type: String
-    let amount: String
-    let categoryId: Int
-    let note: String
-    let at: Double
-    let pinned: Bool?
+/// 同一作用域的受保护落盘结构：合并分类频次与最近模板，写盘启用系统文件保护并排除 iCloud 备份
+private struct QuickEntryPayload: Codable {
+    var frequencies: [String: [String: Int]]
+    var templates: [RawTemplate]
 }
 
 /// 极速记账：按家庭/用户隔离分类频次与最近组合；最近组合有容量上限。
-/// 键挂在 KeyValueStore（UserDefaults + JSON），scope = "familyId:userId"。
+/// 数据落盘于 Application Support/FamilyBills/QuickEntry 下的独立受保护文件，
+/// 首次读取时自动平滑迁移旧 UserDefaults 键并清除明文残留；登出 / 401 时按当前作用域清理。
 @MainActor
 @Observable
 final class QuickEntryStore {
@@ -41,32 +40,41 @@ final class QuickEntryStore {
     static let recentKeyPrefix = "jz_recent_entries_v1"
 
     /// scopeProvider 返回 SessionStore.scope
-    private let scopeProvider: () -> String
+    @ObservationIgnored private let scopeProvider: () -> String
+    /// 可选自定义存储目录（单元测试指到临时目录，生产为 nil 使用 Application Support/FamilyBills/QuickEntry）
+    @ObservationIgnored private let customDirectory: URL?
+    /// 仅用于兼容迁移旧 UserDefaults 键并在迁移 / 登出后清除明文残留
+    @ObservationIgnored private let legacyDefaults: UserDefaults
 
-    init(scopeProvider: @escaping () -> String) {
+    init(
+        scopeProvider: @escaping () -> String,
+        directory: URL? = nil,
+        legacyDefaults: UserDefaults? = nil
+    ) {
         self.scopeProvider = scopeProvider
+        self.customDirectory = directory
+        self.legacyDefaults = legacyDefaults ?? .standard
     }
 
     // MARK: - 分类频次
 
     /// 每次保存成功后累计（type → categoryId → 次数），用于打开时预选最常用分类。
-    /// 只读一次 UserDefaults：整体载入后内存里整理再落回（未登录时短路，不读写任何键）
+    /// 未登录时短路，不读写任何文件或键。
     func bumpCategory(_ type: EntryType, categoryID: Int) {
         let scope = scopeProvider()
-        guard !scope.isEmpty else { return }
-        let key = QuickEntryStore.freqKeyPrefix + ":" + scope
-        var freq = KeyValueStore.load([String: [String: Int]].self, key: key) ?? [:]
+        guard !scope.isEmpty, categoryID > 0 else { return }
+        var payload = loadPayload(for: scope)
         // 与 categoryCounts 相同的口径：id 必须是正整数、次数 > 0，其余丢弃后再累计
         var byType: [String: Int] = [:]
-        for (id, count) in freq[type.rawValue] ?? [:] where count > 0 {
+        for (id, count) in payload.frequencies[type.rawValue] ?? [:] where count > 0 {
             if let parsedID = Int(id), parsedID > 0 {
                 byType[id] = count
             }
         }
         let idText = String(categoryID)
         byType[idText] = (byType[idText] ?? 0) + 1
-        freq[type.rawValue] = byType
-        KeyValueStore.save(freq, key: key)
+        payload.frequencies[type.rawValue] = byType
+        savePayload(payload, for: scope)
     }
 
     /// 该类型下最常用的分类（无记录返回 nil，由调用方回退到首个分类）
@@ -86,14 +94,16 @@ final class QuickEntryStore {
     /// 保存成功后累计最近组合；已有置顶状态保留（pushRecent 不改变 pinned）
     func pushRecent(type: EntryType, amount: String, categoryID: Int, note: String) {
         let scope = scopeProvider()
-        guard !scope.isEmpty else { return }
-        let list = recent(scope)
+        guard !scope.isEmpty, categoryID > 0 else { return }
+        var payload = loadPayload(for: scope)
+        let list = Self.parseTemplates(payload.templates)
         let key = Self.templateKey(type: type, amount: amount, categoryID: categoryID, note: note)
         let existing = list.first { $0.key == key }
         let updated = RecentTemplate(type: type, amount: amount, categoryID: categoryID, note: note,
                                      at: Date(), pinned: existing?.pinned == true)
         let next = QuickEntryStore.capTemplates([updated] + list.filter { $0.key != key })
-        write(next, scope: scope)
+        payload.templates = Self.encodeTemplates(next)
+        savePayload(payload, for: scope)
     }
 
     /// 编辑器「最近」胶囊：全部置顶 + 最近未置顶（默认 8 条，置顶超 8 条则全部展示）
@@ -116,7 +126,8 @@ final class QuickEntryStore {
     func togglePinTemplate(key: String) {
         let scope = scopeProvider()
         guard !scope.isEmpty else { return }
-        let list = recent(scope)
+        var payload = loadPayload(for: scope)
+        let list = Self.parseTemplates(payload.templates)
         let next = QuickEntryStore.capTemplates(list.map { item -> RecentTemplate in
             guard item.key == key else { return item }
             if item.pinned {
@@ -126,24 +137,62 @@ final class QuickEntryStore {
             return RecentTemplate(type: item.type, amount: item.amount, categoryID: item.categoryID,
                                   note: item.note, at: Date(), pinned: true)
         })
-        write(next, scope: scope)
+        payload.templates = Self.encodeTemplates(next)
+        savePayload(payload, for: scope)
     }
 
     /// 删除指定组合
     func removeTemplate(key: String) {
         let scope = scopeProvider()
         guard !scope.isEmpty else { return }
-        let next = recent(scope).filter { $0.key != key }
-        write(next, scope: scope)
+        var payload = loadPayload(for: scope)
+        let next = Self.parseTemplates(payload.templates).filter { $0.key != key }
+        payload.templates = Self.encodeTemplates(next)
+        savePayload(payload, for: scope)
+    }
+
+    // MARK: - 清理（登出 / 401）
+
+    /// 清除指定作用域的受保护文件与旧 UserDefaults 键（不伤及同一设备其它作用域数据）
+    func clear(scope: String) {
+        guard !scope.isEmpty else { return }
+        try? FileManager.default.removeItem(at: fileURL(forScope: scope))
+        removeLegacyKeys(for: scope)
+    }
+
+    /// 清除当前登录作用域的常用模板与分类频次（登出 / 401 清理路径调用）
+    func clearCurrentScope() {
+        clear(scope: scopeProvider())
+    }
+
+    /// 指定作用域对应的受保护文件路径（SHA-256 哈希命名，避免 scope 中 ":" 引发路径问题并隐藏明文 ID）
+    func fileURL(forScope scope: String) -> URL {
+        let digest = SHA256.hash(data: Data(scope.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return storageDirectory.appendingPathComponent("quick-entry-" + hex + ".json")
     }
 
     // MARK: - 内部实现
 
+    private var storageDirectory: URL {
+        if let customDirectory { return customDirectory }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("FamilyBills/QuickEntry", isDirectory: true)
+    }
+
+    private func legacyFreqKey(for scope: String) -> String {
+        QuickEntryStore.freqKeyPrefix + ":" + scope
+    }
+
+    private func legacyRecentKey(for scope: String) -> String {
+        QuickEntryStore.recentKeyPrefix + ":" + scope
+    }
+
     /// 每类型的有效分类频次（id 必须是正整数、次数 > 0，其余丢弃）
     private func categoryCounts(_ type: EntryType, scope: String) -> [Int: Int] {
-        let key = QuickEntryStore.freqKeyPrefix + ":" + scope
-        guard let stored = KeyValueStore.load([String: [String: Int]].self, key: key),
-              let byType = stored[type.rawValue] else { return [:] }
+        let payload = loadPayload(for: scope)
+        guard let byType = payload.frequencies[type.rawValue] else { return [:] }
         var result: [Int: Int] = [:]
         for (id, count) in byType where count > 0 {
             if let categoryID = Int(id), categoryID > 0 {
@@ -156,8 +205,111 @@ final class QuickEntryStore {
     /// 读取已保存组合（置顶优先，按最近使用倒序，最多 20 条）；
     /// 旧无身份键无法可靠归属，不能迁移给当前账号；损坏缓存按空缓存降级。
     private func recent(_ scope: String) -> [RecentTemplate] {
-        let key = QuickEntryStore.recentKeyPrefix + ":" + scope
-        guard let stored = KeyValueStore.load([RawTemplate].self, key: key) else { return [] }
+        let payload = loadPayload(for: scope)
+        return Self.parseTemplates(payload.templates)
+    }
+
+    private func loadPayload(for scope: String) -> QuickEntryPayload {
+        let url = fileURL(forScope: scope)
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? APIJSON.decoder.decode(QuickEntryPayload.self, from: data) else {
+                return QuickEntryPayload(frequencies: [:], templates: [])
+            }
+            return decoded
+        }
+        return migrateLegacyPayloadIfNeeded(for: scope, targetURL: url)
+            ?? QuickEntryPayload(frequencies: [:], templates: [])
+    }
+
+    /// 平滑兼容迁移：目标受保护文件尚不存在而旧 UserDefaults 键有历史数据时，
+    /// 读取并写入受保护文件，写盘成功后立即删除旧 UserDefaults 明文键。
+    private func migrateLegacyPayloadIfNeeded(for scope: String, targetURL: URL) -> QuickEntryPayload? {
+        let freqKey = legacyFreqKey(for: scope)
+        let recentKey = legacyRecentKey(for: scope)
+        let hasLegacyFreq = legacyDefaults.object(forKey: freqKey) != nil
+        let hasLegacyRecent = legacyDefaults.object(forKey: recentKey) != nil
+        guard hasLegacyFreq || hasLegacyRecent else { return nil }
+
+        let migratedFrequencies: [String: [String: Int]]
+        if let freqData = legacyDefaults.data(forKey: freqKey),
+           let decoded = try? APIJSON.decoder.decode([String: [String: Int]].self, from: freqData) {
+            migratedFrequencies = Self.sanitizeFrequencies(decoded)
+        } else {
+            migratedFrequencies = [:]
+        }
+
+        let migratedTemplates: [RawTemplate]
+        if let recentData = legacyDefaults.data(forKey: recentKey),
+           let decoded = try? APIJSON.decoder.decode([RawTemplate].self, from: recentData) {
+            migratedTemplates = Self.encodeTemplates(Self.parseTemplates(decoded))
+        } else {
+            migratedTemplates = []
+        }
+
+        let migrated = QuickEntryPayload(frequencies: migratedFrequencies, templates: migratedTemplates)
+        if migratedFrequencies.isEmpty && migratedTemplates.isEmpty {
+            // 旧键存在但内容损坏或无有效记录：直接清除旧键，避免明文 / 垃圾残留
+            removeLegacyKeys(for: scope)
+            return migrated
+        }
+
+        if writePayload(migrated, to: targetURL) {
+            removeLegacyKeys(for: scope)
+        }
+        return migrated
+    }
+
+    private func savePayload(_ payload: QuickEntryPayload, for scope: String) {
+        let url = fileURL(forScope: scope)
+        if writePayload(payload, to: url) {
+            removeLegacyKeys(for: scope)
+        }
+    }
+
+    @discardableResult
+    private func writePayload(_ payload: QuickEntryPayload, to url: URL) -> Bool {
+        guard let data = try? APIJSON.encoder.encode(payload) else { return false }
+        do {
+            try StorageProtection.ensureProtectedDirectory(at: url.deletingLastPathComponent())
+            try data.write(to: url, options: StorageProtection.protectedWriteOptions)
+            StorageProtection.excludeFromBackup(url)
+            return true
+        } catch {
+            // 存储不可用（隐私模式 / 配额）时静默放弃，保持既有降级行为
+            return false
+        }
+    }
+
+    private func removeLegacyKeys(for scope: String) {
+        let freqKey = legacyFreqKey(for: scope)
+        let recentKey = legacyRecentKey(for: scope)
+        if legacyDefaults.object(forKey: freqKey) != nil {
+            legacyDefaults.removeObject(forKey: freqKey)
+        }
+        if legacyDefaults.object(forKey: recentKey) != nil {
+            legacyDefaults.removeObject(forKey: recentKey)
+        }
+    }
+
+    private static func sanitizeFrequencies(_ raw: [String: [String: Int]]) -> [String: [String: Int]] {
+        var result: [String: [String: Int]] = [:]
+        for (typeKey, counts) in raw {
+            guard typeKey == EntryType.expense.rawValue || typeKey == EntryType.income.rawValue else { continue }
+            var cleaned: [String: Int] = [:]
+            for (id, count) in counts where count > 0 {
+                if let parsedID = Int(id), parsedID > 0 {
+                    cleaned[id] = count
+                }
+            }
+            if !cleaned.isEmpty {
+                result[typeKey] = cleaned
+            }
+        }
+        return result
+    }
+
+    private static func parseTemplates(_ stored: [RawTemplate]) -> [RecentTemplate] {
         var valid: [RecentTemplate] = []
         for raw in stored {
             let type: EntryType?
@@ -176,8 +328,16 @@ final class QuickEntryStore {
         return QuickEntryStore.capTemplates(valid)
     }
 
+    private static func encodeTemplates(_ templates: [RecentTemplate]) -> [RawTemplate] {
+        templates.map { item in
+            RawTemplate(type: item.type.rawValue, amount: item.amount, categoryId: item.categoryID,
+                        note: item.note, at: item.at.timeIntervalSince1970 * 1000,
+                        pinned: item.pinned ? true : nil)
+        }
+    }
+
     private static func templateKey(type: EntryType, amount: String, categoryID: Int, note: String) -> String {
-        "\(type.rawValue)|\(amount)|\(categoryID)|\(note)"
+        "\(type.rawValue)|\(amount)|\(String(categoryID))|\(note)"
     }
 
     /// 置顶优先 → 时间倒序；置顶最多 20 条，未置顶补足余量
@@ -190,14 +350,5 @@ final class QuickEntryStore {
         let unpinned = Array(sorted.filter { !$0.pinned }
             .prefix(max(0, QuickEntryStore.maxTemplates - pinned.count)))
         return pinned + unpinned
-    }
-
-    private func write(_ templates: [RecentTemplate], scope: String) {
-        let raws = templates.map { item in
-            RawTemplateOut(type: item.type.rawValue, amount: item.amount, categoryId: item.categoryID,
-                           note: item.note, at: item.at.timeIntervalSince1970 * 1000,
-                           pinned: item.pinned ? true : nil)
-        }
-        KeyValueStore.save(raws, key: QuickEntryStore.recentKeyPrefix + ":" + scope)
     }
 }
