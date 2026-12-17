@@ -4,13 +4,40 @@ import SwiftUI
 // UserDefaults 持久化，各设备独立；任一属性变化立即写回。
 
 enum AppConfig {
-    /// 默认服务器（用户可在登录页修改并持久化）
-    static let defaultServerURLString = "https://money.wangmazi.net"
+    /// 兜底默认服务器（当 Info.plist 未注入或值非法时使用）
+    static let fallbackServerURLString = "https://money.wangmazi.net"
+    /// Info.plist 中注入默认服务器地址的键名（由 Config/*.xcconfig 与 project.yml 提供）
+    static let defaultServerURLInfoKey = "FamilyBillsDefaultServerURL"
+    /// 默认服务器（优先读取构建期注入配置；用户可在登录页修改并持久化）
+    static let defaultServerURLString: String = resolveDefaultServerURL(
+        from: Bundle.main.object(forInfoDictionaryKey: defaultServerURLInfoKey) as? String
+    )
     /// 登录设备类型：同类型会话互斥（原生登录会挤掉 iPhone PWA 的会话）
     static let loginDevice = "MOBILE"
     /// 网页写入协议版本（请求头 X-Ledger-Client-Protocol）
     static let clientProtocol = "2"
     static let appVersion = "1.0.0"
+
+    /// 规范化构建期注入的默认服务器地址；空串、未展开占位符（`$(...)`）或非法 http(s) URL 回退到兜底值
+    static func resolveDefaultServerURL(
+        from rawValue: String?,
+        fallback: String = fallbackServerURLString
+    ) -> String {
+        var text = (rawValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") {
+            text.removeLast()
+        }
+        guard !text.isEmpty,
+              !text.contains("$("),
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return fallback
+        }
+        return text
+    }
 }
 
 enum AppearanceSetting: String, Codable, Hashable, Sendable, CaseIterable {
@@ -132,8 +159,8 @@ final class AppSettings {
 
     @ObservationIgnored private let defaults: UserDefaults
 
-    init() {
-        self.defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let storedURL = defaults.string(forKey: Self.serverURLKey) ?? ""
         self.serverURLString = storedURL.isEmpty ? AppConfig.defaultServerURLString : storedURL
         let storedAppearance = defaults.string(forKey: Self.appearanceKey)
