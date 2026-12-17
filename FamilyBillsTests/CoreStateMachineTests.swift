@@ -339,9 +339,12 @@ struct EntryEditorAndSheetTests {
 
         // 本地校验拦截：非法金额、非法日期（先折算算式 10+5 → 15.00 再拦截未来日期）
         #expect(ArithmeticEvaluator.evaluate("10+5") == "15.00")
+        #expect(ArithmeticEvaluator.evaluate(" 10 + 5.5 ") == "15.50")
         #expect(ArithmeticEvaluator.evaluate("12.5-3-0.5") == "9.00")
         #expect(ArithmeticEvaluator.evaluate("12") == nil)
+        #expect(ArithmeticEvaluator.evaluate("1+2-") == nil)
         #expect(ArithmeticEvaluator.evaluate("5-8") == nil)
+        #expect(ArithmeticEvaluator.evaluate("99999999+1") == nil)
         editor.changeType(.expense)
         editor.amount = "0"
         await editor.save(app)
