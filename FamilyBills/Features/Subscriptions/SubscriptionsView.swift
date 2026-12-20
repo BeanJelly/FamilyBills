@@ -427,13 +427,14 @@ private struct FinanceCalendar: View {
     var body: some View {
         // 无障碍大字号：标题行放不下切换器，改为独立一行放到卡片内容最上方
         if dynamicTypeSize.isAccessibilitySize {
-            calendarCard(action: nil)
+            calendarCard(action: Optional<EmptyView>.none)
         } else {
             calendarCard(action: switcher)
         }
     }
 
-    private func calendarCard(action: (any View)?) -> some View {
+    /// PanelCard 的操作区是泛型（不能写 any View）：有操作传具体视图，没有操作传 EmptyView 的可选值
+    private func calendarCard<Action: View>(action: Action?) -> some View {
         PanelCard(title: "财务日历", caption: "扣款 · 账单/还款 · 目标日",
                   systemImage: "calendar", action: action) {
             VStack(alignment: .leading, spacing: 8) {

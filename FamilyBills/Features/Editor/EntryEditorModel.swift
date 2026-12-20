@@ -372,7 +372,7 @@ final class EntryEditorModel {
         await app.session.loadCategories(force: force)
         // 新建（非转账）时当前分类可能在加载后的列表里已不存在（缓存未落地就开了编辑器）：
         // 回退到最常用分类或该类型首个，避免提交带一个服务端不认的分类 id
-        if !isEditing, !isTransfer,
+        if !isEditing, !isTransfer, let entryType,
            !app.session.categories(of: entryType).contains(where: { $0.id == categoryID }) {
             categoryID = preferredCategory(entryType)
                 ?? app.session.categories(of: entryType).first?.id

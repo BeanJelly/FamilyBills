@@ -63,7 +63,7 @@ final class ReceivableDetailModel {
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
             // 命令结果自带最新详情（含新 version）：先直接应用，后续操作不会拿旧 version 撞乐观锁
-            detail = result.receivable
+            self.detail = result.receivable
             app.toast.success("已取消事项")
             successTick += 1
             app.dataChanged(domains: .entriesAccountsReceivables)
@@ -85,7 +85,7 @@ final class ReceivableDetailModel {
                 id: detail.id,
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
-            detail = result.receivable
+            self.detail = result.receivable
             app.toast.success("已恢复事项")
             successTick += 1
             app.dataChanged(domains: .entriesAccountsReceivables)

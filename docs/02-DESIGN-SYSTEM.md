@@ -417,10 +417,13 @@ struct TaggedNoteText: View {
 ### 6.7 `Components/PanelCard.swift`
 
 ```swift
-/// 实底卡面 + 可选头部（图标 / 标题 / 说明 / 右侧操作）
-struct PanelCard<Content: View>: View {
+/// 实底卡面 + 可选头部（图标 / 标题 / 说明 / 右侧操作）。
+/// 操作区是泛型 Action（不用 AnyView / any View，保留 SwiftUI 结构身份）：有操作传具体视图，没有操作用第二个构造
+struct PanelCard<Content: View, Action: View>: View {
     init(title: String? = nil, caption: String? = nil, systemImage: String? = nil,
-         action: (any View)? = nil, @ViewBuilder content: () -> Content)
+         action: Action?, @ViewBuilder content: () -> Content)
+    init(title: String? = nil, caption: String? = nil, systemImage: String? = nil,
+         @ViewBuilder content: () -> Content) where Action == EmptyView
 }
 
 struct ProgressBar: View {
@@ -552,6 +555,8 @@ enum AsyncActionButtonStyle: Hashable, Sendable { case primary, secondary, destr
   两个组件的外观固定为系统 Liquid Glass，**不要改成 `.buttonStyle(.plain)` 加自绘圆角底色**——全 App 的操作按钮是同一套玻璃外观，
   改扁了会和其余 40 多处对不上。图标按钮（只有图标、不撑满整行）和小号文字链接不在此列。
 * 「常规字号横排、无障碍大字号纵排」用 `AdaptiveHStack`，不要在调用点把 `VStack` / `HStack` 两套布局各抄一遍。
+* `PanelCard` 的 `action` 是泛型参数，**不能传 `any View` / `AnyView`**。要在「有操作 / 没有操作」之间切换，把包它的方法写成泛型
+  （`func card<Action: View>(action: Action?)`），没有操作时传 `Optional<EmptyView>.none`（见 `SubscriptionsView` 的 `FinanceCalendar.calendarCard`）。
 
 
 ## 修订 · 2026-12-10 审计修复
@@ -635,3 +640,9 @@ CI 每次推送都会在模拟器里截一批图（见 README「自动截图」�
 - `niceRangeTicks` 只给体重这类小量级用；固定 3 条横线的 `niceAxisTicks` 已删除（柱子最矮只到一半高）。
   `check_swift.py` 会拦「金额图表用 `niceRangeTicks`」。
 - 净资产走势用的是系统自动刻度（`AxisMarks(position: .leading)` 不传 `values`），个数由系统按空间决定，不会堆叠，没有改。
+
+## 修订 · 2026-12-20 `PanelCard` 的操作区改成泛型之后
+
+`90c0936` 把 `PanelCard` 的 `action` 从 `(any View)?` 改成泛型 `Action: View`（不再用 `AnyView`，保留结构身份），
+但调用方 `FinanceCalendar.calendarCard` 没跟着改，本文档 §6.7 也还是旧签名，运行 #56 编译失败。这次补上：
+调用方改成泛型方法，§6.7 同步成真实签名，§6.12 加了一条约定（`04-WORKER-RULES.md` 规则 32）。

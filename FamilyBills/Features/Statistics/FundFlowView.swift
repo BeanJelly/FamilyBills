@@ -21,7 +21,7 @@ private struct SankeyNodeKey: Hashable {
 struct FundFlowLayout {
     struct Node {
         let name: String
-        let column: SankeyColumn
+        fileprivate let column: SankeyColumn
         let value: Decimal
         let x: CGFloat
         let top: CGFloat
@@ -34,8 +34,8 @@ struct FundFlowLayout {
         let linkIndex: Int
         let sourceName: String
         let targetName: String
-        let sourceColumn: SankeyColumn
-        let targetColumn: SankeyColumn
+        fileprivate let sourceColumn: SankeyColumn
+        fileprivate let targetColumn: SankeyColumn
         let startX: CGFloat
         let startYTop: CGFloat
         let startYBottom: CGFloat
