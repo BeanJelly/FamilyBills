@@ -45,6 +45,9 @@ final class QuickEntryStore {
     @ObservationIgnored private let customDirectory: URL?
     /// 仅用于兼容迁移旧 UserDefaults 键并在迁移 / 登出后清除明文残留
     @ObservationIgnored private let legacyDefaults: UserDefaults
+    /// 同作用域的内存层缓存：编辑器每次刷新都读 topCategory / recentTemplates / allTemplates，
+    /// 避免每次都同步读盘 + JSON 解码；写路径写穿更新，清理时失效
+    @ObservationIgnored private var payloadCache: (scope: String, payload: QuickEntryPayload)?
 
     init(
         scopeProvider: @escaping () -> String,
@@ -130,12 +133,10 @@ final class QuickEntryStore {
         let list = Self.parseTemplates(payload.templates)
         let next = QuickEntryStore.capTemplates(list.map { item -> RecentTemplate in
             guard item.key == key else { return item }
-            if item.pinned {
-                return RecentTemplate(type: item.type, amount: item.amount, categoryID: item.categoryID,
-                                      note: item.note, at: item.at, pinned: false)
-            }
+            // 置顶 / 取消都不动 at：置顶靠 pinned 排序常驻最前，取消置顶回到原时间位
+            // （旧实现置顶时覆盖成 Date()，取消置顶回不到原来的使用时间）
             return RecentTemplate(type: item.type, amount: item.amount, categoryID: item.categoryID,
-                                  note: item.note, at: Date(), pinned: true)
+                                  note: item.note, at: item.at, pinned: !item.pinned)
         })
         payload.templates = Self.encodeTemplates(next)
         savePayload(payload, for: scope)
@@ -156,6 +157,9 @@ final class QuickEntryStore {
     /// 清除指定作用域的受保护文件与旧 UserDefaults 键（不伤及同一设备其它作用域数据）
     func clear(scope: String) {
         guard !scope.isEmpty else { return }
+        if payloadCache?.scope == scope {
+            payloadCache = nil
+        }
         try? FileManager.default.removeItem(at: fileURL(forScope: scope))
         removeLegacyKeys(for: scope)
     }
@@ -210,16 +214,24 @@ final class QuickEntryStore {
     }
 
     private func loadPayload(for scope: String) -> QuickEntryPayload {
-        let url = fileURL(forScope: scope)
-        if FileManager.default.fileExists(atPath: url.path) {
-            guard let data = try? Data(contentsOf: url),
-                  let decoded = try? APIJSON.decoder.decode(QuickEntryPayload.self, from: data) else {
-                return QuickEntryPayload(frequencies: [:], templates: [])
-            }
-            return decoded
+        if let cached = payloadCache, cached.scope == scope {
+            return cached.payload
         }
-        return migrateLegacyPayloadIfNeeded(for: scope, targetURL: url)
-            ?? QuickEntryPayload(frequencies: [:], templates: [])
+        let url = fileURL(forScope: scope)
+        let loaded: QuickEntryPayload
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let data = try? Data(contentsOf: url),
+               let decoded = try? APIJSON.decoder.decode(QuickEntryPayload.self, from: data) {
+                loaded = decoded
+            } else {
+                loaded = QuickEntryPayload(frequencies: [:], templates: [])
+            }
+        } else {
+            loaded = migrateLegacyPayloadIfNeeded(for: scope, targetURL: url)
+                ?? QuickEntryPayload(frequencies: [:], templates: [])
+        }
+        payloadCache = (scope, loaded)
+        return loaded
     }
 
     /// 平滑兼容迁移：目标受保护文件尚不存在而旧 UserDefaults 键有历史数据时，
@@ -264,6 +276,13 @@ final class QuickEntryStore {
         let url = fileURL(forScope: scope)
         if writePayload(payload, to: url) {
             removeLegacyKeys(for: scope)
+            // 写穿：内存层与磁盘保持一致，后续读取不再回盘
+            payloadCache = (scope, payload)
+        } else {
+            // 写盘失败：丢掉缓存，下一次读取回盘拿旧数据（与旧行为一致，不假装保存成功）
+            if payloadCache?.scope == scope {
+                payloadCache = nil
+            }
         }
     }
 

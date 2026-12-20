@@ -64,18 +64,31 @@ enum ChartStyle {
             }
             return sign + compactDecimal(qian) + "千"
         }
-        return sign + String(Int(magnitude.rounded()))
+        return sign + String(safeInt(magnitude.rounded(), fallback: 0))
     }
 
     /// 去掉整数末尾的 ".0"（1.0 → "1"；1.5 → "1.5"）
     private static func compactDecimal(_ value: Double) -> String {
-        let tenths = Int((value * 10).rounded())
+        let tenthsValue = (value * 10).rounded()
+        // Int(Double) 越界会直接崩溃：异常大值降级为 Double 描述串，绝不 trap
+        guard tenthsValue.isFinite, tenthsValue.magnitude < 9_000_000_000_000_000 else {
+            return String(value)
+        }
+        let tenths = Int(tenthsValue)
         let whole = tenths / 10
         let frac = tenths % 10
         if frac == 0 {
             return String(whole)
         }
         return String(whole) + "." + String(frac)
+    }
+
+    /// Double → Int 的安全转换（越界 / NaN 返回 fallback）：Int(Double) 超出可表示范围直接崩溃
+    private static func safeInt(_ value: Double, fallback: Int) -> Int {
+        guard value.isFinite, value >= -9_000_000_000_000_000, value <= 9_000_000_000_000_000 else {
+            return fallback
+        }
+        return Int(value)
     }
 
     /// 紧凑小数刻度（体重 / 指标等非金额轴）：68.0 → "68"；68.5 → "68.5"；68.25 → "68.2"
@@ -118,7 +131,7 @@ enum ChartStyle {
         for step in steps {
             let candidateLower = floor(paddedLo / step + 1e-9) * step
             let candidateUpper = ceil(paddedHi / step - 1e-9) * step
-            let intervals = Int(((candidateUpper - candidateLower) / step).rounded())
+            let intervals = safeInt(((candidateUpper - candidateLower) / step).rounded(), fallback: limit + 1)
             if intervals >= 2 && intervals <= limit {
                 chosenStep = step
                 lower = candidateLower
@@ -127,9 +140,15 @@ enum ChartStyle {
             }
         }
 
-        let count = Swift.max(Int(((upper - lower) / chosenStep).rounded()), 2)
-        return (0...count).map { cleanFloat(lower + Double($0) * chosenStep) }
+        // 步长表选不出更粗步长而数据跨度异常大时兜底：刻度最多 24 个，
+        // 否则几百个标签会糊满整张图表（ Int(Double) 越界还要先经 safeInt 防崩）
+        let count = Swift.max(safeInt(((upper - lower) / chosenStep).rounded(), fallback: maxNiceTicks), 2)
+        let capped = Swift.min(count, maxNiceTicks)
+        return (0...capped).map { cleanFloat(lower + Double($0) * chosenStep) }
     }
+
+    /// niceRangeTicks 的刻度数硬上限（体重轴正常 3–5 个，24 已远超任何合理场景）
+    private static let maxNiceTicks = 24
 
     private static func cleanFloat(_ value: Double) -> Double {
         (value * 1_000).rounded() / 1_000
@@ -203,6 +222,13 @@ enum ChartStyle {
         guard value.isFinite, step.isFinite, step > 0 else { return compactAxisAmount(value) }
         let magnitude = abs(value)
         let sign = value < 0 ? "−" : ""
+        if magnitude >= 10_000, step < 100 {
+            // 万位但步长不到 100：两位小数的「万」仍会撞车（步长 25 时 10,000 与 10,025
+            // 都显示成 "1万"），直接写整数保证相邻刻度不重标签
+            let roundedMagnitude = magnitude.rounded()
+            guard roundedMagnitude < 9_000_000_000_000_000 else { return compactAxisAmount(value) }
+            return sign + String(Int(roundedMagnitude))
+        }
         if magnitude >= 10_000, step < 1_000 {
             // 万位、步长不到 1 千：补到 2 位小数
             let hundredths = (magnitude / 10_000 * 100).rounded()

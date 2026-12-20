@@ -35,8 +35,9 @@ extension ChatStore {
         }
     }
 
-    /// 重算已读游标（Web 端 acknowledgeCursor 的扫描部分）
-    private func flushVisibleRead() {
+    /// 重算已读游标（Web 端 acknowledgeCursor 的扫描部分）。
+    /// 非私有：hide()/pause() 清 seen / 翻转 open、active 之前必须先跑一次，防丢已读
+    func flushVisibleRead() {
         let cursor = ChatWindowState.visibleReadCursor(
             messages, userId: userId, previous: state?.lastReadSeq ?? ChatSeq.zero,
             through: through, firstUnread: state?.firstUnreadSeq, seen: seen)

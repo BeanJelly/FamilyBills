@@ -58,11 +58,18 @@ import SwiftUI
         accounts.filter { !$0.archived || includeArchivedIDs.contains($0.id) }
     }
 
-    /// nil ↔ 哨兵 0
+    /// allowNone = true 时 nil ↔ 哨兵 0（「不指定」项独占，服务端账户 id 从正数起不冲突）；
+    /// allowNone = false 时不经过哨兵 0：nil 是「未选择」，不该被映射成 0（防 id 为 0 的账户歧义）
     private var sentinelSelection: Binding<Int> {
         Binding(
-            get: { selection.wrappedValue ?? 0 },
-            set: { selection.wrappedValue = $0 == 0 ? nil : $0 }
+            get: { allowNone ? (selection.wrappedValue ?? 0) : (selection.wrappedValue ?? -1) },
+            set: {
+                if allowNone {
+                    selection.wrappedValue = $0 == 0 ? nil : $0
+                } else {
+                    selection.wrappedValue = $0 > 0 ? $0 : nil
+                }
+            }
         )
     }
 
@@ -127,7 +134,8 @@ import SwiftUI
     }
 }
 
-/// 日期行（紧凑 DatePicker；range 限制可选范围）
+/// 日期行（紧凑 DatePicker；range 限制可选范围）。
+/// 日历与时区固定上海：DatePicker 默认跟随设备时区，UTC+8 之外的设备会把日期偏移一天
 @MainActor struct DateField: View {
     private let title: String
     private let date: Binding<Date>
@@ -159,6 +167,9 @@ import SwiftUI
             }
         }
         .frame(minHeight: 44)
+        // 业务口径一律 Asia/Shanghai：环境日历/时区注入给 DatePicker 与其弹出的选择器
+        .environment(\.calendar, LedgerDate.shanghaiCalendar)
+        .environment(\.timeZone, LedgerDate.shanghai)
     }
 }
 
@@ -183,6 +194,9 @@ import SwiftUI
                 .labelsHidden()
         }
         .frame(minHeight: 44)
+        // 业务口径一律 Asia/Shanghai：环境日历/时区注入给 DatePicker 与其弹出的选择器
+        .environment(\.calendar, LedgerDate.shanghaiCalendar)
+        .environment(\.timeZone, LedgerDate.shanghai)
         .onChange(of: date) { _, newValue in
             let text = LedgerDate.clockTime(newValue)
             if text != time.wrappedValue {
@@ -197,16 +211,29 @@ import SwiftUI
         }
     }
 
-    /// "HH:mm" → 今天该时刻（本地时区，秒固定为 0）；解析失败 → 今天 00:00
+    /// 2000-01-01 00:00（上海时区，无夏令时）：时刻选择的稳定参照日。
+    /// 不用「今天」：设备时区恰逢夏令时切换日时某个墙上时刻不存在，date(from:) 会给出意外偏移
+    private static let referenceDate: Date = {
+        var components = DateComponents()
+        components.year = 2000
+        components.month = 1
+        components.day = 1
+        components.timeZone = LedgerDate.shanghai
+        return LedgerDate.shanghaiCalendar.date(from: components)
+            ?? Date(timeIntervalSince1970: 946_684_800)
+    }()
+
+    /// "HH:mm" → 固定参照日该时刻（上海时区，秒固定为 0）；解析失败 → 参照日 00:00。
+    /// 日期部分没有意义：绑定量只有 "HH:mm"，date 变化也只取回时钟时刻
     private static func toDate(_ value: String) -> Date {
-        let calendar = Calendar.current
-        var components = calendar.dateComponents([.year, .month, .day], from: Date())
+        let calendar = LedgerDate.shanghaiCalendar
+        var components = calendar.dateComponents([.year, .month, .day], from: referenceDate)
         let parts = value.split(separator: ":")
         let hour = parts.first.flatMap { Int($0) } ?? 0
         let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
         components.hour = min(max(hour, 0), 23)
         components.minute = min(max(minute, 0), 59)
         components.second = 0
-        return calendar.date(from: components) ?? Date()
+        return calendar.date(from: components) ?? referenceDate
     }
 }

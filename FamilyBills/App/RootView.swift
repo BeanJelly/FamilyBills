@@ -25,8 +25,9 @@ import SwiftUI
         }
         .overlay {
             // 兜底：真正的应用锁在顶层窗口 PrivacyShield 里（盖得住弹层）；
-            // 这里渲染完整的应用锁界面，保证万一顶层窗口没起来也不卡在空白屏上
-            if app.isLocked {
+            // 顶层窗口已挂上锁（isLockWindowAttached）时这里不再重复挂一份，
+            // 只在窗口还没起来（冷启动早期拿不到场景）时渲染，保证不卡在空白屏上
+            if app.isLocked && !app.isLockWindowAttached {
                 AppLockView()
             }
         }
@@ -96,15 +97,18 @@ import SwiftUI
             if !locked {
                 app.consumePendingQuickActionIfReady()
                 app.consumePendingNotificationIfReady()
+                app.consumePendingDeepLinkIfReady()
             }
         }
         .onChange(of: app.session.phase) { _, phase in
             if phase == .signedIn {
                 app.consumePendingQuickActionIfReady()
                 app.consumePendingNotificationIfReady()
+                app.consumePendingDeepLinkIfReady()
             } else {
                 // 登出后再登录是新一轮未读水合：重新按「首次变化不横幅」处理
                 chatUnreadHydrated = false
+                app.consumePendingDeepLinkIfReady()
             }
         }
         // 根级 Sheet 开关：聊天面板开着时，前台聊天通知不再弹横幅
@@ -117,8 +121,15 @@ import SwiftUI
                 app.consumePendingNotificationIfReady()
             }
         }
-        // 家庭聊天未读数：同步主屏角标；首次变化是冷启动水合（0 → 缓存未读）不发横幅，
-        // 之后增量上升且不在示例模式时才发本地横幅
+        // 家庭聊天未读数：同步主屏角标；水合完成后增量上升且不在示例模式时才发本地横幅。
+        // 水合完成的标志是 chat.state 首次变为非 nil（而不是 unread 首次变化）：
+        // 缓存未读 = 0 冷启动时 unread 不会变化，若按「首次 unread 变化」判定，
+        // 登录后的第一条新消息会被误当成水合吞掉，永远不弹横幅
+        .onChange(of: app.chat.state, initial: true) { _, state in
+            if state != nil {
+                chatUnreadHydrated = true
+            }
+        }
         .onChange(of: app.chat.unread) { oldValue, newValue in
             Task { await app.notifications.updateBadge(count: newValue) }
             if chatUnreadHydrated, newValue > oldValue,
@@ -129,7 +140,6 @@ import SwiftUI
                         settings: app.settings)
                 }
             }
-            chatUnreadHydrated = true
         }
     }
 

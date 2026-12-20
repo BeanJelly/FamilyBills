@@ -10,7 +10,7 @@ extension EntryEditorModel {
     func parkIfNeeded(_ app: AppModel) {
         guard app.editor.parksDraftOnSignOut, app.session.current == nil, isDirty, !isEditing else { return }
         app.editor.parkedDraft = ParkedDraft(
-            ownerUserID: ownerUserID, isTransfer: isTransfer, entryType: entryType ?? .expense,
+            ownerScope: ownerScope, ownerUserID: ownerUserID, isTransfer: isTransfer, entryType: entryType ?? .expense,
             amount: amount, categoryID: categoryID, memberID: memberID, beneficiary: beneficiary,
             accountID: accountID, outAccountID: outAccountID, inAccountID: inAccountID, feeAmount: feeAmount,
             occurredOn: occurredOn, occurredTime: occurredTime, note: note, discountAmount: discountAmount,
@@ -100,11 +100,23 @@ extension EntryEditorModel {
         recognizedImage = nil
     }
 
-    /// 识别结果回填：空值保留表单默认；收入把归属重置家庭公共；时刻截到分钟
+    /// 识别结果回填：空值保留表单默认；收入把归属重置家庭公共；时刻截到分钟。
+    /// 多笔识别从 RecognizedItemsSheet 选第 k 笔时先恢复识别前快照：items[0] 的非空字段不会泄漏进 items[k]
     func applyRecognized(_ item: RecognizedItem) {
+        let isPickingAlternative = recognizedItems != nil
+        if isPickingAlternative, let snapshot = preRecognitionSnapshot {
+            restoreRecognizedFields(from: snapshot)
+            preRecognitionSnapshot = nil
+        } else if !isPickingAlternative {
+            preRecognitionSnapshot = snapshot()
+        }
         recognizedItems = nil
         guard editingTransfer == nil, !isTransfer else { return }
         type = item.type == .income ? .income : .expense
+        if type != .expense {
+            // 待报销 / 代垫标记只对普通支出有意义
+            markAfterSave = nil
+        }
         if item.type == .income {
             beneficiary = APIConstants.beneficiaryHome
         }
@@ -112,7 +124,11 @@ extension EntryEditorModel {
             amount = recognizedAmount
         }
         if let recognizedCategory = item.categoryId, recognizedCategory != 0 {
-            categoryID = recognizedCategory
+            // 识别的分类可能已被删或属于另一类型：校验存在才回填，否则保留当前分类
+            let targetType: EntryType = item.type == .income ? .income : .expense
+            if app.session.categories(of: targetType).contains(where: { $0.id == recognizedCategory }) {
+                categoryID = recognizedCategory
+            }
         }
         if let recognizedNote = item.note {
             note = recognizedNote
@@ -126,7 +142,30 @@ extension EntryEditorModel {
         if let recognizedTime = item.occurredTime, !recognizedTime.isEmpty {
             occurredTime = String(recognizedTime.prefix(5))
         }
-        discountAmount = item.discountAmount ?? ""
+        if let recognizedDiscount = item.discountAmount {
+            discountAmount = recognizedDiscount
+        } else if !isEditing {
+            // 新建：识别没带优惠券就清空（也清掉 items[0] 换选时残留的）；编辑保留已填的
+            discountAmount = ""
+        }
         focusTick += 1
+    }
+
+    /// 把表单字段恢复成快照值（多笔识别切换所选笔时用；与 snapshot() 字段一一对应）
+    private func restoreRecognizedFields(from snap: EditorSnapshot) {
+        type = snap.type
+        amount = snap.amount
+        categoryID = snap.categoryID
+        memberID = snap.memberID
+        beneficiary = snap.beneficiary
+        accountID = snap.accountID
+        outAccountID = snap.outAccountID
+        inAccountID = snap.inAccountID
+        occurredOn = snap.occurredOn
+        occurredTime = snap.occurredTime
+        note = snap.note
+        discountAmount = snap.discountAmount
+        feeAmount = snap.feeAmount
+        markAfterSave = snap.markAfterSave
     }
 }

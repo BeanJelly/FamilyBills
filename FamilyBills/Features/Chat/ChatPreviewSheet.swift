@@ -22,6 +22,8 @@ import SwiftUI
     @State private var downloadedURL: URL?
     @State private var downloading = false
     @State private var chatDownloadError = ""
+    /// 在途下载任务：弹层消失时取消，半途下载不再落盘残留
+    @State private var downloadTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -37,6 +39,7 @@ import SwiftUI
         }
         .presentationDetents([.large])
         .onDisappear {
+            downloadTask?.cancel()
             StorageProtection.removeTemporaryFile(downloadedURL)
             downloadedURL = nil
         }
@@ -156,7 +159,7 @@ import SwiftUI
                 .accessibilityLabel("分享图片")
             } else {
                 Button {
-                    Task { await downloadForShare() }
+                    downloadTask = Task { await downloadForShare() }
                 } label: {
                     Image(systemName: downloading ? "hourglass" : "square.and.arrow.down")
                         .font(.system(size: 15, weight: .medium))
@@ -227,15 +230,21 @@ import SwiftUI
         downloading = true
         // 先清掉上一次的失败文案，重试下载时底栏不再残留旧错误
         chatDownloadError = ""
+        defer { downloading = false }
         do {
             let file = try await app.services.chat.downloadAttachment(id: attachment.id, user: user)
-            downloadedURL = try await file.writeToTempInBackground(
+            let url = try await file.writeToTempInBackground(
                 prefix: String(attachment.id.prefix(8)))
+            if Task.isCancelled {
+                // 弹层已关：刚落盘的文件立即清掉，不在临时目录残留
+                StorageProtection.removeTemporaryFile(url)
+                return
+            }
+            downloadedURL = url
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 chatDownloadError = APIError.message(error)
             }
         }
-        downloading = false
     }
 }

@@ -167,9 +167,9 @@ class Walker(Checker):
             return [element(r) if c == "e" else UNKNOWN for c in sig]
         if name == "onChange" and args:
             for part in split_top_tokens(args):
-                if len(part) > 1 and part[0].text == "of" and part[1].text == ":":
-                    start = self.idx_of(part[0])
-                    ty, _ = self.infer(start, start + len(part), scope, stack)
+                if len(part) > 2 and part[0].text == "of" and part[1].text == ":":
+                    start = self.idx_of(part[2])
+                    ty, _ = self.infer(start, self.idx_of(part[-1]) + 1, scope, stack)
                     return [ty, ty]
         info = self.info_of(r) if r is not None else None
         if info is None or name not in info.funcs:
@@ -340,14 +340,19 @@ class Walker(Checker):
                 elif track is not None:
                     inner = track  # init 体内的嵌套块（if / else 等）：继续记录赋值，不再核对读取
                     inner.shallow = True
+                prev_shallow = track.shallow if track is not None else None
                 self.walk(i + 1, close, child, stack2, init_track=inner)
+                if track is not None:
+                    track.shallow = prev_shallow  # 退出嵌套块后恢复：后续语句的顺序核对继续生效
                 if inner is not None and pend_init is not None:
                     inner.finish(toks[close].line)
                 pend_params = pend_self = pend_init = None
                 i = close + 1
                 continue
             if x in TYPE_KWS and i + 1 < e and toks[i + 1].kind == "id":
-                pend_self = self.types.get(toks[i + 1].text)
+                name = toks[i + 1].text
+                # 嵌套类型优先按外层类型的 nested 解析，再退回全局索引
+                pend_self = (stack[-1].nested.get(name) if stack else None) or self.types.get(name)
                 j = i + 2
                 while j < e and toks[j].text != "{":
                     j += 1

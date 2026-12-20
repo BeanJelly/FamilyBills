@@ -11,6 +11,9 @@ import SwiftUI
     @State private var model = StatisticsModel()
     /// 后台 Tab 收到领域变更或回前台信号时仅记脏，切回统计 Tab 时再发 4-6 路并发请求
     @State private var needsRefreshWhenVisible = false
+    /// 首挂载的 task(id:) 跳过标志：初始加载由 .task { onAppear } 负责，
+    /// 否则同一 queryKey 会在首次进入时连发两轮 4-6 路请求
+    @State private var hasLoadedInitial = false
 
     private var statsRevisionKey: String {
         String(app.revisions.entries) + ":"
@@ -48,9 +51,15 @@ import SwiftUI
             }
             .task { await model.onAppear(app) }
             .refreshable { await model.refresh(app) }
-            .onChange(of: model.queryKey) { _, _ in
+            // task(id:) 随 queryKey 变化自动取消上一轮重载：快速连切周期 / 成员不再有旧请求回写。
+            // 首次挂载直接跳过（初始加载已由上面 .task { onAppear } 发起），不再重复请求
+            .task(id: model.queryKey) {
+                guard hasLoadedInitial else {
+                    hasLoadedInitial = true
+                    return
+                }
                 model.prepareForQueryChange(app)
-                Task { await model.reloadForQueryChange(app) }
+                await model.reloadForQueryChange(app)
             }
             .onChange(of: statsRevisionKey) { _, _ in
                 if app.router.selectedTab == .statistics {

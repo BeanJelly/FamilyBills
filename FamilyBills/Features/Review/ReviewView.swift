@@ -291,25 +291,7 @@ struct ReviewView: View {
 
     private var healthPanel: some View {
         PanelCard(title: "财务体检", caption: "静态规则 · 口径与净资产/统计一致") {
-            if !model.healthError.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("体检暂时没算出来：" + model.healthError)
-                        .font(.subheadline)
-                        .foregroundColor(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        Task { await model.retryHealth(app) }
-                    } label: {
-                        Text("重试")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundColor(Theme.primary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, -12)
-                }
-            } else if let health = model.health {
+            if let health = model.health {
                 VStack(alignment: .leading, spacing: 10) {
                     healthCards(health)
                     Text("应急金 ≥3 个月支出为健康；信用卡欠款 ≤1 个月支出为健康；储蓄率 ≥20% 为健康。规则固定可核对，不做主观评分。")
@@ -317,9 +299,34 @@ struct ReviewView: View {
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
+            } else if model.isLoadingHealth {
                 SkeletonListView(rows: 2)
+            } else {
+                // 请求失败或被取消（快速切月）：一律给重试入口，不再永久骨架
+                healthRetry(message: model.healthError.isEmpty
+                    ? "体检还没加载出来"
+                    : "体检暂时没算出来：" + model.healthError)
             }
+        }
+    }
+
+    private func healthRetry(message: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                Task { await model.retryHealth(app) }
+            } label: {
+                Text("重试")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.primary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, -12)
         }
     }
 

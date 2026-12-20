@@ -47,27 +47,37 @@ except Exception as exc:  # noqa: BLE001
     blob = fetch(rel["assets"][0]["browser_download_url"], binary=True)
     out(f"改用附件地址下载：{len(blob)} bytes")
 
-zf = zipfile.ZipFile(io.BytesIO(blob))
-names = zf.namelist()
-out(f"ipa 内 {len(names)} 个文件；顶层：{sorted({n.split('/')[0] for n in names})}")
-app = next(n for n in names if n.startswith("Payload/") and n.endswith(".app/Info.plist"))
-info = plistlib.loads(zf.read(app))
-for key in ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion",
-            "MinimumOSVersion", "DTPlatformName", "DTSDKName", "DTXcode", "DTXcodeBuild", "UIDeviceFamily",
-            "CFBundleSupportedPlatforms", "CFBundleExecutable", "CFBundleSupportedPlatforms"):
-    if key in info:
-        out(f"  {key} = {info[key]!r}")
-out(f"  UILaunchScreen 存在 = {'UILaunchScreen' in info} | UIApplicationSceneManifest 存在 = {'UIApplicationSceneManifest' in info}")
-out(f"  UISupportedInterfaceOrientations = {info.get('UISupportedInterfaceOrientations')}")
-out(f"  NSAppTransportSecurity = {info.get('NSAppTransportSecurity')}")
-exe = f"Payload/{info['CFBundleExecutable']}.app/{info['CFBundleExecutable']}"
-head = zf.read(exe)[: 32]
-magic, cputype, cpusubtype = head[:4], struct.unpack("<I", head[4:8])[0], struct.unpack("<I", head[8:12])[0]
-arch = {0x0100000C: "arm64", 0x01000007: "x86_64", 0x0200000C: "arm64_32"}.get(cputype, hex(cputype))
-fat = magic == bytes([0xCA, 0xFE, 0xBA, 0xBE])
-out(f"  可执行文件：{exe} | 架构 {arch}（fat={fat}）| {len(zf.read(exe))} bytes")
-signed = any("_CodeSignature" in n or n.endswith("embedded.mobileprovision") for n in names)
-out(f"  含签名 / 描述文件 = {signed}（无签名包应为 False）")
+with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+    names = zf.namelist()
+    out(f"ipa 内 {len(names)} 个文件；顶层：{sorted({n.split('/')[0] for n in names})}")
+    app = next(n for n in names if n.startswith("Payload/") and n.endswith(".app/Info.plist"))
+    info = plistlib.loads(zf.read(app))
+    for key in ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion",
+                "MinimumOSVersion", "DTPlatformName", "DTSDKName", "DTXcode", "DTXcodeBuild", "UIDeviceFamily",
+                "CFBundleSupportedPlatforms", "CFBundleExecutable"):
+        if key in info:
+            out(f"  {key} = {info[key]!r}")
+    out(f"  UILaunchScreen 存在 = {'UILaunchScreen' in info} | UIApplicationSceneManifest 存在 = {'UIApplicationSceneManifest' in info}")
+    out(f"  UISupportedInterfaceOrientations = {info.get('UISupportedInterfaceOrientations')}")
+    out(f"  NSAppTransportSecurity = {info.get('NSAppTransportSecurity')}")
+    exe = f"Payload/{info['CFBundleExecutable']}.app/{info['CFBundleExecutable']}"
+    exe_size = zf.getinfo(exe).file_size
+    head = zf.read(exe)[: 32]
+    magic = head[:4]
+    fat = magic == b"\xCA\xFE\xBA\xBE"
+    if fat:
+        # Fat（通用）二进制：文件头后是 NArch 条目，第一个 slice 的 cputype 在偏移 16
+        cputype = struct.unpack("<I", head[16:20])[0]
+        cpusubtype = struct.unpack("<I", head[20:24])[0]
+    else:
+        cputype = struct.unpack("<I", head[4:8])[0]
+        cpusubtype = struct.unpack("<I", head[8:12])[0]
+    arch = {0x0100000C: "arm64", 0x01000007: "x86_64", 0x0200000C: "arm64_32"}.get(cputype, hex(cputype))
+    out(f"  可执行文件：{exe} | 架构 {arch}（fat={fat}）| {exe_size} bytes")
+    # 真机签名目录与开发期塞进去的描述文件要分开看：正式发布包应只有 _CodeSignature，没有 mobileprovision
+    codesig = any("_CodeSignature/" in n for n in names)
+    provision = any(n.endswith("embedded.mobileprovision") for n in names)
+    out(f"  含 _CodeSignature = {codesig} | 含 embedded.mobileprovision = {provision}（无签名包两者都应为 False）")
 bundles = sorted({n.split('.bundle/')[0].split('.appex/')[0].split('/')[-1] for n in names if n.endswith(('.bundle/', '.appex/', '.framework/'))})
 out(f"  内含 bundle / framework：{bundles if bundles else '无'}")
 assets = sorted({n.split('/')[2] for n in names if n.startswith('Payload/FamilyBills.app/') and len(n.split('/')) > 3})

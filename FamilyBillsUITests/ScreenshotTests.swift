@@ -29,7 +29,8 @@ final class ScreenshotTests: XCTestCase {
 
     private static let routes = [
         "review", "report", "netWorth", "family", "categories", "tags", "budget", "subscriptions", "recurring",
-        "accounts", "goals", "receivables", "trash", "importCSV", "weight", "security", "system", "help", "accountFlow",
+        "accounts", "goals", "receivables", "trash", "importCSV", "weight", "security", "notifications",
+        "system", "help", "accountFlow",
     ]
 
     private static var scenes: [Scene] {
@@ -69,9 +70,12 @@ final class ScreenshotTests: XCTestCase {
         let directory = environment["SCREENSHOT_DIR"] ?? NSTemporaryDirectory() + "/screenshots"
         let only = environment["SCREENSHOT_ONLY"] ?? ""
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let scenes = Self.scenes.filter { only.isEmpty || $0.name.contains(only) }
+        // 每个场景 1 张首屏 + swipes 张滑动截图：期望张数可以精确算出来，写少了一张就是失败
+        let expected = scenes.reduce(0) { $0 + 1 + $1.swipes }
         var written = 0
 
-        for scene in Self.scenes where only.isEmpty || scene.name.contains(only) {
+        for scene in scenes {
             let app = XCUIApplication()
             app.launchArguments = scene.arguments
             app.launch()
@@ -89,6 +93,7 @@ final class ScreenshotTests: XCTestCase {
             app.terminate()
         }
         XCTAssertGreaterThan(written, 0, "一张截图都没有写出来")
+        XCTAssertEqual(written, expected, "应有 \(String(expected)) 张截图，实际写出 \(String(written)) 张")
     }
 
     @MainActor

@@ -163,7 +163,15 @@ final class ImportModel {
         }
         isParsing = true
         defer { isParsing = false }
-        guard let data = try? await FileReading.readInBackground(url) else {
+        // 账单 CSV 最大 20MB：分块读取、超过上限立即中断，不把超大文件整个读进内存
+        let data: Data
+        do {
+            data = try await FileReading.readInBackground(url, maxBytes: 20 * 1024 * 1024)
+        } catch is FileReadingError {
+            app.toast.show("文件超过 20 MB 上限，请拆分或压缩后再导入")
+            errorTick += 1
+            return
+        } catch {
             app.toast.show("文件读取失败，请重新选择")
             errorTick += 1
             return
@@ -245,6 +253,10 @@ final class ImportModel {
 
     @MainActor func startRun(_ app: AppModel) {
         guard step != .importing else { return }
+        // 同步先进入导入态：executeRows 的分类 / 账户预拉取有 await，
+        // 等它进循环再切 step 的话，预取期间再点「开始导入」会并发跑两轮
+        step = .importing
+        aborted = false
         importTask?.cancel()
         importTask = Task { [weak self] in
             guard let self else { return }
@@ -254,6 +266,8 @@ final class ImportModel {
 
     @MainActor func startRetryFailed(_ app: AppModel) {
         guard step != .importing, !retryableRows.isEmpty else { return }
+        step = .importing
+        aborted = false
         importTask?.cancel()
         importTask = Task { [weak self] in
             guard let self else { return }
@@ -272,8 +286,8 @@ final class ImportModel {
     }
 
     @MainActor private func executeRows(_ targetRows: [ImportRow], app: AppModel) async {
-        guard parseResult != nil, step != .importing else { return }
-        guard !targetRows.isEmpty else { return }
+        // 进入导入态由 startRun / startRetryFailed 同步完成；这里只拦空跑
+        guard parseResult != nil, !targetRows.isEmpty else { return }
         if app.session.categories.isEmpty {
             await app.session.loadCategories()
         }
@@ -288,17 +302,20 @@ final class ImportModel {
         // 预先基于全量 importableRows 算出每一行的稳定 occurrence，确保「仅重试失败项」的 requestId 完全一致
         let occurrenceByLine = Self.computeOccurrenceByLine(importableRows)
 
-        step = .importing
         progress = ImportProgress(done: 0, ok: 0, duplicated: 0, failed: 0, total: targetRows.count)
         failures = []
-        retryableRows = []
         pauseBanner = ""
-        aborted = false
 
         let familySalt = String(app.session.family?.id ?? 0)
         let selfId = app.session.user?.id ?? 0
         var consecutiveTransient = 0
         var nextRetryable: [ImportRow] = []
+        defer {
+            // 收尾统一放 defer：提前截停（登录失效 / 熔断 / 取消）也要落盘重试队列并退出导入态
+            retryableRows = nextRetryable
+            step = .done
+            importTask = nil
+        }
 
         for (position, row) in targetRows.enumerated() {
             if aborted {
@@ -346,6 +363,17 @@ final class ImportModel {
                     nextRetryable.append(contentsOf: targetRows[position...])
                     break
                 }
+                if api?.status == 401 || api?.status == 403 {
+                    // 登录态失效 / 无权限：继续逐行 POST 只会全部失败——当前行记失败，
+                    // 剩余行原样进重试队列并立即截停
+                    progress.failed += 1
+                    failures.append(ImportFailure(line: row.line, note: failureNote(row),
+                                                  reason: APIError.message(error)))
+                    pauseBanner = "登录已过期或没有导入权限，已停止导入；重新登录后可点「重试失败项」继续。"
+                    nextRetryable.append(contentsOf: targetRows[position...])
+                    progress.done += 1
+                    break
+                }
                 if api?.code == "DUPLICATE_SUSPECTED" {
                     progress.duplicated += 1
                     consecutiveTransient = 0
@@ -372,13 +400,13 @@ final class ImportModel {
             }
             progress.done += 1
         }
-        retryableRows = nextRetryable
-        step = .done
-        importTask = nil
         if progress.ok > 0 {
             app.usage.track(.csvImport)
             app.session.invalidateBudget()
-            await app.session.loadBudget(force: true)
+            // 预算刷新放进独立 Task：本导入任务因离开页面被取消时，预算刷新不被连带取消
+            Task { @MainActor in
+                await app.session.loadBudget(force: true)
+            }
             app.dataChanged(domains: .entriesAndAccounts)
         }
         if progress.failed > 0 || !pauseBanner.isEmpty {

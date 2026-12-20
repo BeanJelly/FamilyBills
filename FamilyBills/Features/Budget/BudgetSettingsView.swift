@@ -26,6 +26,8 @@ final class BudgetModel {
 
     @ObservationIgnored private var baseline = ""
     @ObservationIgnored private var gate = GenerationGate()
+    /// 保存成功后记录的 budget revision：save 已刷新会话预算，onChange 重触发时比对跳过重复重载
+    @ObservationIgnored var loadedBudgetRevision = -1
 
     /// 范围合法性："" = 默认预算；否则必须是 1900-01 … 9999-12 的年月。
     /// 纯函数（nonisolated static），供视图层 requestScope 与单元测试直接调用
@@ -77,6 +79,12 @@ final class BudgetModel {
             categoryBudgets = (data.categories ?? []).map {
                 CategoryBudgetInput(categoryId: $0.categoryId, amount: Money.plain($0.amount))
             }
+            // 重载 = 服务端数据为准：添加中的半截「新分类行」草稿一并清掉，
+            // 否则残留的草稿会被 encodeEdits 计入 baseline，未保存误报消失
+            addingCategory = false
+            newCategoryID = nil
+            newCategoryAmount = ""
+            formError = ""
             baseline = encodeEdits()
         } catch {
             guard gate.isCurrent(request) else { return }
@@ -202,6 +210,8 @@ final class BudgetModel {
             await app.session.loadBudget(force: true)
             // 广播 .budget 领域变更：驱动统计页预算占比条刷新并联动预算预警检查
             app.dataChanged(domains: .budget)
+            // dataChanged 刚 bump 过 revision：记录它，onChange 的重触发直接跳过（不再重复拉列表）
+            loadedBudgetRevision = app.revisions.budget
             baseline = encodeEdits()
             successTick += 1
             app.toast.success(scope.isEmpty ? "默认预算已保存" : scope + " 预算已保存")
@@ -272,7 +282,9 @@ struct BudgetSettingsView: View {
             }
         }
         .onChange(of: app.revisions.budget) { _, _ in
-            guard !model.isDirty, !model.isSaving else { return }
+            // save 已带着最新数据返回（loadedBudgetRevision 已同步）：跳过这轮重复重载
+            guard !model.isDirty, !model.isSaving,
+                  model.loadedBudgetRevision != app.revisions.budget else { return }
             Task { await model.load(app) }
         }
         .sensoryFeedback(.success, trigger: model.successTick)
@@ -611,14 +623,15 @@ struct BudgetSettingsView: View {
                     .disabled(model.isSaving)
                 }
             }
-            // 枚举只用于分隔线；行内金额直接按下标取 Binding，按键零线性查找
-            ForEach(Array(model.categoryBudgets.enumerated()), id: \.element.categoryId) { index, _ in
-                if index > 0 {
+            // 行按 categoryId 定位（安全 Binding）：删除非末行或「清空全部」触发行重排时，
+            // 旧下标 Binding 会让 ForEach 的动画 / 焦点回收摸到越界下标（Index out of range 崩溃）
+            ForEach(model.categoryBudgets, id: \.categoryId) { budget in
+                if model.categoryBudgets.first?.categoryId != budget.categoryId {
                     Rectangle()
                         .fill(Theme.borderLight)
                         .frame(height: 1)
                 }
-                budgetRow($model.categoryBudgets[index], categoriesByID)
+                budgetRow(safeBudgetBinding(budget.categoryId), categoriesByID)
             }
             if model.addingCategory {
                 addRow
@@ -692,7 +705,23 @@ struct BudgetSettingsView: View {
         }
     }
 
-    /// 行内金额直接用下标 Binding（O(1) 写入）；分类名 / 颜色走一次性建好的索引
+    /// 分类预算行的 categoryId 定位 Binding：get 找不到行时给占位值、set 找不到行时忽略。
+    /// 行删除 / 清空全部后 SwiftUI 在重排动画与焦点回收期间仍可能读到旧行 Binding，越界下标会直接崩溃
+    private func safeBudgetBinding(_ categoryID: Int) -> Binding<CategoryBudgetInput> {
+        Binding(
+            get: {
+                model.categoryBudgets.first { $0.categoryId == categoryID }
+                    ?? CategoryBudgetInput(categoryId: categoryID, amount: "")
+            },
+            set: { newValue in
+                if let index = model.categoryBudgets.firstIndex(where: { $0.categoryId == categoryID }) {
+                    model.categoryBudgets[index] = newValue
+                }
+            }
+        )
+    }
+
+    /// 行内金额走 categoryId 定位的安全 Binding；分类名 / 颜色走一次性建好的索引
     private func budgetRow(_ row: Binding<CategoryBudgetInput>, _ categoriesByID: [Int: Category]) -> some View {
         let value = row.wrappedValue
         let name = categoryName(value.categoryId, categoriesByID)

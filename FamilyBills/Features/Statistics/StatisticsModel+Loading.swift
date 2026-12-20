@@ -53,9 +53,12 @@ extension StatisticsModel {
         rebuildDerived(members: app.session.members, budgets: app.session.budgetCategories)
     }
 
-    private func hydrateTrendsFromCache(_ app: AppModel, familyId: Int) {
+    private func hydrateTrendsFromCache(_ app: AppModel, familyId: Int, force: Bool = false) {
         let key = trendScopeKey
-        guard trendsLoadedKey != key, trendsHydratedKey != key else { return }
+        // force：切回已加载键时强制回填（A→B→A 快速切换后内存走势可能已被 B 的预填覆盖）
+        if !force {
+            guard trendsLoadedKey != key, trendsHydratedKey != key else { return }
+        }
         trendsHydratedKey = key
         if let cached = app.offlineCache.load(
             [CategoryTrend].self,
@@ -69,9 +72,11 @@ extension StatisticsModel {
         rebuildStructureSeries()
     }
 
-    private func hydrateYearExtrasFromCache(_ app: AppModel, familyId: Int) {
+    private func hydrateYearExtrasFromCache(_ app: AppModel, familyId: Int, force: Bool = false) {
         let key = trendScopeKey
-        guard extrasLoadedKey != key, extrasHydratedKey != key else { return }
+        if !force {
+            guard extrasLoadedKey != key, extrasHydratedKey != key else { return }
+        }
         extrasHydratedKey = key
         if let cached = app.offlineCache.load(
             YearExtrasCacheFile.self,
@@ -87,9 +92,11 @@ extension StatisticsModel {
         }
     }
 
-    private func hydrateVisualsFromCache(_ app: AppModel, familyId: Int) {
+    private func hydrateVisualsFromCache(_ app: AppModel, familyId: Int, force: Bool = false) {
         let key = trendScopeKey
-        guard visualsLoadedKey != key, visualsHydratedKey != key else { return }
+        if !force {
+            guard visualsLoadedKey != key, visualsHydratedKey != key else { return }
+        }
         visualsHydratedKey = key
         if let cached = app.offlineCache.load(
             YearVisualsCacheFile.self,
@@ -224,15 +231,18 @@ extension StatisticsModel {
         }
     }
 
-    /// 同比（月模式）：去年同月支出，独立轻量请求；去年无数据不显示
+    /// 同比（月模式）：去年同月支出，独立轻量请求；去年无数据不显示。
+    /// 早退也涨代数：把仍在途的旧请求作废，免得它回来把清空的 lastYearExpense 又写上
     func loadYoY(_ app: AppModel) async {
         guard mode == .month else {
+            yoyGeneration += 1
             lastYearExpense = nil
             return
         }
         let year = trendYear
         let month = LedgerDate.monthNumber(of: period)
         guard year > 1900 else {
+            yoyGeneration += 1
             lastYearExpense = nil
             return
         }
@@ -250,14 +260,17 @@ extension StatisticsModel {
         }
     }
 
-    /// 自定义区间对比：等长紧邻上一区间支出，独立轻量请求（拦截倒挂区间）
+    /// 自定义区间对比：等长紧邻上一区间支出，独立轻量请求（拦截倒挂区间）。
+    /// 早退也涨代数：把仍在途的旧请求作废，免得它回来把清空的 previousRangeExpense 又写上
     func loadCustomDelta(_ app: AppModel) async {
         guard mode == .custom, customStart <= customEnd else {
+            rangeGeneration += 1
             previousRangeExpense = nil
             return
         }
         guard let startDay = LedgerDate.parse(customStart),
               let endDay = LedgerDate.parse(customEnd) else {
+            rangeGeneration += 1
             previousRangeExpense = nil
             return
         }
@@ -281,7 +294,15 @@ extension StatisticsModel {
     /// 数据洞察：分类全年走势（消费口径矩阵），排行环比与下钻共用；scope/year 变化重拉
     func loadTrends(_ app: AppModel) async {
         let key = trendScopeKey
-        if key == trendsLoadedKey { return }
+        if key == trendsLoadedKey {
+            // A→B→A 快速切回：先涨代数，把仍在途的 B 请求作废（否则它的响应会覆盖 A 的走势）；
+            // B 的缓存预填可能已覆盖内存走势（trendsHydratedKey != key），强制从缓存回填 A
+            trendsGeneration += 1
+            if trendsHydratedKey != key, let familyId = app.session.family?.id {
+                hydrateTrendsFromCache(app, familyId: familyId, force: true)
+            }
+            return
+        }
         trendsGeneration += 1
         let request = trendsGeneration
         let familyId = app.session.family?.id
@@ -318,7 +339,14 @@ extension StatisticsModel {
     func loadYearExtras(_ app: AppModel) async {
         guard mode == .year else { return }
         let key = trendScopeKey
-        if key == extrasLoadedKey { return }
+        if key == extrasLoadedKey {
+            // A→B→A 快速切回：作废在途的 B 请求；B 的预填覆盖过内存数据时强制回填 A（同 loadTrends）
+            extrasGeneration += 1
+            if extrasHydratedKey != key, let familyId = app.session.family?.id {
+                hydrateYearExtrasFromCache(app, familyId: familyId, force: true)
+            }
+            return
+        }
         extrasGeneration += 1
         let request = extrasGeneration
         let familyId = app.session.family?.id
@@ -398,7 +426,14 @@ extension StatisticsModel {
     func loadVisuals(_ app: AppModel) async {
         guard mode == .year else { return }
         let key = trendScopeKey
-        if key == visualsLoadedKey { return }
+        if key == visualsLoadedKey {
+            // A→B→A 快速切回：作废在途的 B 请求；B 的预填覆盖过内存数据时强制回填 A（同 loadTrends）
+            visualsGeneration += 1
+            if visualsHydratedKey != key, let familyId = app.session.family?.id {
+                hydrateVisualsFromCache(app, familyId: familyId, force: true)
+            }
+            return
+        }
         visualsGeneration += 1
         let request = visualsGeneration
         let familyId = app.session.family?.id

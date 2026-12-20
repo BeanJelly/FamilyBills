@@ -86,6 +86,12 @@ final class TokenManagerModel {
             try await app.services.tokens.revoke(id: token.id)
             // 就地移除即可（同通行密钥删除）：不再整表重拉
             tokens.removeAll { $0.id == token.id }
+            // 撤销凭证操作发生时顺带清掉「仅显示一次」的新 Token 明文，减少敏感值在内存/界面停留时间
+            // （列表里没有新 Token 的 id 映射，撤销任何一个都按保守策略清空）
+            if !newToken.isEmpty {
+                newToken = ""
+                copied = false
+            }
             app.toast.success("已撤销")
             successTick += 1
         } catch {
@@ -99,6 +105,7 @@ final class TokenManagerModel {
 @MainActor
 struct TokenManagerView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = TokenManagerModel()
     @State private var showRegenerateConfirm = false
     @State private var revokeTarget: TokenRow?
@@ -113,6 +120,16 @@ struct TokenManagerView: View {
         }
         .task {
             await model.load(app)
+        }
+        // 新 Token 明文只在用户正盯着这个页面时存在：离开页面 / 切后台立即清掉，
+        // 复制必须走 copyNewToken（localOnly + 120 秒过期），不提供可长按选择的原文
+        .onDisappear {
+            model.newToken = ""
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                model.newToken = ""
+            }
         }
         .confirmationDialog("当前 Token 已保存？", isPresented: $showRegenerateConfirm, titleVisibility: .visible) {
             Button("已保存，继续生成") {
@@ -204,7 +221,8 @@ struct TokenManagerView: View {
                     .monospaced()
                     .foregroundStyle(Theme.text)
                     .privacyRedacted()
-                    .textSelection(.enabled)
+                    // 不开 textSelection：复制必须走右侧按钮（localOnly + 120 秒过期），
+                    // 避免长按选择绕过剪贴板过期策略把长期有效的 Token 带进通用剪贴板
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)

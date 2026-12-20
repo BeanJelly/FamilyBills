@@ -36,7 +36,8 @@ struct WeightHealthSyncTests {
                 sample("71.8", "2026-12-11", hour: 9),
             ],
             existing: [],
-            userID: 1
+            userID: 1,
+            today: "2026-12-12"
         )
         #expect(planned.count == 2)
         // 12-10 保留 20 点那条 73.1，丢弃 8 点的 72.5
@@ -52,7 +53,8 @@ struct WeightHealthSyncTests {
                 sample("72.0", "2026-12-10", hour: 9),
             ],
             existing: [],
-            userID: 1
+            userID: 1,
+            today: "2026-12-12"
         )
         // 自写样本被排除，只剩第三方来源那条
         #expect(planned.map(\.weightKg) == [Decimal(string: "72.0", locale: nil)])
@@ -70,7 +72,8 @@ struct WeightHealthSyncTests {
                 item(id: 1, member: 1, day: "2026-12-10", kg: "70.5"),
                 item(id: 2, member: 2, day: "2026-12-11", kg: "55.0"),
             ],
-            userID: 1
+            userID: 1,
+            today: "2026-12-12"
         )
         // 12-10 本人（成员 1）已有记录 → 跳过；12-11 只有成员 2 有 → 不受影响，照常导入
         #expect(planned.map(\.recordedOn) == ["2026-12-11"])
@@ -86,7 +89,8 @@ struct WeightHealthSyncTests {
                 sample("73.0", "2026-12-11", hour: 8),
             ],
             existing: [],
-            userID: 1
+            userID: 1,
+            today: "2026-12-12"
         )
         #expect(planned.map(\.recordedOn) == ["2026-12-10", "2026-12-11", "2026-12-12"])
     }

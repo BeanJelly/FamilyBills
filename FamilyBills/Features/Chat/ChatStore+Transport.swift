@@ -3,7 +3,8 @@ import Foundation
 // ChatStore 附件上传队列与 SSE / 轮询传输层扩展（从 ChatStore.swift 拆分，逻辑保持完全一致）
 
 extension ChatStore {
-    private static let maxAttachmentBytes = 20 * 1024 * 1024
+    /// 单附件上限（20MB）：附件入口（ChatAttachmentImport）按它限读，防止超大文件撑爆内存
+    static let maxAttachmentBytes = 20 * 1024 * 1024
     private static let maxMessageAttachmentBytes = 50 * 1024 * 1024
     private static let maxAttachments = 5
 
@@ -141,8 +142,9 @@ extension ChatStore {
 
     // MARK: - SSE 事件流与轮询
 
-    /// 断开 SSE 并取消重连计时（Web 端 disconnect）
+    /// 断开 SSE 并取消重连计时（Web 端 disconnect）。代数 +1：在途流收尾据此失效
     func disconnectStream() {
+        streamToken += 1
         streamTask?.cancel()
         streamTask = nil
         reconnectTask?.cancel()
@@ -154,52 +156,96 @@ extension ChatStore {
         disconnectStream()
         guard userId != nil, active else { return }
         let rev = generation
+        streamToken += 1
+        let token = streamToken
         let clientID = clientId
         setConnection(.connecting)
         streamTask = Task { [weak self] in
-            _ = await self?.runEventStream(rev: rev, clientID: clientID)
+            guard let self else { return }
+            let (streamSession, httpRequest) = self.chat.prepareEventStream(clientID: clientID)
+            await Self.runEventStream(session: streamSession, request: httpRequest,
+                                      rev: rev, token: token, store: self)
         }
     }
 
-    /// 读取一整段 SSE 流；按原始 UTF-8 字节保留空行作为帧边界（服务端每 5 分钟主动断流属正常）
-    private func runEventStream(rev: Int, clientID: String) async {
+    /// 读取一整段 SSE 流；按原始 UTF-8 字节保留空行作为帧边界（服务端每 5 分钟主动断流属正常）。
+    /// Session 与 URLRequest 均 Sendable，在非隔离静态方法内直接建连并逐字节喂解析器，
+    /// 既不跨隔离域传递 URLSession.AsyncBytes，也不再逐字节占用主线程
+    private nonisolated static func runEventStream(session: URLSession, request: URLRequest,
+                                                   rev: Int, token: Int, store: ChatStore) async {
         do {
-            let bytes = try await chat.eventStream(clientID: clientID)
-            var parser = ChatSSEParser()
-            for try await byte in bytes {
-                if Task.isCancelled { return }
-                if rev != generation { return }
-                guard let eventName = parser.feed(byte) else { continue }
-                switch eventName {
-                case "chat.ready":
-                    attempts = 0
-                    setConnection(.connected)
-                    await synchronizeNow()
-                case "chat.changed":
-                    await synchronizeNow()
-                default:
-                    break
-                }
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                await store.handleStreamEnd(rev: rev, token: token)
+                return
             }
-            await handleStreamEnd(rev: rev)
+            guard (200..<300).contains(http.statusCode) else {
+                let collected = await APIClient.drainErrorBytes(bytes, limit: 65_536)
+                if Task.isCancelled { return }
+                await store.reportEventStreamFailure(statusCode: http.statusCode, data: collected)
+                await store.handleStreamEnd(rev: rev, token: token)
+                return
+            }
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            guard contentType.contains("text/event-stream") else {
+                await store.handleStreamEnd(rev: rev, token: token)
+                return
+            }
+            var parser = ChatSSEParser()
+            var iterator = bytes.makeAsyncIterator()
+            while true {
+                if Task.isCancelled { return }
+                guard let byte = try await iterator.next() else { break }
+                guard let eventName = parser.feed(byte) else { continue }
+                let alive = await Self.handleStreamEvent(eventName, rev: rev, token: token, store: store)
+                if !alive { return }
+            }
+            await store.handleStreamEnd(rev: rev, token: token)
         } catch is CancellationError {
             return
         } catch {
             if Task.isCancelled { return }
-            await handleStreamEnd(rev: rev)
+            await store.handleStreamEnd(rev: rev, token: token)
         }
     }
 
-    /// 流结束 / 出错：置离线、同步一次，再按指数退避重连（1s · 2ⁿ 上限 30s + 0…0.5s 抖动）
-    private func handleStreamEnd(rev: Int) async {
-        guard rev == generation, active, !Task.isCancelled else { return }
+    /// 把非 2xx SSE 错误交给 APIClient 处理（保留 401 登出联动）
+    fileprivate func reportEventStreamFailure(statusCode: Int, data: Data) {
+        _ = chat.eventStreamFailure(statusCode: statusCode, data: data)
+    }
+
+    /// 主线程处理单个 SSE 事件；返回 false 表示流已失效（代数 / token 变化），调用方立即收尾
+    @MainActor
+    private static func handleStreamEvent(_ event: String, rev: Int, token: Int,
+                                          store: ChatStore) async -> Bool {
+        guard rev == store.generation, store.streamToken == token else { return false }
+        switch event {
+        case "chat.ready":
+            store.attempts = 0
+            store.setConnection(.connected)
+            await store.synchronizeNow()
+        case "chat.changed":
+            await store.synchronizeNow()
+        default:
+            break
+        }
+        return true
+    }
+
+    /// 流结束 / 出错：置离线、同步一次，再按指数退避重连（1s · 2ⁿ 上限 30s + 0…0.5s 抖动）。
+    /// token 防竞态：synchronizeNow 挂起期间若断开 / 重开（pause、resume、stop），旧收尾不得再清
+    /// streamTask 或排新的重连——那会把刚建立的活流顶掉
+    fileprivate func handleStreamEnd(rev: Int, token: Int) async {
+        guard rev == generation, streamToken == token, active, !Task.isCancelled else { return }
+        // 守卫通过即本收尾仍持有这条流：此刻无 await，streamTask 不会被并发替换
         streamTask = nil
         setConnection(.offline)
         await synchronizeNow()
-        guard rev == generation, active else { return }
+        guard rev == generation, streamToken == token, active, !Task.isCancelled else { return }
         let exponent = min(attempts, 5)
         attempts += 1
         let delay = min(30.0, pow(2.0, Double(exponent))) + Double.random(in: 0..<0.5)
+        reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }

@@ -7,15 +7,9 @@
 #       部署目标仍是 iOS 26.0（见 project.yml），iOS 26 的设备照常可以安装。
 #
 # 流程：
-#   1. 检出代码
-#   2. 打印工具链版本（Xcode / iOS SDK / macOS / 架构）
-#   3. 安装并运行 XcodeGen，生成 .xcodeproj
-#   4. xcodebuild 编译 Release —— 默认【无签名】（CODE_SIGNING_ALLOWED=NO），
-#      产物可直接用于自签工具 / TrollStore 安装
-#   5. 动态探测可用的 iPhone 模拟器并实际运行单元测试（FamilyBillsTests，阻塞门禁）
-#   6. 把 .app 打包为标准 Payload 结构的 .ipa（补做 ad-hoc 签名嵌入并校验 HealthKit 能力）
-#   7. 上传 .ipa 产物（Actions 页面该次运行底部的 Artifacts 里下载）
-#   8. 把 .ipa 发布到 GitHub Release（tag 为 latest，每次 main 编译与单测均通过后自动更新）
+#   build   job：检出 → XcodeGen → Release 编译 → 模拟器单测 → 打包 .ipa → 上传产物
+#   ci-log  job：编译 / 单测失败且是 main（非 PR）时，把错误日志孤儿提交到 ci-log 分支
+#   release job：main（非 PR）构建成功后，把 .ipa 发布 / 原地更新到 GitHub Release（tag latest）
 #
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
@@ -35,16 +29,11 @@ on:
   # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
-# contents: write 用于两件事：① 编译或单测失败时把错误日志提交到 ci-log 分支（见「Collect build errors」）；
-# ② 编译与单测均通过后创建 / 更新 GitHub Release（见「Publish to GitHub Release」）。
-# 开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
+# 工作流整体只给读权限；只有 ci-log（推失败日志）与 release（发布 .ipa）两个 job
+# 按 main 非 PR 的条件各自提权到 contents: write。开发机（无 Xcode、无 API token）
+# 匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
 permissions:
-  contents: write
-
-# 同一分支上的新提交会取消尚未完成的旧构建（旧构建的产物已经过时）
-concurrency:
-  group: build-ipa-${{ github.ref }}
-  cancel-in-progress: true
+  contents: read
 
 env:
   PROJECT_NAME: FamilyBills
@@ -56,11 +45,20 @@ jobs:
     # xcode-27 = macOS 27 arm64 镜像，自带 Xcode 27.0 / 27.1（默认）/ 27.2。
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+    # 同一分支上的新提交会取消尚未完成的旧构建（旧构建的产物已经过时）。
+    # release job 单独用不取消的并发组，保证发布不会被新推送拦腰打断。
+    concurrency:
+      group: build-ipa-build-${{ github.ref }}
+      cancel-in-progress: true
 
     steps:
-      # ---------- 1. 检出代码 ----------
+      # ---------- 1. 检出代码（不持久化 git 凭据，构建期无需推送） ----------
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # ---------- 2. 工具链版本（写进日志，方便对照 SDK 行为）----------
       - name: Show toolchain
@@ -225,46 +223,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # ---------- 8. 发布到 GitHub Release ----------
-      # Actions 的 Artifacts 要登录才能下载、14 天过期；Release 的附件不用登录、不过期，手机浏览器可以直接下。
-      # 用的是工作流自带的 GITHUB_TOKEN（上面 permissions.contents: write），不用另外配置密钥。
-      # 每次 main 编译与单元测试均通过后重建 tag 为 latest 的 Release（指向本次提交），附件名固定 FamilyBills.ipa，
-      # 所以固定下载地址是：<仓库地址>/releases/latest/download/FamilyBills.ipa
-      # 只在 main 分支上做：PR（尤其是 fork 来的）的 token 是只读的，别的分支的构建也不该冒充「最新」。
-      - name: Publish to GitHub Release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          IPA=$(find "$GITHUB_WORKSPACE/dist" -name "*.ipa" -print -quit)
-          test -n "$IPA"
-          cp "$IPA" "$RUNNER_TEMP/FamilyBills.ipa"
-          # 注意：runner 上是 bash 3.2，变量后面直接跟全角字符会被吃掉，一律写成 ${VAR}
-          cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
-          自动构建：每次 main 分支编译与单元测试均通过后更新这个 Release。
-
-          - 提交：${GITHUB_SHA}（$(git log -1 --pretty=%s)）
-          - 构建时间：$(date -u +"%Y-%m-%d %H:%M:%SZ")
-          - 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
-
-          安装包 FamilyBills.ipa 是**无签名**的：要用 Sideloadly / AltStore 等工具重签后安装，或用 TrollStore 直接安装。
-          已嵌入 HealthKit 能力声明（TrollStore 直装可用；自签需使用支持 HealthKit 的付费开发者证书，免费 Apple ID 不支持健康能力）。
-          NOTES
-          # 先删旧 Release（连同 latest 这个 tag），再按本次提交重建，保证 tag 指向的提交和附件一致
-          gh release delete latest --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
-          gh release create latest "$RUNNER_TEMP/FamilyBills.ipa" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "最新构建（main）" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
-            --latest
-
-      # ---------- 失败日志汇总与收集（编译或单元测试任一步骤失败时触发）----------
-      # ① 在日志里输出 error / 单测失败行汇总；② 把错误行 + 完整日志提交到 ci-log 分支（覆盖式更新）。
-      # 开发机匿名读 raw.githubusercontent.com/BeanJelly/FamilyBills/ci-log/ci-errors.txt
-      # 就能定位编译或单测失败，不需要 API token。推到 ci-log 不会再次触发本工作流（只在 main 上触发）。
+      # ---------- 失败日志汇总（编译或单元测试任一步骤失败时触发）----------
+      # 在日志里输出 error / 单测失败行汇总（Actions 页面直接可读）。
+      # 完整日志经 artifact 交给 ci-log job 提交到 ci-log 分支（见下方 ci-log job）。
       - name: Summarize build errors
         if: failure()
         run: |
@@ -279,43 +240,6 @@ jobs:
             echo "::endgroup::"
           fi
 
-      - name: Collect build errors
-        if: failure()
-        run: |
-          {
-            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "commit: $GITHUB_SHA"
-            date -u +"%Y-%m-%d %H:%M:%SZ"
-            echo
-            echo "===== build.log error 行（去重，最多 300 条）====="
-            if [ -f "$RUNNER_TEMP/build.log" ]; then
-              grep -E "(^| )error: " "$RUNNER_TEMP/build.log" | sed -E 's#^\./##' | sort -u | head -n 300 || true
-            else
-              echo "（未生成 build.log）"
-            fi
-            if [ -f "$RUNNER_TEMP/tests.log" ]; then
-              echo
-              echo "===== tests.log 错误与失败行（最多 300 条）====="
-              grep -E "(^| )error: |recorded an issue|Expectation failed|failed after|\*\* TEST FAILED \*\*|Testing failed:" "$RUNNER_TEMP/tests.log" | sed -E 's#^\./##' | head -n 300 || true
-            fi
-          } > "$RUNNER_TEMP/ci-errors.txt" || true
-          git config user.name "ci-log-bot"
-          git config user.email "actions@github.com"
-          git checkout -B ci-log
-          cp "$RUNNER_TEMP/ci-errors.txt" ci-errors.txt
-          FILES_TO_ADD="ci-errors.txt"
-          if [ -f "$RUNNER_TEMP/build.log" ]; then
-            cp "$RUNNER_TEMP/build.log" ci-build.log
-            FILES_TO_ADD="$FILES_TO_ADD ci-build.log"
-          fi
-          if [ -f "$RUNNER_TEMP/tests.log" ]; then
-            cp "$RUNNER_TEMP/tests.log" ci-tests.log
-            FILES_TO_ADD="$FILES_TO_ADD ci-tests.log"
-          fi
-          git add -f $FILES_TO_ADD
-          git commit -m "CI 失败日志（run ${GITHUB_RUN_ID}）" || echo "（没有可提交的内容）"
-          git push -f origin ci-log || echo "::warning::ci-log 分支推送失败"
-
       - name: Upload build log (on failure)
         if: failure()
         uses: actions/upload-artifact@v7
@@ -326,6 +250,134 @@ jobs:
             ${{ runner.temp }}/tests.log
           if-no-files-found: ignore
           retention-days: 7
+
+  # ---------- 失败日志收集（独立 job：只有 main 非 PR 拿到 contents: write）----------
+  # 孤儿提交（checkout --orphan + git rm -rf .）：ci-log 分支上只有日志文件，不带整棵仓库树。
+  # 开发机匿名读 raw.githubusercontent.com/BeanJelly/FamilyBills/ci-log/ci-errors.txt 就能定位失败。
+  ci-log:
+    name: Push failure logs to ci-log
+    needs: build
+    if: failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download failure logs
+        uses: actions/download-artifact@v7
+        with:
+          name: build-log-${{ github.run_id }}
+          path: ci-logs
+        # 极早期失败（如 checkout 失败）没有日志产物：照常推送只含 run 信息的 ci-errors.txt
+        continue-on-error: true
+
+      - name: Summarize and force-push orphan ci-log branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            date -u +"%Y-%m-%d %H:%M:%SZ"
+            echo
+            echo "===== build.log error 行（去重，最多 300 条）====="
+            if [ -f ci-logs/build.log ]; then
+              grep -E "(^| )error: " ci-logs/build.log | sed -E 's#^\./##' | sort -u | head -n 300 || true
+            else
+              echo "（未生成 build.log）"
+            fi
+            if [ -f ci-logs/tests.log ]; then
+              echo
+              echo "===== tests.log 错误与失败行（最多 300 条）====="
+              grep -E "(^| )error: |recorded an issue|Expectation failed|failed after|\*\* TEST FAILED \*\*|Testing failed:" ci-logs/tests.log | sed -E 's#^\./##' | head -n 300 || true
+            fi
+          } > ci-errors.txt
+          git config user.name "ci-log-bot"
+          git config user.email "actions@github.com"
+          # 孤儿分支：不携带仓库源码树，只提交日志
+          git checkout --orphan ci-log
+          git rm -rf .
+          git add -f ci-errors.txt
+          if [ -f ci-logs/build.log ]; then
+            cp ci-logs/build.log ci-build.log
+            git add -f ci-build.log
+          fi
+          if [ -f ci-logs/tests.log ]; then
+            cp ci-logs/tests.log ci-tests.log
+            git add -f ci-tests.log
+          fi
+          git commit -m "CI 失败日志（run ${GITHUB_RUN_ID}）" || echo "（没有可提交的内容）"
+          # persist-credentials: false 后 checkout 不带凭据，这里显式用认证头推送（token 不出现在 URL 里）
+          AUTHORIZATION="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=${AUTHORIZATION}" push -f origin ci-log \
+            || echo "::warning::ci-log 分支推送失败"
+
+  # ---------- 发布到 GitHub Release（独立 job：只有 main 非 PR 拿到 contents: write）----------
+  # Actions 的 Artifacts 要登录才能下载、14 天过期；Release 的附件不用登录、不过期，手机浏览器可以直接下。
+  # 不删旧 Release：存在就 edit + upload --clobber 原地更新，不存在才创建，避免出现短暂「没有 latest」的窗口。
+  # 附件名固定 FamilyBills.ipa，所以固定下载地址是：<仓库地址>/releases/latest/download/FamilyBills.ipa
+  # 并发组不取消进行中的发布：两个 main 构建先后通过时，发布按顺序完成，不会出现半截 Release。
+  release:
+    name: Publish latest IPA
+    needs: build
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    steps:
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: FamilyBills-unsigned-${{ github.run_number }}-${{ github.sha }}
+          path: dist
+
+      - name: Create or update the latest Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          IPA=$(find dist -name "*.ipa" -print -quit)
+          test -n "$IPA"
+          cp "$IPA" "$RUNNER_TEMP/FamilyBills.ipa"
+          # 注意：runner 上是 bash 3.2，变量后面直接跟全角字符会被吃掉，一律写成 ${VAR}
+          SUBJECT=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq '.commit.message' | head -n 1)
+          BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%SZ")
+          cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
+          自动构建：每次 main 分支编译与单元测试均通过后更新这个 Release。
+
+          - 提交：${GITHUB_SHA}（${SUBJECT}）
+          - 构建时间：${BUILD_TIME}
+          - 构建记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
+
+          安装包 FamilyBills.ipa 是**无签名**的：要用 Sideloadly / AltStore 等工具重签后安装，或用 TrollStore 直接安装。
+          已嵌入 HealthKit 能力声明（TrollStore 直装可用；自签需使用支持 HealthKit 的付费开发者证书，免费 Apple ID 不支持健康能力）。
+          NOTES
+          if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit latest \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "最新构建（main）" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --latest
+          else
+            gh release create latest "$RUNNER_TEMP/FamilyBills.ipa" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "最新构建（main）" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --latest
+          fi
+          gh release upload latest "$RUNNER_TEMP/FamilyBills.ipa" --clobber --repo "${GITHUB_REPOSITORY}"
 
 # =============================================================================
 # 附录：正式签名扩展位（默认不启用）

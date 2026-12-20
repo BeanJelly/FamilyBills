@@ -281,6 +281,8 @@ final class StatisticsModel {
         guard before > 0 else { return nil }
         if now == before { return StatDelta(flat: true, pct: 0, up: false) }
         let pct = Int(((now - before) / before * 100).rounded(toPlaces: 0).doubleValue)
+        // 舍入后 0% 也按持平显示：0.4% 的实际变动渲染成「↑ 0%」自相矛盾
+        if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > before)
     }
 
@@ -292,6 +294,7 @@ final class StatisticsModel {
         guard lastYearExpense > 0 else { return nil }
         if now == lastYearExpense { return StatDelta(flat: true, pct: 0, up: false) }
         let pct = Int(((now - lastYearExpense) / lastYearExpense * 100).rounded(toPlaces: 0).doubleValue)
+        if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > lastYearExpense)
     }
 
@@ -302,6 +305,7 @@ final class StatisticsModel {
         guard previousRangeExpense > 0 else { return nil }
         if now == previousRangeExpense { return StatDelta(flat: true, pct: 0, up: false) }
         let pct = Int(((now - previousRangeExpense) / previousRangeExpense * 100).rounded(toPlaces: 0).doubleValue)
+        if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > previousRangeExpense)
     }
 
@@ -401,11 +405,16 @@ final class StatisticsModel {
 
     // MARK: - 查询变化
 
-    /// queryKey 变化：收起全部分类、关闭归属明细抽屉、丢弃旧周期的预算 chip 缓存
+    /// queryKey 变化：收起全部分类、关闭归属明细抽屉、丢弃旧周期的预算 chip 缓存。
+    /// 同时作废在途的同比 / 区间对比请求并清掉旧值：新查询秒出时不能挂着旧周期的 delta
     func queryDidChange() {
         showAllCategories = false
         beneficiarySelection = nil
         budgetPctByID = [:]
+        yoyGeneration += 1
+        rangeGeneration += 1
+        lastYearExpense = nil
+        previousRangeExpense = nil
     }
 
     // MARK: - 内部工具

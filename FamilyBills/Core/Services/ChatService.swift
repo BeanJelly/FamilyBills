@@ -46,15 +46,27 @@ final class ChatService {
 
     /// 下载附件为文件（支持任意图片/视频/文档类型；120 秒上限）
     func downloadAttachment(id: String, user: Int) async throws -> DownloadedFile {
-        try await api.download("chat/attachments/\(id)/content",
-                               query: ["download": "true"], chatUser: user,
-                               validateExportType: false)
+        let encoded = try APIClient.encodePathSegment(id)
+        return try await api.download("chat/attachments/\(encoded)/content",
+                                      query: ["download": "true"], chatUser: user,
+                                      validateExportType: false)
     }
 
     /// 附件原始字节（缩略图 / 原图，带 Cookie）
     func attachmentContent(id: String, user: Int, thumb: Bool) async throws -> Data {
-        try await api.data("chat/attachments/\(id)/content",
-                           query: ["thumb": thumb ? "true" : nil], chatUser: user)
+        let encoded = try APIClient.encodePathSegment(id)
+        return try await api.data("chat/attachments/\(encoded)/content",
+                                  query: ["thumb": thumb ? "true" : nil], chatUser: user)
+    }
+
+    /// 预构建 SSE 长连接（返回 Sendable 的 Session 与 URLRequest，避免非隔离字节泵跨隔离域传 AsyncBytes）
+    func prepareEventStream(clientID: String) -> (URLSession, URLRequest) {
+        api.prepareEventStream("chat/events", query: ["clientId": clientID])
+    }
+
+    /// 非 2xx SSE 错误映射（保留 401 登出联动）
+    func eventStreamFailure(statusCode: Int, data: Data) -> APIError {
+        api.eventStreamFailure(path: "chat/events", statusCode: statusCode, data: data)
     }
 
     /// SSE 事件流：GET + Accept: text/event-stream

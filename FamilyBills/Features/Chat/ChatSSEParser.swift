@@ -4,9 +4,16 @@ import Foundation
 /// `URLSession.AsyncBytes.lines` 会吞掉连续空行，导致依赖空行作为帧边界的 SSE 事件永不触发；
 /// 本解析器直接消费字节流，遇到空行且存在累积的 `event:` 名称时返回事件名并清空缓冲。
 struct ChatSSEParser: Sendable {
+    /// 单行字节上限：超长行（异常服务端 / 恶意流）整行丢弃，行缓冲不再无限增长
+    static let maxLineBytes = 65_536
+
     private var lineBytes: [UInt8] = []
     private var eventName = ""
     private var sawCR = false
+    /// 行缓冲超过上限后的其余字节全部丢弃，直到行尾
+    private var overflowed = false
+    /// 首行是否已消费（UTF-8 BOM 只可能出现在流的最开头）
+    private var consumedFirstLine = false
 
     init() {}
 
@@ -26,6 +33,10 @@ struct ChatSSEParser: Sendable {
         if byte == 0x0A {
             return finishLine()
         }
+        if lineBytes.count >= Self.maxLineBytes {
+            overflowed = true
+            return nil
+        }
         lineBytes.append(byte)
         return nil
     }
@@ -42,8 +53,22 @@ struct ChatSSEParser: Sendable {
     }
 
     private mutating func finishLine() -> String? {
-        let rawLine = String(decoding: lineBytes, as: UTF8.self)
+        let wasOverflowed = overflowed
+        overflowed = false
+        var lineContent = lineBytes
         lineBytes.removeAll(keepingCapacity: true)
+        // 超长行整体丢弃：不解析不触发，等下一行
+        if wasOverflowed {
+            return nil
+        }
+        if !consumedFirstLine {
+            consumedFirstLine = true
+            // 剥掉流开头的 UTF-8 BOM（EF BB BF）：留着它首行 "event:" 前缀匹配会失败，事件被整行吞掉
+            if lineContent.count >= 3, lineContent[0] == 0xEF, lineContent[1] == 0xBB, lineContent[2] == 0xBF {
+                lineContent.removeFirst(3)
+            }
+        }
+        let rawLine = String(decoding: lineContent, as: UTF8.self)
         let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
             guard !eventName.isEmpty else { return nil }

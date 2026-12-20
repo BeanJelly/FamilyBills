@@ -7,6 +7,14 @@ import Foundation
 enum RecoveryOrigin: String, Codable, Hashable, Sendable {
     case new = "NEW"
     case linkedIncome = "LINKED_INCOME"
+
+    /// 服务端未来可能新增来源：未知字符串容错映射为 unknown 而不是整条记录解码失败
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let raw = try? decoder.singleValueContainer().decode(String.self)
+        self = RecoveryOrigin(rawValue: raw ?? "") ?? .unknown
+    }
 }
 
 struct RefundSummary: Codable, Hashable, Sendable, Identifiable {

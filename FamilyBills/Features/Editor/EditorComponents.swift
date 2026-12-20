@@ -52,7 +52,7 @@ import SwiftUI
                     .foregroundStyle(Theme.textHeading)
                 TextField("0.00", text: Binding(
                     get: { model.amount },
-                    set: { model.amount = String($0.prefix(11)) }
+                    set: { model.amount = String($0.prefix(32)) }
                 ))
                 .font(.largeTitle.weight(.semibold))
                 .monospacedDigit()
@@ -60,6 +60,17 @@ import SwiftUI
                 .keyboardType(.decimalPad)
                 .focused($amountFocused)
                 .autocorrectionDisabled()
+                // decimalPad 没有 +/-：算式记账（"28.5+12"）靠这两个键。
+                // 仅金额聚焦时出现（键盘工具条是窗口级的，编辑备注时不该看到）；
+                // 「完成」由 EntryEditorSheet 的键盘工具条统一提供
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        if amountFocused {
+                            Button("+") { model.amount += "+" }
+                            Button("−") { model.amount += "-" }
+                        }
+                    }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

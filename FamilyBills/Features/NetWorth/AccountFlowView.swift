@@ -69,13 +69,15 @@ final class AccountFlowModel {
         (isLoading || loadedMonth != month) && loadError.isEmpty && dayGroups.isEmpty
     }
 
-    /// refreshAccount：下拉刷新时顺带重取账户余额（平时只在首次进页取一次）
+    /// refreshAccount：下拉刷新时顺带重取账户余额（平时只在首次进页取一次）。
+    /// month 在 await 期间可能被切月：进函数先固定 targetMonth，每个 await 后复核，过期响应一律丢弃
     func load(_ app: AppModel, refreshAccount: Bool = false) async {
         generation += 1
         let request = generation
+        let targetMonth = month
         isLoading = true
         loadError = ""
-        if month != loadedMonth {
+        if targetMonth != loadedMonth {
             // 切月先清掉旧月份的流水与合计：骨架接管，旧数据不在新月份下闪现
             dayGroups = []
             entryTotals = nil
@@ -90,7 +92,7 @@ final class AccountFlowModel {
         }
         do {
             let needAccount = account == nil || refreshAccount
-            let range = LedgerDate.monthRange(month)
+            let range = LedgerDate.monthRange(targetMonth)
             let accountsTask: Task<[Account], any Error>? = needAccount
                 ? Task { try await app.services.accounts.list() }
                 : nil
@@ -111,7 +113,7 @@ final class AccountFlowModel {
             }
             if let accountsTask {
                 let list = try await accountsTask.value
-                guard request == generation else { return }
+                guard request == generation, targetMonth == month else { return }
                 account = list.first { $0.id == accountID }
                 if account == nil {
                     loadError = "账户不存在或已被删除"
@@ -120,17 +122,17 @@ final class AccountFlowModel {
             }
             let entries = try await entryTask.value
             let transfers = try await transferTask.value
-            guard request == generation else { return }
-            apply(entries: entries, transfers: transfers)
+            guard request == generation, targetMonth == month else { return }
+            apply(entries: entries, transfers: transfers, month: targetMonth)
         } catch {
-            guard request == generation else { return }
+            guard request == generation, targetMonth == month else { return }
             if (error as? APIError)?.isCancelled == true { return }
             loadError = APIError.message(error)
         }
     }
 
-    private func apply(entries: EntriesPage, transfers: TransferPage) {
-        loadedMonth = month
+    private func apply(entries: EntriesPage, transfers: TransferPage, month targetMonth: String) {
+        loadedMonth = targetMonth
         entryTotals = entries.totals
         isTruncated = entries.total > entries.items.count || transfers.total > transfers.items.count
 

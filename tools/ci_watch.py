@@ -8,7 +8,14 @@ import sys
 import time
 import urllib.request
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 REPO = "BeanJelly/FamilyBills"
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
 SHA = sys.argv[1]
 
 

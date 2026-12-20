@@ -55,7 +55,8 @@ final class SettingsHomeModel {
         hydrateFromCache(app)
         var categoriesTask: Task<Void, Never>?
         var budgetTask: Task<Void, Never>?
-        if !loadedOnce {
+        // 首次之外，分类 / 预算仍为空（上次加载失败）时也重试，而不是永远空着
+        if !loadedOnce || app.session.categories.isEmpty || app.session.budgetCategories.isEmpty {
             loadedOnce = true
             categoriesTask = Task { await app.session.loadCategories() }
             budgetTask = Task { await app.session.loadBudget() }
@@ -273,9 +274,14 @@ final class SettingsHomeModel {
                 withAnimation(.snappy) {
                     profileOpen.toggle()
                 }
+                // 展开编辑器时把草稿同步成当前昵称：上次改到一半关掉留下的脏草稿不残留
+                if profileOpen {
+                    model.nickname = displayName
+                }
             } label: {
                 HStack(spacing: 12) {
-                    AvatarView(name: displayName, tone: .owner, size: 46)
+                    AvatarView(name: displayName,
+                               tone: app.session.isOwner ? .owner : .partner, size: 46)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(displayName)
                             .font(.body.weight(.semibold))
@@ -330,7 +336,9 @@ final class SettingsHomeModel {
                         title: model.isSavingProfile ? "保存中…" : "保存昵称",
                         style: .primary,
                         busy: model.isSavingProfile,
+                        // 未改动或去空白后为空都不放行
                         disabled: nickname.wrappedValue == displayName
+                            || nickname.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ) {
                         KeyboardHelper.dismiss()
                         Task { await model.saveProfile(app) }

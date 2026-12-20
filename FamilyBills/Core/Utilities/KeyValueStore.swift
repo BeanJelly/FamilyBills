@@ -17,8 +17,9 @@ enum KeyValueStore {
         UserDefaults.standard.removeObject(forKey: key)
     }
 
-    /// 清除某前缀的全部键（登出时用）
+    /// 清除某前缀的全部键（登出时用）；空前缀会匹配所有键，防御性拒绝
     static func removeAll(withPrefix prefix: String) {
+        guard !prefix.isEmpty else { return }
         let defaults = UserDefaults.standard
         for name in defaults.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
             defaults.removeObject(forKey: name)

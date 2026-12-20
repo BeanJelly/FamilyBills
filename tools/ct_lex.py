@@ -35,10 +35,24 @@ class Tok:
         return self.text
 
 
+def _string_open(src: str, i: int):
+    """识别普通或扩展字符串起始定界符（" / \"\"\" / #" / #\"\"\" …），返回 (引号串, hash 数量, 总长度)。"""
+    n = len(src)
+    j = i
+    while j < n and src[j] == "#":
+        j += 1
+    hashes = j - i
+    if j >= n or src[j] != '"':
+        return None
+    if src.startswith('"""', j):
+        return '"""', hashes, hashes + 3
+    return '"', hashes, hashes + 1
+
+
 def lex(src: str) -> list:
     """Swift 源码 → token 列表。字符串整体记为一个 'str' token；插值里的代码只用于括号配平，不产出 token。"""
     toks, n, i, line = [], len(src), 0, 1
-    mode = None            # None / 's' / 's3'
+    mode = None            # None / (引号串, hash 数量)
     saved_modes, interp_depths, depth, interp_level = [], [], 0, 0
     while i < n:
         c = src[i]
@@ -48,22 +62,27 @@ def lex(src: str) -> list:
                 i = n if j < 0 else j
                 continue
             if src.startswith("/*", i):
-                j = src.find("*/", i + 2)
-                j = n - 2 if j < 0 else j
-                line += src.count("\n", i, j)
-                i = j + 2
+                cd, j = 1, i + 2
+                while j < n and cd > 0:
+                    if src.startswith("/*", j):
+                        cd += 1
+                        j += 2
+                    elif src.startswith("*/", j):
+                        cd -= 1
+                        j += 2
+                    else:
+                        if src[j] == "\n":
+                            line += 1
+                        j += 1
+                i = j
                 continue
-            if src.startswith('"""', i):
-                mode = "s3"
+            opened = _string_open(src, i)
+            if opened is not None:
+                quote, hashes, span = opened
+                mode = (quote, hashes)
                 if interp_level == 0:
-                    toks.append(Tok("str", '"""', line))
-                i += 3
-                continue
-            if c == '"':
-                mode = "s"
-                if interp_level == 0:
-                    toks.append(Tok("str", '""', line))
-                i += 1
+                    toks.append(Tok("str", quote, line))
+                i += span
                 continue
             if c == "\n":
                 if interp_level == 0:
@@ -120,30 +139,28 @@ def lex(src: str) -> list:
             i += len(text)
             continue
         # —— 字符串内 ——
+        quote, hashes = mode
+        esc_prefix = "\\" + ("#" * hashes)
+        if src.startswith(esc_prefix + "(", i):
+            saved_modes.append(mode)
+            depth += 1
+            interp_depths.append(depth)
+            interp_level += 1
+            mode = None
+            i += len(esc_prefix) + 1
+            continue
         if c == "\\":
-            if src.startswith("\\(", i):
-                saved_modes.append(mode)
-                depth += 1
-                interp_depths.append(depth)
-                interp_level += 1
-                mode = None
-                i += 2
-                continue
             if src[i + 1: i + 2] == "\n":
                 line += 1
-            i += 2
+            i += len(esc_prefix) + 1 if hashes else 2
             continue
-        if mode == "s3":
-            if src.startswith('"""', i):
-                mode = None
-                i += 3
-                continue
-        elif c == '"':
+        closing = quote + ("#" * hashes)
+        if src.startswith(closing, i):
             mode = None
-            i += 1
+            i += len(closing)
             continue
         if c == "\n":
-            if mode == "s":
+            if quote == '"':
                 mode = None  # 未闭合的字符串：按行尾结束，避免后面全部被吞掉
             line += 1
         i += 1

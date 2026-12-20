@@ -22,7 +22,8 @@ private struct UsageBody: Encodable {
     let feature: String
 }
 
-/// 功能使用度埋点：同一功能每个自然日（Asia/Shanghai）至多上报一次；失败静默不阻塞功能本身
+/// 功能使用度埋点：同一功能每个自然日（Asia/Shanghai）至多上报一次；失败静默不阻塞功能本身。
+/// 只有 POST /usage 成功后才落盘去重记录——上报失败的当天还能重试，不会把当天白记掉
 @MainActor
 @Observable
 final class UsageTracker {
@@ -30,6 +31,8 @@ final class UsageTracker {
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private var reported: [String: String]
+    /// 在途上报键：请求进行中不重复发起（同一功能连点多次只发一次）
+    @ObservationIgnored private var inFlightKeys: Set<String> = []
 
     init(api: APIClient) {
         self.api = api
@@ -39,12 +42,26 @@ final class UsageTracker {
     func track(_ feature: UsageFeature) {
         let key = feature.rawValue
         let today = LedgerDate.today()
-        if reported[key] == today { return }
-        reported[key] = today
-        KeyValueStore.save(reported, key: UsageTracker.storageKey)
-        let body = UsageBody(feature: key)
+        guard reported[key] != today, !inFlightKeys.contains(key) else { return }
+        // 编码失败提前退出：不占在途名额，也不写任何标记
+        guard let body = try? api.encode(UsageBody(feature: key)) else { return }
+        inFlightKeys.insert(key)
         Task {
-            try? await api.requestEmpty(.post, "usage", body: try? api.encode(body))
+            defer { inFlightKeys.remove(key) }
+            do {
+                try await api.requestEmpty(.post, "usage", body: body)
+                reported[key] = today
+                KeyValueStore.save(reported, key: UsageTracker.storageKey)
+            } catch {
+                // 上报失败静默回滚：今天再触发同一功能还能重试
+            }
         }
+    }
+
+    /// 登出 / 换服务器时清空上报记录：不同账号与站点的埋点互不混用，当天还能重新上报
+    func reset() {
+        reported = [:]
+        inFlightKeys = []
+        KeyValueStore.remove(key: UsageTracker.storageKey)
     }
 }

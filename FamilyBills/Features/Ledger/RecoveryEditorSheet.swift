@@ -40,10 +40,11 @@ final class RecoveryEditorModel {
         return "本次最多可退 ¥" + Money.format(max(limit, 0))
     }
 
-    /// 到账日期范围：原支出发生日 … 今天（max 防止原支出日在未来时 ClosedRange 崩溃）
+    /// 到账日期范围：原支出发生日 … 今天全天（上限补到 23:59:59，与 EntryEditorSheet 一致；
+    /// max 防止原支出日在未来时 ClosedRange 崩溃）
     var dateRange: ClosedRange<Date> {
         let lower = LedgerDate.parse(source.occurredOn) ?? Date.distantPast
-        let upper = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        let upper = (LedgerDate.parse(LedgerDate.today()) ?? Date()).addingTimeInterval(86_399)
         return lower...max(lower, upper)
     }
 

@@ -85,24 +85,26 @@ struct WeightTrendCard: View {
                         pinnedDateIndex = snapped
                     }
                 }
-                .onChange(of: selectedMemberID) { _, nextMemberID in
-                    selectedChartX = nil
-                    pinnedDateIndex = nil
-                    rebuildCache(selectedMemberID: nextMemberID)
-                }
-                .onChange(of: model.chartDataRevision) { _, _ in
-                    selectedChartX = nil
-                    pinnedDateIndex = nil
-                    syncDefaultMemberFilterAndRebuild()
-                }
-                .onAppear {
-                    if cache.revision != model.chartDataRevision {
-                        syncDefaultMemberFilterAndRebuild()
-                    }
-                }
                 .sensoryFeedback(.selection, trigger: activeIndex)
             } else {
                 singleDayHint(text: "已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
+            }
+        }
+        // 这三个触发器必须挂外层 PanelCard：分支条件读的是 cache（@State 快照），
+        // 初始缓存为空时分支内容永不出现，挂在里面的话重建触发器也永远不会挂上——图表死锁在空态
+        .onChange(of: selectedMemberID) { _, nextMemberID in
+            selectedChartX = nil
+            pinnedDateIndex = nil
+            rebuildCache(selectedMemberID: nextMemberID)
+        }
+        .onChange(of: model.chartDataRevision) { _, _ in
+            selectedChartX = nil
+            pinnedDateIndex = nil
+            syncDefaultMemberFilterAndRebuild()
+        }
+        .onAppear {
+            if cache.revision != model.chartDataRevision {
+                syncDefaultMemberFilterAndRebuild()
             }
         }
     }

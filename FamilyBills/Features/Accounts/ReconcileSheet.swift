@@ -39,7 +39,8 @@ final class ReconcileModel {
             let updated = try await app.services.accounts.reconcile(id: account.id, currentBalance: text)
             successTick += 1
             app.dataChanged(domains: .accounts)
-            app.toast.success("已校准，当前 ¥" + Money.format(updated.balance))
+            // 信用卡余额可为负（欠款）：signed 让负号落在 ¥ 前，不出「¥-100.00」
+            app.toast.success("已校准，当前 " + Money.signed(updated.balance))
             return true
         } catch {
             if (error as? APIError)?.isCancelled == true { return false }

@@ -31,16 +31,19 @@ final class AuthService {
     }
 
     func invitationPreview(token: String) async throws -> InvitationPreview {
-        try await api.request(.get, "invitations/\(token)")
+        let encoded = try APIClient.encodePathSegment(token)
+        return try await api.request(.get, "invitations/\(encoded)")
     }
 
     func join(token: String, input: JoinRequest) async throws -> Session {
-        try await api.request(.post, "invitations/\(token)", body: try api.encode(input))
+        let encoded = try APIClient.encodePathSegment(token)
+        return try await api.request(.post, "invitations/\(encoded)", body: try api.encode(input))
     }
 
     func joinExisting(token: String, device: String) async throws -> Session {
-        try await api.request(.post, "invitations/\(token)/join-existing",
-                              body: try api.encode(JoinExistingRequest(device: device)))
+        let encoded = try APIClient.encodePathSegment(token)
+        return try await api.request(.post, "invitations/\(encoded)/join-existing",
+                                     body: try api.encode(JoinExistingRequest(device: device)))
     }
 
     func createInvitation() async throws -> CreatedInvitation {

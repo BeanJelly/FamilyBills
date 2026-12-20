@@ -84,8 +84,11 @@ final class RecurringRulesModel {
         do {
             try await app.services.recurring.generateNow(id: item.id)
             app.usage.track(.recurringAdvance)
-            app.dataChanged(domains: .entriesAccountsRecurring)
+            // 先就地重载再广播 + 同步 loadedRevision：task(id:) 因 dataChanged 重触发时比对跳过，
+            // 同一次变更不再连发两遍列表请求
             await load(app)
+            app.dataChanged(domains: .entriesAccountsRecurring)
+            loadedRevision = app.revisions.recurring
             successTick += 1
             app.toast.success("已补记本期账目")
         } catch {
@@ -102,9 +105,10 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.skip(id: item.id)
-            // 下期扣款日变了：先广播再就地重载（订阅日历、到期提醒随之刷新）
-            app.dataChanged(domains: .recurring)
+            // 下期扣款日变了：先就地重载再广播（订阅日历、到期提醒随之刷新）+ 同步 loadedRevision
             await load(app)
+            app.dataChanged(domains: .recurring)
+            loadedRevision = app.revisions.recurring
             successTick += 1
             app.toast.success("本期已跳过")
         } catch {
@@ -121,9 +125,10 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.disable(id: item.id)
-            // 生效规则数变了：先广播再就地重载（订阅总览、「我的」周期账单计数随之刷新）
-            app.dataChanged(domains: .recurring)
+            // 生效规则数变了：先就地重载再广播（订阅总览、「我的」周期账单计数随之刷新）+ 同步 loadedRevision
             await load(app)
+            app.dataChanged(domains: .recurring)
+            loadedRevision = app.revisions.recurring
             successTick += 1
             app.toast.success("已停用")
         } catch {
@@ -321,17 +326,20 @@ struct RecurringSettingsView: View {
     /// 「编辑 / 停用」：右滑与长按菜单共用
     @ViewBuilder
     private func manageActions(_ item: Recurring) -> some View {
+        // 立即记账 / 跳过本期进行中时禁用（busyRuleID 行级锁），避免同一条规则并发两个写操作
         Button {
             editingRule = item
         } label: {
             Label("编辑", systemImage: "pencil")
         }
         .tint(Theme.primary)
+        .disabled(model.busyRuleID != nil)
         Button(role: .destructive) {
             disableTarget = item
         } label: {
             Label("停用", systemImage: "stop.circle")
         }
+        .disabled(model.busyRuleID != nil)
     }
 
     private func displayTitle(_ item: Recurring) -> String {

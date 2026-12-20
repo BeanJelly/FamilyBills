@@ -56,7 +56,42 @@ struct DemoCategoryRank: Hashable, Sendable {
 enum DemoData {
     static let familyName = "示例家庭"
     static let budgetTotal = Decimal(800)
-    static let budgetSpentPercent = 108
+
+    /// 按收付款人聚合的成员收支（直接从 entries 派生，永不与列表数据打架）
+    struct DemoMemberTotals: Hashable, Sendable {
+        let name: String
+        let income: Decimal
+        let expense: Decimal
+    }
+
+    /// 预算使用率：从当月 entries 派生（旧实现硬编码 108%，列表一改就自相矛盾）
+    static var budgetSpentPercent: Int {
+        let spent = snapshotForToday().totals.expense
+        guard budgetTotal > 0 else { return 0 }
+        return Int((spent / budgetTotal * 100).doubleValue.rounded())
+    }
+
+    /// 谁付的钱：支出只算非退款行，收入只算退款行（¥9,000 工资是家庭收入，不归属到成员）
+    static var memberTotals: [DemoMemberTotals] {
+        let list = snapshotForToday().entries
+        var order: [String] = []
+        var byPayer: [String: (income: Decimal, expense: Decimal)] = [:]
+        for entry in list {
+            if byPayer[entry.payer] == nil { order.append(entry.payer) }
+            var bucket = byPayer[entry.payer] ?? (Decimal(0), Decimal(0))
+            if entry.isRefund {
+                bucket.income += entry.amount
+            } else {
+                bucket.expense += entry.amount
+            }
+            byPayer[entry.payer] = bucket
+        }
+        return order.map { member in
+            DemoMemberTotals(name: member,
+                             income: byPayer[member]?.income ?? Decimal(0),
+                             expense: byPayer[member]?.expense ?? Decimal(0))
+        }
+    }
 
     /// 当日快照（entries + 派生的 totals / months）
     private struct DaySnapshot {
@@ -92,20 +127,24 @@ enum DemoData {
                                 income: income,
                                 surplus: (income - expense).rounded(toPlaces: 2),
                                 count: list.count)
-        let months: [DemoMonth] = [
-            DemoMonth(label: "12月", income: amount("9000"), expense: amount("5200"), isCurrent: false),
-            DemoMonth(label: "1月", income: amount("9000"), expense: amount("6100"), isCurrent: false),
-            DemoMonth(label: "2月", income: amount("9000"), expense: amount("4800"), isCurrent: false),
-            DemoMonth(label: "3月", income: amount("9000"), expense: amount("5600"), isCurrent: false),
-            DemoMonth(label: "4月", income: amount("9000"), expense: amount("4900"), isCurrent: false),
-            DemoMonth(label: "5月", income: amount("9000"), expense: amount("6300"), isCurrent: false),
-            DemoMonth(label: "6月", income: amount("9000"), expense: amount("5800"), isCurrent: false),
-            DemoMonth(label: "7月", income: amount("9000"), expense: amount("6600"), isCurrent: false),
-            DemoMonth(label: "8月", income: amount("9000"), expense: amount("5400"), isCurrent: false),
-            DemoMonth(label: "9月", income: amount("9000"), expense: amount("6900"), isCurrent: false),
-            DemoMonth(label: "10月", income: amount("9000"), expense: amount("6150"), isCurrent: false),
-            DemoMonth(label: "本月", income: totals.income, expense: totals.expense, isCurrent: true),
-        ]
+        // 近 12 个月动态生成（相对当前月回看 11 个月）：「本月」永远在列且用真实汇总；
+        // 往月标签跟随系统月份（1 月打开看到 2月…12月，而不是写死的 12月 打头）
+        let historicalExpenses = ["5200", "6100", "4800", "5600", "4900", "6300",
+                                  "5800", "6600", "5400", "6900", "6150"]
+        let currentMonth = LedgerDate.currentMonth()
+        var months: [DemoMonth] = []
+        for offset in -11...0 {
+            if offset == 0 {
+                months.append(DemoMonth(label: "本月", income: totals.income,
+                                        expense: totals.expense, isCurrent: true))
+            } else {
+                let month = LedgerDate.shiftMonth(currentMonth, offset)
+                let label = String(LedgerDate.monthNumber(of: month)) + "月"
+                months.append(DemoMonth(label: label, income: amount("9000"),
+                                        expense: amount(historicalExpenses[offset + 11]),
+                                        isCurrent: false))
+            }
+        }
         return DaySnapshot(entries: list, totals: totals, months: months)
     }
 

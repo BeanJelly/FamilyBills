@@ -77,12 +77,16 @@ enum StorageProtection {
         try? target.setResourceValues(values)
     }
 
-    /// 后台删除指定临时文件（分享页/导出页关闭时调用）
+    /// 后台删除指定临时文件（分享页/导出页关闭时调用）。
+    /// 两边都解析符号链接（iOS 上 /var ↔ /private/var、临时目录里的符号链接），并要求
+    /// 前缀以 "/" 结尾的完整边界——"/tmp/evil" 不能匹配根 "/tmp"，避免误删临时目录外的文件
     static func removeTemporaryFile(_ url: URL?) {
         guard let url else { return }
-        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
-        let targetPath = url.standardizedFileURL.path
-        guard targetPath.hasPrefix(tempRoot) else { return }
+        let tempRoot = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        let targetPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootBoundary = tempRoot.hasSuffix("/") ? tempRoot : tempRoot + "/"
+        guard targetPath.hasPrefix(rootBoundary) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 

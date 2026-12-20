@@ -12,8 +12,9 @@ final class BackupService {
         try await api.download("backup")
     }
 
-    /// 导入备份（管理员，v2 幂等补齐）：传入的 JSON 字节原样作为请求体，不重新编码
+    /// 导入备份（管理员，v2 幂等补齐）：传入的 JSON 字节原样作为请求体，不重新编码。
+    /// 最大 64MB 的备份在弱网下要跑几分钟，超时放宽到 180 秒
     func importBackup(json: Data) async throws -> BackupImportResult {
-        try await api.request(.post, "backup/import", body: json)
+        try await api.request(.post, "backup/import", body: json, timeout: 180)
     }
 }

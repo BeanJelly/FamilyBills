@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // 任务 B10 · 家庭成员与邀请（移植 Web 端 views/settings/FamilySettingsView.vue）。
 // 家庭卡：家庭名（创建者可改名）+ 成员列表（金 / 玫头像、自己「我」、共同记账）。
@@ -50,9 +51,32 @@ final class FamilySettingsModel {
 
     func copyInviteLink(_ app: AppModel) {
         guard let invitation else { return }
-        UIPasteboard.general.string = invitation.url
+        // 邀请链接等于一次性注册凭证：仅限本机剪贴板，5 分钟后系统自动清除（不用永久 string）
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: invitation.url]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(300),
+            ]
+        )
         copied = true
         app.toast.success("邀请链接已复制")
+    }
+
+    /// 邀请链接只在页面上短暂展示：到有效期后自动清掉（持有它的页面已在后台时同样生效）
+    @MainActor func clearInviteWhenExpired() async {
+        while let invitation {
+            if Task.isCancelled { return }
+            let remaining = invitation.expiresAt.timeIntervalSinceNow
+            guard remaining > 0 else {
+                self.invitation = nil
+                copied = false
+                return
+            }
+            // 长睡按小时切片；任务被取消时直接退出，避免 sleep 抛错后被吞掉转成忙循环
+            try? await Task.sleep(for: .seconds(min(remaining, 3_600)))
+            if Task.isCancelled { return }
+        }
     }
 }
 
@@ -80,6 +104,13 @@ struct FamilySettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.load(app)
+        }
+        // 邀请链接是一次性注册凭证：到期自动从页面清掉，离开页面也立即清掉
+        .task {
+            await model.clearInviteWhenExpired()
+        }
+        .onDisappear {
+            model.invitation = nil
         }
         .sensoryFeedback(.success, trigger: model.successTick)
         .sensoryFeedback(.error, trigger: model.errorTick)
@@ -140,7 +171,9 @@ struct FamilySettingsView: View {
     /// 头像（序号 0 金 / 其余玫）+ 昵称（自己加「我」）+ 角色 + 右侧「共同记账」
     private func memberRow(_ member: Member, family: Family, index: Int) -> some View {
         HStack(spacing: 12) {
-            AvatarView(name: member.nickname, tone: index == 0 ? .owner : .partner, size: 36)
+            // 头像色按「是否家庭创建者」判定：列表排序变化（如按昵称排）不再把第一个人误标成创建者色
+            AvatarView(name: member.nickname,
+                       tone: member.id == family.ownerId ? .owner : .partner, size: 36)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(member.nickname)
@@ -349,7 +382,8 @@ struct FamilySettingsView: View {
         defer { isRenaming = false }
         do {
             try await app.services.auth.renameFamily(name: name)
-            try await app.session.refresh()
+            // 改名已成功：会话刷新失败不该整段报错（名字其实已生效），提示后照常关掉弹层
+            try? await app.session.refresh()
             renameOpen = false
             model.successTick += 1
             app.toast.success("家庭名称已更新")

@@ -127,15 +127,17 @@ final class StatementSheetModel {
         }
     }
 
-    /// CONFIRM / REOPEN / DISPUTE：成功后用返回的详情刷新并提示（文案同 Web 端）
+    /// CONFIRM / REOPEN / DISPUTE：成功后用返回的详情刷新并提示（文案同 Web 端）。
+    /// 开跑即涨代数并拦下加载中的整单刷新：在途 load 的过期响应不能盖掉动作后的最新状态
     @MainActor func act(_ app: AppModel, action: String, note: String? = nil) async {
-        guard !busy else { return }
+        guard !busy, !isLoading else { return }
         let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if action == "DISPUTE" && trimmed.isEmpty {
             app.toast.show("写一句疑问说明，对方才知道哪里对不上")
             errorTick += 1
             return
         }
+        generation += 1
         busy = true
         defer { busy = false }
         do {
@@ -487,18 +489,28 @@ final class StatementSheetModel {
     private func eventsSection() -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(model.content.eventRows) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(eventLabel(row.event.action))
-                        .font(.caption)
-                        .foregroundColor(Theme.text)
-                    Text(row.event.actorNickname)
-                        .font(.caption)
-                        .foregroundColor(Theme.textSecondary)
-                    Spacer(minLength: 12)
-                    Text(row.stampText)
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textMuted)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(eventLabel(row.event.action))
+                            .font(.caption)
+                            .foregroundColor(Theme.text)
+                        Text(row.event.actorNickname)
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                        Spacer(minLength: 12)
+                        Text(row.stampText)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textMuted)
+                    }
+                    // 疑问说明要可见：不显示的话对方写了什么、为什么有疑问完全看不出
+                    if let note = row.event.note, !note.isEmpty {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .privacyRedacted()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.vertical, 2)
             }

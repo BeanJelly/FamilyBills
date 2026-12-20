@@ -42,12 +42,13 @@ import SwiftUI
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// 标签段加粗 + 主色，正文段用正文色；每段显式带上字体，
+    /// 标签段加粗 + 主色并补回 "#" 前缀，正文段用正文色；每段显式带上字体，
     /// 保证 Text 渲染时不依赖外部默认样式
     private func attributedText(_ segments: [NoteSegment]) -> AttributedString {
         var result = AttributedString()
         for segment in segments {
-            var piece = AttributedString(segment.value)
+            let text = segment.kind == .tag ? "#" + segment.value : segment.value
+            var piece = AttributedString(text)
             if segment.kind == .tag {
                 piece.font = font.bold()
                 piece.foregroundColor = Theme.primary

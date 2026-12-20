@@ -293,14 +293,15 @@ import SwiftUI
 
     @ViewBuilder
     private var pendingWritesRow: some View {
-        let userItems = app.offlineQueue.visibleItems(for: app.currentMemberID)
-        let userFailures = app.offlineQueue.visibleFailures(for: app.currentMemberID)
+        // 离线队列按 (服务器, 家庭, 用户) 分作用域：只显示当前作用域的项，换号 / 换家庭不串账
+        let userItems = app.offlineQueue.visibleItems
+        let userFailures = app.offlineQueue.visibleFailures
         if !userItems.isEmpty || !userFailures.isEmpty {
             PendingWritesStrip(
                 items: Array(userItems.prefix(3)),
                 failures: userFailures,
-                pendingCount: app.offlineQueue.pendingCount(for: app.currentMemberID),
-                pendingTotal: app.offlineQueue.pendingTotal(for: app.currentMemberID),
+                pendingCount: app.offlineQueue.pendingCount,
+                pendingTotal: app.offlineQueue.pendingTotal,
                 offline: model.offlineSince != nil,
                 isSyncing: model.isSyncing,
                 onSync: { Task { await model.syncNow(app) } },

@@ -177,17 +177,23 @@ enum NotificationPayloadBuilder {
 
     // MARK: 到期账单候选
 
+    /// 到期日文案：今天到期 / 明天到期（候选已保证 due >= today；到期当天原定触发点已过时会顺延补发，文案不该还写「明天」）
+    static func dueDayText(due: String, today: String) -> String {
+        due == today ? "今天" : "明天"
+    }
+
     static func buildRecurringDueCandidate(rule: Recurring, today: String, privacyOn: Bool) -> BillReminderCandidate? {
         guard rule.active, RecurringMath.status(rule, today: today) == .active else { return nil }
         let due = RecurringMath.nextDue(rule, today: today)
         guard LedgerDate.isValidDate(due), due >= today else { return nil }
+        let dueText = dueDayText(due: due, today: today)
         let body = privacyOn
-            ? "「" + rule.categoryName + "」有一笔周期账单明天到期，记得确认。"
-            : "「" + rule.categoryName + "」明天到期 " + Money.format(rule.amount) + "，记得确认扣款。"
+            ? "「" + rule.categoryName + "」有一笔周期账单" + dueText + "到期，记得确认。"
+            : "「" + rule.categoryName + "」" + dueText + "到期 " + Money.format(rule.amount) + "，记得确认扣款。"
         return BillReminderCandidate(
             identifier: NotificationKeys.billRecurringPrefix + String(rule.id),
             dueDate: due,
-            title: "周期账单明天到期",
+            title: "周期账单" + dueText + "到期",
             body: body,
             destination: .openRecurring,
             thread: NotificationThreadID.bills)
@@ -197,13 +203,14 @@ enum NotificationPayloadBuilder {
         guard bill.outstanding > 0 else { return nil }
         let due = bill.dueDate
         guard LedgerDate.isValidDate(due), due >= today else { return nil }
+        let dueText = dueDayText(due: due, today: today)
         let body = privacyOn
-            ? "「" + bill.name + "」的还款明天到期，记得还款。"
-            : "「" + bill.name + "」明天到期，待还 " + Money.format(bill.outstanding) + "，记得还款。"
+            ? "「" + bill.name + "」的还款" + dueText + "到期，记得还款。"
+            : "「" + bill.name + "」" + dueText + "到期，待还 " + Money.format(bill.outstanding) + "，记得还款。"
         return BillReminderCandidate(
             identifier: NotificationKeys.billCreditPrefix + String(bill.accountId),
             dueDate: due,
-            title: "信用卡还款明天到期",
+            title: "信用卡还款" + dueText + "到期",
             body: body,
             destination: .openAccounts,
             thread: NotificationThreadID.bills)
@@ -212,13 +219,14 @@ enum NotificationPayloadBuilder {
     static func buildReceivableDueCandidate(item: ReceivableListItem, today: String, privacyOn: Bool) -> BillReminderCandidate? {
         guard item.active, item.outstandingAmount > 0 else { return nil }
         guard let expected = item.expectedOn, LedgerDate.isValidDate(expected), expected >= today else { return nil }
+        let dueText = dueDayText(due: expected, today: today)
         let body = privacyOn
-            ? "「" + item.counterparty + "」的待收回明天到期，记得跟进。"
-            : "「" + item.counterparty + "」明天到期，待收 " + Money.format(item.outstandingAmount) + "，记得跟进。"
+            ? "「" + item.counterparty + "」的待收回" + dueText + "到期，记得跟进。"
+            : "「" + item.counterparty + "」" + dueText + "到期，待收 " + Money.format(item.outstandingAmount) + "，记得跟进。"
         return BillReminderCandidate(
             identifier: NotificationKeys.billReceivablePrefix + String(item.id),
             dueDate: expected,
-            title: "待收回明天到期",
+            title: "待收回" + dueText + "到期",
             body: body,
             destination: .openReceivables,
             thread: NotificationThreadID.bills)

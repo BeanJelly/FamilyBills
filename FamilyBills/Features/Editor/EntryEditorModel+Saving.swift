@@ -10,6 +10,8 @@ extension EntryEditorModel {
         guard !isSaving else { return }
         formError = ""
         isConflict = false
+        // 先去空白再算：粘贴带尾随空格 / 换行的算式不该直接报「金额不合法」
+        amount = amount.trimmingCharacters(in: .whitespaces)
         // 支持简单加减算式（如 10+5），先折算成最终金额再校验
         if let evaluated = ArithmeticEvaluator.evaluate(amount) {
             amount = evaluated
@@ -105,8 +107,10 @@ extension EntryEditorModel {
             successTick += 1
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            // 离线写队列：新增转账遇网络失败 → 暂存重放（requestId 幂等；编辑不进队列）
+            // 离线写队列：新增转账遇网络失败 → 暂存重放（requestId 幂等；编辑不进队列）。
+            // 作用域快照（服务器 + 家庭）随项落盘：换号 / 换服务器后不重放别的作用域的账
             if editing == nil, (error as? APIError)?.isNetworkError == true, let bodyData {
+                let scope = app.offlineQueueScope
                 do {
                     try app.offlineQueue.enqueue(QueuedWrite(
                         kind: .transfer,
@@ -117,7 +121,9 @@ extension EntryEditorModel {
                         requestId: requestId ?? "",
                         entryType: nil,
                         amount: amount,
-                        note: note
+                        note: note,
+                        serverOrigin: scope?.serverOrigin ?? "",
+                        familyId: scope?.familyId ?? 0
                     ))
                     app.usage.track(.offlineEnqueue)
                     app.editor.isDirty = false
@@ -150,7 +156,12 @@ extension EntryEditorModel {
             return
         }
         isSaving = true
-        defer { isSaving = false }
+        defer {
+            isSaving = false
+            // 无论如何都要清：疑似重复确认（force = true）保存失败后不能把 force 卡在 true，
+            // 否则后续编辑会一直静默跳过服务端的重复检测
+            force = nil
+        }
         do {
             let saved: Entry
             if let editing {
@@ -222,8 +233,10 @@ extension EntryEditorModel {
             )
             return
         }
-        // 离线写队列：新增账目网络失败 → 暂存重放（编辑 / 疑似重复确认流不在此列）
-        if editing == nil, apiError?.isNetworkError == true {
+        // 离线写队列：新增账目网络失败 → 暂存重放（编辑 / 疑似重复确认流不在此列）。
+        // 作用域快照（服务器 + 家庭）随项落盘：换号 / 换服务器后不重放别的作用域的账
+        if editing == nil, force != true, apiError?.isNetworkError == true {
+            let scope = app.offlineQueueScope
             do {
                 try app.offlineQueue.enqueue(QueuedWrite(
                     kind: .entry,
@@ -234,7 +247,9 @@ extension EntryEditorModel {
                     requestId: requestId ?? "",
                     entryType: entryType?.rawValue,
                     amount: amount,
-                    note: note
+                    note: note,
+                    serverOrigin: scope?.serverOrigin ?? "",
+                    familyId: scope?.familyId ?? 0
                 ))
                 // 离线入队同样消费票据存档与报销标记——否则它们会挂到联网后的下一笔无关账目上。
                 // 含识别票据时合并为单条提示，避免后续成功 Toast 顶掉「需手动补传」提醒
@@ -345,10 +360,13 @@ extension EntryEditorModel {
     @MainActor private func uploadRecognizedImageIfNeeded(_ app: AppModel, entryID: Int) {
         guard let image = recognizedImage else { return }
         clearRecognizedImage()
+        // 压缩失败回传原图时可能是 PNG / HEIC：按真实字节签名定 MIME，不硬编码 JPEG
+        let mime = ImageCompression.mimeType(of: image)
+        let fileName = "票据." + ImageCompression.fileExtension(forMime: mime)
         Task {
             do {
                 _ = try await app.services.entries.uploadAttachment(
-                    entryID: entryID, fileData: image, fileName: "票据.jpg", mimeType: "image/jpeg")
+                    entryID: entryID, fileData: image, fileName: fileName, mimeType: mime)
                 app.dataChanged(domains: .entries)
                 app.toast.success("识别图已自动附到这笔账目")
             } catch {
@@ -374,7 +392,7 @@ extension EntryEditorModel {
     private func openMarkEditorIfNeeded(_ saved: Entry) {
         guard let mark = markAfterSave else { return }
         markAfterSave = nil
-        guard saved.businessKind == .normal else { return }
+        guard saved.type == .expense, saved.businessKind == .normal else { return }
         markContext = ReceivableEditorContext(
             mode: .mark(kind: mark.rawValue),
             source: ReceivableMarkSource(
@@ -388,11 +406,16 @@ extension EntryEditorModel {
         )
     }
 
-    /// 连续记账 / 离线入队后的表单复位：清金额、备注、优惠券；保留类型、分类、付款人；日期时刻回到现在
+    /// 连续记账 / 离线入队后的表单复位：清金额、备注、优惠券；保留类型、分类、付款人；日期时刻回到现在。
+    /// 归属 / 账户 / 保存后标记 / 识别票据这些「隐藏携带项」也要清，否则会无声挂到下一笔上
     private func resetForNextEntry() {
         amount = ""
         note = ""
         discountAmount = ""
+        beneficiary = APIConstants.beneficiaryHome
+        accountID = nil
+        markAfterSave = nil
+        clearRecognizedImage()
         requestId = EntryEditorModel.newRequestID()
         force = nil
         version = nil

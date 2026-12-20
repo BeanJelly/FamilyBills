@@ -53,6 +53,10 @@ final class SessionStore {
     @ObservationIgnored private var budgetGeneration = 0
     @ObservationIgnored private var categoryToken = 0
     @ObservationIgnored private var budgetToken = 0
+    /// initInFlight 归属令牌：只有最新一次 initialize 才能置空 inFlight，旧任务结束时不得误清新任务
+    @ObservationIgnored private var initToken = 0
+    /// refresh 归属令牌：并发 refresh 时只有最新一次能把响应写进状态
+    @ObservationIgnored private var refreshToken = 0
     /// 同步从磁盘恢复会话后，initialize() 仍需触发一次后台 GET /auth/me 校验会话有效性
     @ObservationIgnored private var needsLaunchRefresh = false
     /// 已从磁盘回填过预算缓存的家庭 ID（避免后台 refresh 重复读盘）
@@ -105,6 +109,8 @@ final class SessionStore {
                 useIdentity(stored)
             }
         }
+        initToken += 1
+        let token = initToken
         let task = Task {
             do {
                 try await self.refresh()
@@ -112,7 +118,10 @@ final class SessionStore {
                 // 刷新失败不算致命：无缓存会话时由 phase 呈现 unreachable
             }
             self.initialized = true
-            self.initInFlight = nil
+            // 只有仍是最新一次 initialize 才能清掉登记，旧任务结束不得误删新任务的 inFlight
+            if self.initToken == token {
+                self.initInFlight = nil
+            }
         }
         initInFlight = task
         // 缓存的登录态可以立即渲染；缺登录态时只等连接结果
@@ -124,21 +133,26 @@ final class SessionStore {
     }
 
     func refresh() async throws {
+        // 并发刷新合并：只有令牌最新的那次能把 /auth/me 响应写进状态，
+        // 旧请求晚到时（例如刚换完账号）不得覆盖新状态
+        refreshToken += 1
+        let token = refreshToken
         let requestRevision = revision
         checking = true
         defer {
-            if requestRevision == revision {
+            if requestRevision == revision, token == refreshToken {
                 checking = false
             }
         }
         do {
             let next: Session = try await api.request(.get, "auth/me")
-            if requestRevision != revision { return }
+            guard token == refreshToken, requestRevision == revision else { return }
             useIdentity(next)
             connectionError = ""
             persistSession()
         } catch {
-            if requestRevision == revision && (error as? APIError)?.isUnauthorized != true {
+            if requestRevision == revision, token == refreshToken,
+               (error as? APIError)?.isUnauthorized != true {
                 connectionError = APIError.message(error)
             }
             throw error
@@ -147,14 +161,19 @@ final class SessionStore {
 
     // MARK: - 分类
 
-    /// 60 秒去重 + 并发合并；按家庭缓存分类
+    /// 60 秒去重 + 并发合并；按家庭缓存分类。
+    /// force 撞上非 force 在途：先等它结束，再补一轮全新拉取（不能直接吞掉 force 请求返回旧数据）
     func loadCategories(force: Bool = false) async {
         guard current != nil else { return }
         if !force, let categoriesAt, Date().timeIntervalSince(categoriesAt) < 60 { return }
         if let pending = categoryInFlight {
+            if !force {
+                await pending.value
+                return
+            }
             await pending.value
-            return
         }
+        if !force, let categoriesAt, Date().timeIntervalSince(categoriesAt) < 60 { return }
         let requestRevision = revision
         let familyId = current?.family.id ?? 0
         categoryToken += 1
@@ -187,14 +206,18 @@ final class SessionStore {
 
     // MARK: - 预算
 
-    /// 60 秒去重；失败保留上次预算
+    /// 60 秒去重；失败保留上次预算。force 撞上非 force 在途：等它结束后再补一轮全新拉取
     func loadBudget(force: Bool = false) async {
         guard current != nil else { return }
         if !force, let budgetAt, Date().timeIntervalSince(budgetAt) < 60 { return }
         if let pending = budgetInFlight {
+            if !force {
+                await pending.value
+                return
+            }
             await pending.value
-            return
         }
+        if !force, let budgetAt, Date().timeIntervalSince(budgetAt) < 60 { return }
         let requestRevision = revision
         let generation = budgetGeneration
         let familyId = current?.family.id ?? 0
@@ -237,11 +260,14 @@ final class SessionStore {
 
     // MARK: - 会话写入 / 清除
 
-    /// 登录 / 注册 / 改昵称后写入并持久化
+    /// 登录 / 注册 / 改昵称 / 加入新家庭后写入并持久化
     func setSession(_ next: Session) {
+        let oldFamilyID = current?.family.id
         revision += 1
         resetBudgetMemory()
         // 旧身份的在途请求全部取消置空：响应回来也会因 revision 变化作废
+        initToken += 1
+        refreshToken += 1
         initInFlight?.cancel()
         initInFlight = nil
         categoryInFlight?.cancel()
@@ -254,6 +280,21 @@ final class SessionStore {
         needsLaunchRefresh = false
         checking = false
         connectionError = ""
+        if let oldFamilyID, oldFamilyID != next.family.id {
+            // 换家庭：旧家庭的分类 / 预算磁盘缓存与离线快照立即清除，防止跨家庭串账
+            try? FileManager.default.removeItem(at: categoriesFileURL(familyId: oldFamilyID))
+            try? FileManager.default.removeItem(at: budgetFileURL(familyId: oldFamilyID))
+            let oldFid = String(oldFamilyID)
+            cache.clearGroup("ledger:" + oldFid + ":")
+            cache.clearGroup("stats:" + oldFid + ":")
+            cache.clearGroup("stats-trends:" + oldFid + ":")
+            cache.clearGroup("stats-year-extras:" + oldFid + ":")
+            cache.clearGroup("stats-year-visuals:" + oldFid + ":")
+            cache.clear(key: "accounts:" + oldFid)
+            cache.clear(key: "networth:" + oldFid)
+            cache.clear(key: "weights:" + oldFid)
+            cache.clear(key: "settings-counts:" + oldFid)
+        }
         persistSession()
     }
 
@@ -264,6 +305,8 @@ final class SessionStore {
         let familyId = current?.family.id
         resetBudgetMemory()
         // 在途请求一并取消置空：响应回来也会因 revision 变化作废，不能让它挂在旧会话上
+        initToken += 1
+        refreshToken += 1
         initInFlight?.cancel()
         initInFlight = nil
         categoryInFlight?.cancel()
@@ -330,15 +373,18 @@ final class SessionStore {
         budgetCarry = 0
         budgetCategories = []
         budgetAt = nil
+        budgetInFlight?.cancel()
         budgetInFlight = nil
         budgetHydratedFamilyID = nil
     }
 
-    /// 家庭变化 → 清分类与预算、丢弃在途请求；分类 / 预算为空时读该家庭的磁盘缓存
+    /// 家庭变化 → 清分类与预算、取消在途请求；分类 / 预算为空时读该家庭的磁盘缓存
     private func useIdentity(_ next: Session) {
         if current?.family.id != next.family.id {
             categories = []
             categoriesAt = nil
+            // 旧家庭的分类请求在途时取消：响应回来也会因 revision / familyId 校验作废
+            categoryInFlight?.cancel()
             categoryInFlight = nil
             resetBudgetMemory()
         }

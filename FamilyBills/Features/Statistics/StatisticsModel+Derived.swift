@@ -27,16 +27,18 @@ extension StatisticsModel {
         }
         monthExpenseLookup = months
 
-        // 「钱为谁花」：无支出不渲染；图例按金额降序（占比条保持接口顺序）
+        // 「钱为谁花」：无支出不渲染；图例按金额降序（占比条保持接口顺序）。
+        // 分母只取正数支出和：个别成员带负数（退款冲抵）会把总和算小，
+        // 正数成员的占比条就会超过 100%；负数成员自身按 0 占比渲染
         let beneficiaries = statistics?.beneficiaries ?? []
-        let total = beneficiaries.reduce(Decimal(0)) { $0 + $1.expense }
+        let total = beneficiaries.reduce(Decimal(0)) { $0 + max($1.expense, 0) }
         if total > 0 {
             let segments = beneficiaries.map { item in
                 BeneficiarySegment(
                     key: item.key,
                     label: Beneficiary.label(item.key, members: members),
                     amount: item.expense,
-                    pct: (item.expense / total * 100).doubleValue,
+                    pct: (max(item.expense, 0) / total * 100).doubleValue,
                     tone: Beneficiary.tone(item.key, members: members)
                 )
             }
@@ -157,7 +159,8 @@ extension StatisticsModel {
         heatGrid = weeks
     }
 
-    /// 色阶 0–4：支出 ÷（峰值 1/4）四舍五入封顶 4；先按 Double 预判封顶，避免超界转换
+    /// 色阶 0–4：支出 ÷（峰值 1/4）四舍五入封顶 4；先按 Double 预判封顶，避免超界转换。
+    /// 有支出就至少 1 级（0.1 元 ÷ 大峰值四舍五入会得 0，有花销的日子不能和没花一样白）
     private static func heatLevel(_ expense: Decimal, quarter: Decimal) -> Int {
         guard expense > 0 else { return 0 }
         guard quarter > 0 else { return 4 }
@@ -165,6 +168,6 @@ extension StatisticsModel {
         if ratio >= 4 {
             return 4
         }
-        return Int(ratio.rounded())
+        return max(1, Int(ratio.rounded()))
     }
 }

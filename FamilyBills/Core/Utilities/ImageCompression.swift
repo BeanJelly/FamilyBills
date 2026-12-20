@@ -36,16 +36,39 @@ enum ImageCompression {
         return nil
     }
 
-    /// 缩到宽 ≤ maxWidth（默认 1080）+ JPEG(0.7)；宽已 ≤ maxWidth 或非图片时返回 nil（调用方回退原图）
+    /// 缩到「显示宽」≤ maxWidth（默认 1080）+ JPEG(0.7)；高（竖长票据）最多 4096 保证 OCR 可读。
+    /// 不是 JPEG 且任一边超限/过大时也重编码为 JPEG；已足够小且本来就是 JPEG 时返回 nil（调用方回退原图）
     static func compress(_ data: Data, maxWidth: Int = 1080, quality: CGFloat = 0.7) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary? else { return nil }
         // 图片属性的键是 kCGImageProperty* 一族（Apple 文档：kCGImagePropertyPixelWidth，iOS 4.0 起）；
         // kCGImageSource* 一族只有缩略图选项，没有 PixelWidth
-        guard let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0 else { return nil }
-        if width <= maxWidth { return nil }
+        guard let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int, pixelWidth > 0 else { return nil }
+        let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? Int) ?? pixelWidth
+        // EXIF 方向 5–8 的图片存储时横竖互换：按「显示方向」的宽决定要不要缩
+        let orientation = (properties[kCGImagePropertyOrientation] as? Int) ?? 1
+        let swapDimensions = orientation >= 5 && orientation <= 8
+        let displayWidth = swapDimensions ? max(pixelHeight, 1) : pixelWidth
+        let displayHeight = swapDimensions ? max(pixelWidth, 1) : pixelHeight
+        let heightCap = 4096
+        let needsResize = displayWidth > maxWidth || max(displayWidth, displayHeight) > heightCap
+        let sourceIsJPEG = ((CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.conforms(to: .jpeg) }) ?? false
+        // 非 JPEG 但尺寸达标（小动图 / 小贴图不动，避免把 GIF 压成静态图）
+        let oversizedNonJPEG = !sourceIsJPEG && (needsResize || data.count > 1_000_000)
+        guard needsResize || oversizedNonJPEG else { return nil }
+        // 缩略图上限按长边算：普通横图与原来一致（长边 = maxWidth）；
+        // 竖长票据（1170×5000）若只压到 1080 高会糊成不可 OCR，放宽到 4096 上限
+        let maxPixelSize: Int
+        if needsResize {
+            let widthScale = Double(maxWidth) / Double(max(displayWidth, 1))
+            let desiredLongSide = Int((Double(max(pixelWidth, pixelHeight)) * widthScale).rounded())
+            maxPixelSize = min(max(maxWidth, desiredLongSide), heightCap)
+        } else {
+            // 只转 JPEG 不缩放：上限取原始长边，避免任何意外的重采样
+            maxPixelSize = max(pixelWidth, pixelHeight)
+        }
         let options: [CFString: Any] = [
-            kCGImageSourceThumbnailMaxPixelSize: maxWidth,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
@@ -71,5 +94,38 @@ enum ImageCompression {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
         guard let type = CGImageSourceGetType(source) as String? else { return false }
         return UTType(type)?.conforms(to: .image) ?? false
+    }
+
+    /// 按字节签名猜真实 MIME：PNG / HEIC / JPEG（其余按 JPEG 兜底）。
+    /// 压缩失败回传原图时（可能是 PNG / HEIC 截图）不能一律按 image/jpeg 上传
+    static func mimeType(of data: Data) -> String {
+        // PNG：89 50 4E 47 0D 0A 1A 0A
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "image/png" }
+        // JPEG：FF D8
+        if data.starts(with: [0xFF, 0xD8]) { return "image/jpeg" }
+        // HEIC / HEIF：偏移 4 起是 "ftyp"，偏移 8 起是 brand（heic/heix/heim/heis/hevc/hevx/mif1/msf1）
+        if data.count >= 12 {
+            let head = [UInt8](data.prefix(12))
+            if head[4] == UInt8(ascii: "f"), head[5] == UInt8(ascii: "t"),
+               head[6] == UInt8(ascii: "y"), head[7] == UInt8(ascii: "p") {
+                let brand = String(bytes: head[8...11], encoding: .ascii) ?? ""
+                switch brand {
+                case "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1":
+                    return "image/heic"
+                default:
+                    break
+                }
+            }
+        }
+        return "image/jpeg"
+    }
+
+    /// MIME 对应的文件扩展名（上传附件的文件名用）
+    static func fileExtension(forMime mime: String) -> String {
+        switch mime {
+        case "image/png": return "png"
+        case "image/heic": return "heic"
+        default: return "jpg"
+        }
     }
 }

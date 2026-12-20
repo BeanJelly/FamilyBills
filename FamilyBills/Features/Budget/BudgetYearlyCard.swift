@@ -13,6 +13,9 @@ final class BudgetYearlyModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored private var gate = GenerationGate()
+    /// 保存成功后记录的「budget:entries」revision 键：save 自己已更新 data，
+    /// task(id:) 因 dataChanged 重触发时比对跳过，不再重复拉取
+    @ObservationIgnored var loadedRevisionKey = ""
 
     /// 动态取当前年：跨年驻留页面后 load / save 都落到新年份，不再冻结启动时的年份
     var yearValue: Int { LedgerDate.currentYear() }
@@ -40,15 +43,10 @@ final class BudgetYearlyModel {
         draft = ""
     }
 
-    /// 年度预算允许 0（留空才清除），格式与上限规则同 Money（≤ 99,999,999.99）
-    private func isValidDraft(_ text: String) -> Bool {
-        !text.hasPrefix("-") && Money.isDecimalText(text)
-    }
-
-    /// YTD 进度百分比（total 未设 / ≤ 0 → nil）
+    /// YTD 进度百分比（total 未设 / ≤ 0 → nil；退款多的月份净支出为负，钳到 0 不显示负百分比）
     var pct: Int? {
         guard let total = data?.total, total > 0 else { return nil }
-        let spent = data?.spentYtd ?? 0
+        let spent = max(data?.spentYtd ?? 0, 0)
         return Int((spent.doubleValue / total.doubleValue * 100).rounded())
     }
 
@@ -61,8 +59,9 @@ final class BudgetYearlyModel {
     @MainActor func save(_ app: AppModel) async {
         guard !isBusy else { return }
         let clean = draft.trimmingCharacters(in: .whitespaces)
-        if !clean.isEmpty && !isValidDraft(clean) {
-            app.toast.show("年度预算须为 0–99,999,999.99 的数字")
+        // 留空 = 清除；填了必须是大于 0 的合法金额（"0" 无意义，直接拦下）
+        if !clean.isEmpty && !Money.isValidAmount(clean) {
+            app.toast.show("年度预算须为大于 0、最多两位小数的数字；留空则清除")
             errorTick += 1
             return
         }
@@ -78,6 +77,8 @@ final class BudgetYearlyModel {
             draft = ""
             successTick += 1
             app.dataChanged(domains: .budget)
+            // dataChanged 刚 bump 过 revision：记录当前键，task(id:) 的重触发直接跳过
+            loadedRevisionKey = String(app.revisions.budget) + ":" + String(app.revisions.entries)
             app.toast.success(clean.isEmpty ? "年度预算已清除" : "年度预算已保存")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -130,6 +131,10 @@ struct BudgetYearlyCard: View {
             }
         }
         .task(id: String(app.revisions.budget) + ":" + String(app.revisions.entries)) {
+            // save 已带着最新 data 返回：这轮因 dataChanged 的重触发直接跳过
+            if model.loadedRevisionKey == String(app.revisions.budget) + ":" + String(app.revisions.entries) {
+                return
+            }
             guard !model.isBusy else { return }
             await model.load(app)
         }
@@ -189,7 +194,8 @@ struct BudgetYearlyCard: View {
         let budgetLabel = Text("年预算 ").foregroundColor(Theme.textSecondary)
         let budgetAmount = Text("¥" + Money.format(total)).foregroundColor(Theme.textHeading)
         let spentLabel = Text(" · 年初至今净支出 ").foregroundColor(Theme.textSecondary)
-        let spentAmount = Text("¥" + Money.format(model.data?.spentYtd ?? 0))
+        // 净支出可能为负（退款大于消费）：带符号格式，别渲染成 "¥-123.45"
+        let spentAmount = Text(Money.signed(model.data?.spentYtd ?? 0))
             .foregroundColor(over ? Theme.danger : Theme.textHeading)
         let ratioLabel = Text(ratioText).foregroundColor(Theme.textSecondary)
         return VStack(alignment: .leading, spacing: 8) {

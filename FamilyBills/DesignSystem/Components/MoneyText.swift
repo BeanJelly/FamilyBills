@@ -33,12 +33,16 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
     }
 
     private var combinedText: String {
-        var text = ""
-        if sign == .expense { text += "−" }
-        if sign == .income { text += "+" }
-        if showsCurrency { text += "¥" }
-        text += Money.format(value)
-        return text
+        switch sign {
+        case .none:
+            // 负值交给 Money.signed（U+2212 负号放在 ¥ 前），不再出现 "¥-100.00" 这种拼接负号
+            return showsCurrency ? Money.signed(value) : Money.format(value)
+        case .expense:
+            // 显式方向：格式化绝对值，方向只用前缀表达（不产生 "−-100.00"）
+            return (showsCurrency ? "−¥" : "−") + Money.format(value.absolute)
+        case .income:
+            return (showsCurrency ? "+¥" : "+") + Money.format(value.absolute)
+        }
     }
 
     /// Web 端约定（.income-text = 标题色）：账目金额不按收支着色，方向只用 + / − 表达

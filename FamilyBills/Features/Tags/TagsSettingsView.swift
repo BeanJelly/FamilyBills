@@ -46,7 +46,8 @@ final class TagsModel {
             name.removeFirst()
         }
         if name.isEmpty || name == item.name { return true }  // 空 / 未变 → 直接取消行内编辑（同 Web）
-        if name.count > 20 || name.contains(where: { $0 == " " || $0 == "#" || $0 == "＃" || $0 == "\t" }) {
+        // 任意位置的空白或井号都拒绝（去前导 # 后中间再来一个 # 的名字服务端也存不干净）
+        if name.count > 20 || name.contains(where: { $0.isWhitespace || $0 == "#" || $0 == "＃" }) {
             app.toast.show("标签名需 1–20 个字符，不含空格或井号", style: .warning)
             errorTick += 1
             return false
@@ -115,13 +116,20 @@ struct TagsSettingsView: View {
                             ErrorBanner(message: model.loadError,
                                         actionTitle: "重试",
                                         action: { Task { await model.load(app) } })
-                        } else if model.isLoading {
+                        } else if model.isLoading && model.tags.isEmpty {
+                            // 已有数据时不整页换骨架：刷新失败/加载中保留旧列表
                             SkeletonListView(rows: 4)
                         } else if model.tags.isEmpty {
                             AsyncStateView(kind: .empty,
                                            title: "还没有在用的标签",
                                            message: "先去记账时在备注里加上 #标签 试试。")
                         } else {
+                            // 刷新失败但已有数据：顶部横幅给重试，不把旧列表藏掉
+                            if !model.loadError.isEmpty {
+                                ErrorBanner(message: model.loadError,
+                                            actionTitle: "重试",
+                                            action: { Task { await model.load(app) } })
+                            }
                             // 惰性容器：标签多时只物化可见行
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(model.tags) { item in
@@ -140,7 +148,8 @@ struct TagsSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.tags.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        // 标签领域变化（账单页新建标签 / 别处改名）时重拉列表，不再只在进页时加载一次
+        .task(id: app.revisions.tags) {
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

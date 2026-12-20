@@ -112,6 +112,10 @@ final class TransferManagerModel {
             transfers.removeAll { $0.id == transfer.id }
             total = max(0, total - 1)
             totalAmount = max(0, totalAmount - transfer.amount)
+            // 分页游标归零：删除会让后续条目前移（如第 20 笔从第 2 页滑进第 1 页），
+            // 沿用旧页号「加载更多」会永久漏掉它并无限显示按钮。游标清零后下一次加载更多
+            // 从第 1 页重取，与现有条目按 id 去重合并——补上空缺也不会重复
+            page = 0
             suppressRevisionReload = true
             app.dataChanged(domains: .accounts)
         } catch {

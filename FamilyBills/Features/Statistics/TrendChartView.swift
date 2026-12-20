@@ -480,11 +480,19 @@ private struct TrendMonthsSummary {
         let isFocused = focusMonth == nil || focusMonth == month
         let gapTotal = CGFloat(Swift.max(nonZero.count - 1, 0)) * ChartStyle.stackedSegmentGap
         let usableHeight = Swift.max(chartHeight - 6 - gapTotal, 10)
+        // 各段比例之和可能超过 1（堆叠总和超过 Y 轴天花板，ceiling 只保证与均值等可比）：
+        // 超出时按总和再归一化一次，柱子整体绝不溢出可用高度
+        let rawFractionSum = ceiling > 0
+            ? nonZero.reduce(0.0) { $0 + Swift.max($1.value.doubleValue, 0) / ceiling }
+            : 0.0
+        let rescale = rawFractionSum > 1 ? 1 / rawFractionSum : 1
 
         VStack(spacing: ChartStyle.stackedSegmentGap) {
             Spacer(minLength: 0)
             ForEach(Array(nonZero.enumerated()), id: \.element.id) { index, entry in
-                let fraction = ceiling > 0 ? entry.value.doubleValue / ceiling : 0
+                let fraction = ceiling > 0
+                    ? Swift.max(entry.value.doubleValue, 0) / ceiling * rescale
+                    : 0
                 let isTop = index == 0
                 let isBottom = index == nonZero.count - 1
                 let topRadius = isTop ? ChartStyle.stackedTopCornerRadius : ChartStyle.stackedSegmentCornerRadius

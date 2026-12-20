@@ -79,6 +79,7 @@ import SwiftUI
             Text(label)
                 .font(.caption)
                 .foregroundColor(Theme.onHero.opacity(0.78))
+            // 整行打码（含负号）：隐私模式下「结余」的 − 号本身也是余额方向的信息，不能漏
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 if showMinus {
                     // 负号就用一个减号字符（品牌渐变卡上不用危险色徽标，太重）
@@ -91,6 +92,7 @@ import SwiftUI
                     .minimumScaleFactor(0.6)
             }
             .redacted(reason: pending ? .placeholder : [])
+            .privacyRedacted()
         }
     }
 
@@ -128,8 +130,13 @@ import SwiftUI
         if budget > 0 {
             // pct / over / warn 只算一次：pct 里的 Decimal 除法原来每次取值都会重算
             let currentPct = pct
-            let over = currentPct >= 100
-            let warn = currentPct >= 80
+            // 可用 ≤ 0（结转大幅为负吃掉预算）时 pct 恒为 0：只要 remaining < 0 就按超支处理，
+            // 进度条画满（没花钱画 0），文案走「超支」，不再出现「剩余 ¥-xx」+ 灰条 0% 的矛盾展示
+            let overspentByNegativeCarry = available <= 0 && remaining < 0
+            let over = overspentByNegativeCarry || currentPct >= 100
+            let warn = !over && currentPct >= 80
+            let barProgress = overspentByNegativeCarry ? (spent > 0 ? 1 : 0) : currentPct / 100
+            let privacyOn = app.settings.privacyOn
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
@@ -143,18 +150,20 @@ import SwiftUI
                             Text(statusText(over: over))
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundColor(statusColor(over: over, warn: warn))
+                                .foregroundColor(statusColor(over: over, warn: warn, privacyOn: privacyOn))
                                 .privacyRedacted()
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
                                 .foregroundColor(Theme.textMuted)
                                 .rotationEffect(.degrees(expanded ? 180 : 0))
                         }
-                        ProgressBar(progress: currentPct / 100,
-                                    tint: fillColor(over: over, warn: warn), height: 7)
+                        // 隐私模式下进度比例与预警色都算敏感信息：
+                        // 条画成中性无进度，VoiceOver 一并跳过
+                        ProgressBar(progress: privacyOn ? 0 : barProgress,
+                                    tint: privacyOn ? Theme.textMuted : fillColor(over: over, warn: warn),
+                                    height: 7)
                             .frame(maxWidth: .infinity)
-                            // 隐私模式下进度比例也算敏感信息：VoiceOver 一并跳过
-                            .accessibilityHidden(app.settings.privacyOn)
+                            .accessibilityHidden(privacyOn)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -194,7 +203,9 @@ import SwiftUI
         return Theme.primary
     }
 
-    private func statusColor(over: Bool, warn: Bool) -> Color {
+    /// 隐私模式下预警/超支的橙红配色本身也泄露「花超了」，一律回落中性灰
+    private func statusColor(over: Bool, warn: Bool, privacyOn: Bool) -> Color {
+        if privacyOn { return Theme.textMuted }
         if over { return Theme.danger }
         if warn { return Theme.warning }
         return Theme.textMuted

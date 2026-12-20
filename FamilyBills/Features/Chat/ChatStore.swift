@@ -199,6 +199,8 @@ final class ChatStore {
     /// SSE 设备标识（KeyValueStore 键 jz_chat_client；同 Web 端 sessionStorage）
     @ObservationIgnored var clientId: String
     @ObservationIgnored var streamTask: Task<Void, Never>?
+    /// SSE 流代数：disconnectStream / startStream 即递增；旧流的收尾据此不再排重连（防竞态）
+    @ObservationIgnored var streamToken = 0
     @ObservationIgnored var reconnectTask: Task<Void, Never>?
     @ObservationIgnored var pollTask: Task<Void, Never>?
     @ObservationIgnored var readTimerTask: Task<Void, Never>?
@@ -261,6 +263,7 @@ final class ChatStore {
         uploadTasks.removeAll()
         attachmentDrafts = []
         attachmentsEnabled = false
+        configTask?.cancel()
         configTask = nil
         configLoadedAt = nil
         disconnectStream()
@@ -313,8 +316,11 @@ final class ChatStore {
         }
     }
 
-    /// 进入后台：断流并取消轮询，避免 300s 死睡无法及时响应
+    /// 进入后台：断流并取消轮询，避免 300s 死睡无法及时响应。
+    /// 先把「已亲眼看到」的游标落进 readTarget（seen 随后会被清空、active 随后翻转，
+    /// 400ms 防抖计时器可能还挂着没跑），再执行暂停动作
     func pause() {
+        flushVisibleRead()
         active = false
         disconnectStream()
         schedulePoll()
@@ -334,8 +340,10 @@ final class ChatStore {
         await loadInitial()
     }
 
-    /// 关闭面板
+    /// 关闭面板。先把「已亲眼看到」的游标落进 readTarget（随后 seen 被清空、open 翻转，
+    /// 防抖计时器可能还没来得及跑），再执行关闭动作
     func hide() {
+        flushVisibleRead()
         open = false
         seen.removeAll()
         schedulePoll()
@@ -356,8 +364,17 @@ final class ChatStore {
         if let current = state, ChatSeq.compare(next.stateVersion, current.stateVersion) < 0 {
             return
         }
+        let previousUnread = unread
         state = next
         unread = next.unreadCount
+        // 首条未读分隔线游标（滚动定位用）：未读 0 → >0（来了新消息）或旧游标已被读追平
+        // （lastReadSeq >= 旧游标）时才刷新；其余情况保持原值，面板开着时分隔线不乱跳
+        if previousUnread == 0, next.unreadCount > 0 {
+            firstUnread = next.firstUnreadSeq
+        } else if let current = firstUnread,
+                  ChatSeq.compare(next.lastReadSeq, current) >= 0 {
+            firstUnread = next.firstUnreadSeq
+        }
     }
 
     /// 合并消息窗口（Web 端 merge）：更新 hasOlder / hasNewer / through；
@@ -536,6 +553,18 @@ final class ChatStore {
         defer {
             if rev == generation && range == viewRevision {
                 isLoadingOlder = false
+                if open && !hasNewer
+                    && ChatSeq.compare(state?.lastSeq ?? ChatSeq.zero, through) > 0 {
+                    // 翻完更早的历史后发现游标仍落后于 lastSeq：补一次同步拉回增量，
+                    // 否则停在历史位置期间的新消息要等下一次轮询才进来
+                    if syncTask != nil {
+                        syncAgain = true
+                    } else {
+                        Task { [weak self] in
+                            await self?.synchronizeNow()
+                        }
+                    }
+                }
             }
         }
         do {
@@ -566,6 +595,7 @@ final class ChatStore {
         defer {
             if rev == generation && range == viewRevision {
                 isLoadingNewer = false
+                // 只有真拉到消息才补同步：空页（through 已达服务端末尾）再触发会形成紧循环
                 if loaded && !hasNewer && ChatSeq.compare(state?.lastSeq ?? ChatSeq.zero, through) > 0 {
                     // 追平 lastSeq 却仍有缺口：说明服务端状态又前进了，补一次同步
                     if syncTask != nil {
@@ -582,9 +612,15 @@ final class ChatStore {
             let page = try await chat.page(user: userId, afterSeq: through)
             guard rev == generation, range == viewRevision else { return }
             merge(page.items)
-            through = page.items.last?.seq ?? through
+            if page.items.isEmpty && !page.hasMore {
+                // 空页且没有更多：游标对不上 lastSeq 多半是服务端窗口裁剪所致，
+                // 直接把游标推进到 lastSeq，避免「空页 → 再同步 → 又空页」的紧循环
+                through = ChatSeq.max(through, state?.lastSeq ?? through)
+            } else {
+                through = page.items.last?.seq ?? through
+            }
             hasNewer = page.hasMore
-            loaded = true
+            loaded = !page.items.isEmpty
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             if rev == generation {

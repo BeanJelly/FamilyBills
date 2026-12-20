@@ -32,18 +32,28 @@ def say(text):
 def summary(run_id):
     try:
         jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=20")
-        for job in jobs.get("jobs") or []:
+        job_list = jobs.get("jobs") or []
+        if not job_list:
+            say("（没有查到任何任务）")
+            return
+        for job in job_list:
             say(f"任务 {job['name']}：{job.get('conclusion')}（{job.get('started_at')} → {job.get('completed_at')}）")
             for step in job.get("steps") or []:
                 if step.get("conclusion") not in ("skipped", None) or step.get("status") == "in_progress":
                     say(f"  {step['name']}：{step.get('status')} / {step.get('conclusion')}")
             if not job.get("steps"):
                 say("  （没有任何步骤执行——多半是没抢到 runner，重新触发即可）")
-        annotations = get(f"https://api.github.com/repos/{REPO}/check-runs/{jobs['jobs'][0]['id']}/annotations")
+        annotations = get(f"https://api.github.com/repos/{REPO}/check-runs/{job_list[0]['id']}/annotations")
         for item in annotations:
             say(f"注释 [{item['annotation_level']}] {item['message'][:200]}")
     except Exception as exc:  # noqa: BLE001
         say(f"（读取明细失败：{exc}）")
+
+
+def nap(seconds: int) -> None:
+    """出错后的等待也别超过总时限：到点就交给主循环按超时退出"""
+    remaining = LIMIT_SECONDS - (time.time() - started)
+    time.sleep(max(1, min(seconds, int(remaining))))
 
 
 if len(sys.argv) < 2:
@@ -75,8 +85,9 @@ while match.get("status") != "completed":
     try:
         match = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}")
     except Exception as exc:  # noqa: BLE001
-        say(f"查询失败：{exc}；等 5 分钟再查")
-        time.sleep(300)
+        say(f"查询失败：{exc}；等几分钟再查")
+        nap(300)
 
 say(f"最终结果：{match.get('status')} / {match.get('conclusion')}")
 summary(run_id)
+sys.exit(0 if match.get("conclusion") == "success" else 1)

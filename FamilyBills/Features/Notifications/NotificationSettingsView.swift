@@ -82,12 +82,8 @@ final class NotificationSettingsModel {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = NotificationSettingsModel()
-    /// 拒权回滚守卫：由 revert() 造成的开关变化不再走一遍 onChange 的排期逻辑
-    @State private var ledgerReminderReverting = false
-    @State private var weightReminderReverting = false
-    @State private var billReminderReverting = false
-    @State private var budgetAlertReverting = false
-    @State private var chatNotificationReverting = false
+    /// 提醒时间防抖首挂载跳过标志：task(id:) 挂上时也会跑一次，那一次不该触发排期
+    @State private var reminderTimeArmed = false
 
     var body: some View {
         @Bindable var settings = app.settings
@@ -97,12 +93,18 @@ final class NotificationSettingsModel {
                 dailyReminderRow(
                     icon: "square.and.pencil",
                     title: "每日记账提醒",
-                    isEnabled: $settings.dailyLedgerReminderEnabled,
+                    isEnabled: reminderToggle(
+                        \.dailyLedgerReminderEnabled,
+                        onEnabled: { await app.notifications.syncDailyReminders(settings: app.settings) },
+                        onDisabled: { await app.notifications.syncDailyReminders(settings: app.settings) }),
                     minutes: $settings.dailyLedgerReminderMinutes)
                 dailyReminderRow(
                     icon: "scalemass",
                     title: "每日体重提醒",
-                    isEnabled: $settings.dailyWeightReminderEnabled,
+                    isEnabled: reminderToggle(
+                        \.dailyWeightReminderEnabled,
+                        onEnabled: { await app.notifications.syncDailyReminders(settings: app.settings) },
+                        onDisabled: { await app.notifications.syncDailyReminders(settings: app.settings) }),
                     minutes: $settings.dailyWeightReminderMinutes)
             } header: {
                 Text("每日习惯")
@@ -110,9 +112,18 @@ final class NotificationSettingsModel {
                 Text("每天在设定时间提醒一次；首次打开开关时会请求通知权限。")
             }
             Section {
-                toggleRow(icon: "repeat.circle", title: "到期账单提醒", isOn: $settings.billDueReminderEnabled)
-                toggleRow(icon: "wallet.pass", title: "预算预警", isOn: $settings.budgetAlertEnabled)
-                toggleRow(icon: "bubble.left.and.bubble.right", title: "家庭消息横幅", isOn: $settings.chatNotificationEnabled)
+                toggleRow(icon: "repeat.circle", title: "到期账单提醒", isOn: reminderToggle(
+                    \.billDueReminderEnabled,
+                    onEnabled: { await app.syncNotifications(forceBills: true) },
+                    onDisabled: { await app.syncNotifications(forceBills: true) }))
+                toggleRow(icon: "wallet.pass", title: "预算预警", isOn: reminderToggle(
+                    \.budgetAlertEnabled,
+                    onEnabled: { await app.syncNotifications() },
+                    onDisabled: { }))
+                toggleRow(icon: "bubble.left.and.bubble.right", title: "家庭消息横幅", isOn: reminderToggle(
+                    \.chatNotificationEnabled,
+                    onEnabled: { },
+                    onDisabled: { }))
             } header: {
                 Text("财务与聊天")
             } footer: {
@@ -154,92 +165,46 @@ final class NotificationSettingsModel {
         }
         .sensoryFeedback(.success, trigger: model.grantedTick)
         .sensoryFeedback(.error, trigger: model.deniedTick)
-        .onChange(of: settings.dailyLedgerReminderEnabled) { _, enabled in
-            if ledgerReminderReverting {
-                ledgerReminderReverting = false
+        // 时间滚轮每格都触发值变化：改为 300ms 防抖的 task(id:)，滚动停下才同步一次排期
+        //（旧实现每格甩一个非结构化任务，滚一圈就是几十个并发同步）。id 变化会自动取消上一轮睡眠
+        .task(id: String(settings.dailyLedgerReminderMinutes) + ":"
+            + String(settings.dailyWeightReminderMinutes)) {
+            guard reminderTimeArmed else {
+                reminderTimeArmed = true
                 return
             }
-            handleDailyToggle(enabled) {
-                ledgerReminderReverting = true
-                app.settings.dailyLedgerReminderEnabled = false
-            }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await app.notifications.syncDailyReminders(settings: app.settings)
         }
-        .onChange(of: settings.dailyWeightReminderEnabled) { _, enabled in
-            if weightReminderReverting {
-                weightReminderReverting = false
-                return
-            }
-            handleDailyToggle(enabled) {
-                weightReminderReverting = true
-                app.settings.dailyWeightReminderEnabled = false
-            }
-        }
-        .onChange(of: settings.dailyLedgerReminderMinutes) { _, _ in
-            Task { await app.notifications.syncDailyReminders(settings: app.settings) }
-        }
-        .onChange(of: settings.dailyWeightReminderMinutes) { _, _ in
-            Task { await app.notifications.syncDailyReminders(settings: app.settings) }
-        }
-        .onChange(of: settings.billDueReminderEnabled) { _, enabled in
-            if billReminderReverting {
-                billReminderReverting = false
-                return
-            }
-            if enabled {
+    }
+
+    // MARK: - 受控开关绑定（同 SecuritySettingsView.biometricLockBinding 的模式）
+    // 开关的全部副作用收进 setter：开 = 先落 true 再请求授权 / 排期，被拒由 revert 写回 false；
+    // 不再经过 onChange，回滚也不会二次触发排期逻辑——5 个 *Reverting 旗子由此省掉
+
+    private func reminderToggle(
+        _ keyPath: ReferenceWritableKeyPath<AppSettings, Bool>,
+        onEnabled: @escaping @MainActor () async -> Void,
+        onDisabled: @escaping @MainActor () async -> Void
+    ) -> Binding<Bool> {
+        Binding(
+            get: { app.settings[keyPath: keyPath] },
+            set: { next in
+                guard app.settings[keyPath: keyPath] != next else { return }
+                app.settings[keyPath: keyPath] = next
                 Task {
-                    await model.enableReminder(
-                        app: app,
-                        revert: {
-                            billReminderReverting = true
-                            app.settings.billDueReminderEnabled = false
-                        },
-                        onAuthorized: {
-                            await app.syncNotifications(forceBills: true)
-                        }
-                    )
-                }
-            } else {
-                Task { await app.syncNotifications(forceBills: true) }
-            }
-        }
-        .onChange(of: settings.budgetAlertEnabled) { _, enabled in
-            if budgetAlertReverting {
-                budgetAlertReverting = false
-                return
-            }
-            if enabled {
-                Task {
-                    await model.enableReminder(
-                        app: app,
-                        revert: {
-                            budgetAlertReverting = true
-                            app.settings.budgetAlertEnabled = false
-                        },
-                        onAuthorized: {
-                            await app.syncNotifications()
-                        }
-                    )
+                    if next {
+                        await model.enableReminder(
+                            app: app,
+                            revert: { app.settings[keyPath: keyPath] = false },
+                            onAuthorized: onEnabled)
+                    } else {
+                        await onDisabled()
+                    }
                 }
             }
-        }
-        .onChange(of: settings.chatNotificationEnabled) { _, enabled in
-            if chatNotificationReverting {
-                chatNotificationReverting = false
-                return
-            }
-            if enabled {
-                Task {
-                    await model.enableReminder(
-                        app: app,
-                        revert: {
-                            chatNotificationReverting = true
-                            app.settings.chatNotificationEnabled = false
-                        },
-                        onAuthorized: {}
-                    )
-                }
-            }
-        }
+        )
     }
 
     // MARK: - 权限卡
@@ -371,13 +336,5 @@ final class NotificationSettingsModel {
                 minutes.wrappedValue = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
             }
         )
-    }
-
-    private func handleDailyToggle(_ enabled: Bool, revert: @escaping @MainActor () -> Void) {
-        if enabled {
-            Task { await model.enableReminder(app: app, revert: revert) }
-        } else {
-            Task { await app.notifications.syncDailyReminders(settings: app.settings) }
-        }
     }
 }

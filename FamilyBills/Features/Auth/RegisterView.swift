@@ -129,6 +129,15 @@ import SwiftUI
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacing) {
                 AuthHeader()
+                if !featuresError.isEmpty {
+                    // 开关读取失败但还有上次的缓存配置：不再静默用旧开关放行，
+                    // 明示「邀请码要求 / 注册开关可能已变化」
+                    Label("注册开关读取失败：\(featuresError)。以下按缓存的旧配置显示，邀请码要求可能与当前不同。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 formCard
                 footerLink
             }
@@ -297,6 +306,12 @@ import SwiftUI
         }
         if password != confirm {
             formError = "两次输入的密码不一致"
+            errorTick += 1
+            return
+        }
+        // 邀请码要求为真时空码直接拦下：省一次必败请求，文案与字段占位一致
+        if inviteCodeRequired, inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            formError = "本账本开启了邀请码注册，请向邀请你的人索取"
             errorTick += 1
             return
         }

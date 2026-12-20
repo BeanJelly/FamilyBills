@@ -226,6 +226,11 @@ import PhotosUI
                     .onEnded { value in
                         let next = scale * value.magnification
                         scale = min(max(next, 1), 6)
+                        // 缩回原尺寸时残留的平移要一并清掉：否则 1:1 状态下图片停在偏移位置
+                        if scale <= 1.01 {
+                            panOffset = .zero
+                            panBase = .zero
+                        }
                     }
             )
             .simultaneousGesture(

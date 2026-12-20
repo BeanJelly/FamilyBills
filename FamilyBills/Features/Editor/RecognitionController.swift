@@ -6,6 +6,7 @@ import Foundation
 enum RecognitionController {
     /// 压缩（宽 ≤1080 + JPEG 0.7，失败回退原图）→ base64 → POST /entries/recognize → 回填表单。
     /// 1 笔直接回填并提示；多笔回填第一笔并列出可切换（RecognizedItemsSheet）。
+    /// 发请求前与改表单前都校验任务没被取消且表单不是转账：关弹层 / 切转账后识别结果不作数
     static func recognize(image: Data, app: AppModel, model: EntryEditorModel) async {
         guard !model.isRecognizing, !model.isSaving else { return }
         model.isRecognizing = true
@@ -13,7 +14,9 @@ enum RecognitionController {
         do {
             let compressed = await ImageCompression.compressInBackground(image) ?? image
             let base64 = await RecognitionController.encodeBase64InBackground(compressed)
+            guard !Task.isCancelled, !model.isTransfer, model.editingTransfer == nil else { return }
             let result = try await app.services.entries.recognize(imageBase64: base64)
+            guard !Task.isCancelled, !model.isTransfer, model.editingTransfer == nil else { return }
             let items = result.items
             guard let first = items.first else {
                 app.toast.show("这张截图里没有识别出账目")
@@ -33,6 +36,7 @@ enum RecognitionController {
             }
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
+            guard !Task.isCancelled, !model.isTransfer, model.editingTransfer == nil else { return }
             app.toast.show(APIError.message(error))
         }
     }

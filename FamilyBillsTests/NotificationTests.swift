@@ -242,6 +242,8 @@ struct NotificationTests {
     @Test("通知点击桥接：入队、一次性消费与清空")
     func coordinatorEnqueueTakeAndClear() {
         let coordinator = NotificationCoordinator.shared
+        // 断言中途失败也不能把 shared 的待处理目标泄漏给后续用例
+        defer { coordinator.clear() }
         coordinator.clear()
         #expect(coordinator.pendingDestination == nil)
 
@@ -267,6 +269,8 @@ struct NotificationTests {
     @Test("聊天面板打开时抑制前台聊天横幅")
     func suppressChatBannerWhenSheetOpen() {
         let coordinator = NotificationCoordinator.shared
+        // 无论断言结果如何，结束都恢复 shared 的聊天面板开关
+        defer { coordinator.isChatSheetOpen = false }
         coordinator.isChatSheetOpen = false
         #expect(!coordinator.shouldSuppressForegroundBanner(categoryIdentifier: NotificationCategoryID.chat))
         coordinator.isChatSheetOpen = true

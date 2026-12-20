@@ -7,6 +7,8 @@ private struct MockHTTPStubResponse: Sendable {
     let status: Int
     let contentType: String
     let data: Data
+    /// 附加响应头（Content-Disposition 等）
+    var headers: [String: String] = [:]
 }
 
 private struct MockHTTPHandlerBox: Sendable {
@@ -39,11 +41,15 @@ private final class MockHTTPProtocol: URLProtocol {
         }
         do {
             let stub = try handler(request)
+            var headerFields = ["Content-Type": stub.contentType]
+            for (name, value) in stub.headers {
+                headerFields[name] = value
+            }
             guard let response = HTTPURLResponse(
                 url: url,
                 statusCode: stub.status,
                 httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": stub.contentType]
+                headerFields: headerFields
             ) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
@@ -119,5 +125,65 @@ struct APIClientTests {
             let apiError = error as? APIError
             #expect(apiError?.code == "INVALID_AMOUNT")
         }
+    }
+
+    @Test("encodePathSegment：拒绝空串 / 点段，编码 / ? # 防路径越权")
+    func pathSegmentValidationAndEncoding() {
+        #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment("") }
+        #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment(" . ") }
+        #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment("..") }
+        #expect(try APIClient.encodePathSegment("a/b") == "a%2Fb")
+        #expect(try APIClient.encodePathSegment("a?b") == "a%3Fb")
+        #expect(try APIClient.encodePathSegment("a#b") == "a%23b")
+        #expect(try APIClient.encodePathSegment("12345") == "12345")
+        #expect(try APIClient.encodePathSegment("备份-2026_12") == "%E5%A4%87%E4%BB%BD-2026_12")
+    }
+
+    @Test("非 2xx 响应体：existing 畸形不影响 code / message 被读出")
+    func serverErrorBodyToleratesMalformedExisting() async {
+        let client = makeClient()
+        MockHTTPProtocol.setHandler { @Sendable _ in
+            MockHTTPStubResponse(
+                status: 400,
+                contentType: "application/json; charset=utf-8",
+                data: Data("{\"code\":\"DUP_ENTRY\",\"message\":\"这笔账已存在\",\"existing\":\"not-an-array\"}".utf8)
+            )
+        }
+        defer { MockHTTPProtocol.setHandler(nil) }
+        do {
+            let _: [String] = try await client.request(.get, "ping")
+            Issue.record("预期抛出 400")
+        } catch {
+            let apiError = error as? APIError
+            #expect(apiError?.status == 400)
+            #expect(apiError?.code == "DUP_ENTRY")
+            #expect(apiError?.message == "这笔账已存在")
+            #expect(apiError?.existing == nil)
+        }
+    }
+
+    @Test("下载文件名：RFC 5987 带语言标签优先解码，带引号的 filename 内部分号不被截断")
+    func downloadFileNameParsing() async throws {
+        let client = makeClient()
+        MockHTTPProtocol.setHandler { @Sendable request in
+            let disposition = (request.url?.path ?? "").hasSuffix("rfc5987")
+                ? "attachment; filename*=UTF-8'zh-CN'%E8%B4%A6%E5%8D%95.csv"
+                : "attachment; filename=\"报告 2026;年度.csv\"; size=123"
+            return MockHTTPStubResponse(
+                status: 200,
+                contentType: "application/octet-stream",
+                data: Data("x".utf8),
+                headers: ["Content-Disposition": disposition]
+            )
+        }
+        defer { MockHTTPProtocol.setHandler(nil) }
+
+        // filename*=charset'lang'value：剥掉语言标签、百分号解码成中文文件名
+        let withRFC5987 = try await client.download("export/rfc5987", validateExportType: false)
+        #expect(withRFC5987.fileName == "账单.csv")
+
+        // 带引号的 filename：内部的 ";" 是文件名的一部分，不按参数分隔符截断
+        let quoted = try await client.download("export/quoted", validateExportType: false)
+        #expect(quoted.fileName == "报告 2026;年度.csv")
     }
 }

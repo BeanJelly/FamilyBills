@@ -2,10 +2,28 @@ import Foundation
 import HealthKit
 
 // Apple 健康（HealthKit）体重同步：读取近 N 天体重样本 + 记录体重时写回。
-// 全部 HKHealthStore / HKSampleQueryDescriptor 调用都在 nonisolated static 方法内完成，
-// HKQuantitySample 当场转换成 Sendable 值类型 HealthWeightSample 再返回，
+// HKHealthStore 全局共享单一实例（Apple 建议复用；频繁创建会被系统限流），
+// 由 MainActor 隔离的 HealthStoreProvider 持有，涉及它的方法标 @MainActor；
+// 纯函数（planImport / classify / diagnose / syncIdentifier / isAvailable）保持 nonisolated，
+// 供非隔离单测与任意上下文调用。HKQuantitySample 当场转换成 Sendable 值类型 HealthWeightSample，
 // 在 SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated + SWIFT_STRICT_CONCURRENCY = complete
 // 下无非 Sendable 类型跨隔离域传递。
+
+/// 共享 HKHealthStore 的持有者：MainActor 隔离保证实例只被主线程访问
+@MainActor
+private final class HealthStoreProvider {
+    static let shared = HealthStoreProvider()
+    private var created: HKHealthStore?
+    private init() {}
+
+    /// 懒创建：调用方已用 isAvailable() 守卫，这里只负责复用同一实例
+    var store: HKHealthStore {
+        if let created { return created }
+        let store = HKHealthStore()
+        created = store
+        return store
+    }
+}
 
 /// 一条健康体重样本（Sendable 值类型，可安全跨隔离域传递）
 struct HealthWeightSample: Hashable, Sendable {
@@ -78,6 +96,9 @@ enum HealthWeightAuthError: LocalizedError, Sendable {
 }
 
 enum HealthWeightService {
+    /// 同步版本号的 UserDefaults 键（saveWeight 写入版本时持久化，保证跨启动单调）
+    nonisolated private static let syncVersionDefaultsKey = "familybills.health.weight.syncVersion"
+
     // MARK: - 可用性与授权
 
     /// 设备是否支持 Apple 健康
@@ -85,21 +106,25 @@ enum HealthWeightService {
         HKHealthStore.isHealthDataAvailable()
     }
 
+    /// 共享 HKHealthStore（未在 @MainActor 上下文调用会编译失败，见各方法隔离标注）
+    @MainActor private static func sharedStore() -> HKHealthStore? {
+        guard isAvailable() else { return nil }
+        return HealthStoreProvider.shared.store
+    }
+
     /// 是否已授权本 App 写入体重。
     /// （健康不向第三方公开「读取」授权状态，这里只能查询写入权限）
-    nonisolated static func canWriteBodyMass() -> Bool {
-        guard isAvailable(), let bodyMass = makeBodyMassType() else { return false }
-        let store = HKHealthStore()
+    @MainActor static func canWriteBodyMass() -> Bool {
+        guard let store = sharedStore(), let bodyMass = makeBodyMassType() else { return false }
         return store.authorizationStatus(for: bodyMass) == .sharingAuthorized
     }
 
     /// 申请体重读写权限；错误转为带中文说明的 HealthWeightAuthError
-    nonisolated static func requestAuthorization() async throws {
-        guard isAvailable() else { throw HealthWeightAuthError.unavailable }
+    @MainActor static func requestAuthorization() async throws {
+        guard let store = sharedStore() else { throw HealthWeightAuthError.unavailable }
         guard let bodyMass = makeBodyMassType() else {
             throw HealthWeightAuthError.failed("无法初始化体重数据类型。")
         }
-        let store = HKHealthStore()
         do {
             try await store.requestAuthorization(toShare: [bodyMass], read: [bodyMass])
         } catch {
@@ -120,9 +145,9 @@ enum HealthWeightService {
     // MARK: - 读取 / 写入 / 删除
 
     /// 读取近 N 天（按上海时区自然日，含今天）的体重样本，按时间升序返回。
-    /// 全程在 nonisolated 方法内消化非 Sendable 的 HKHealthStore / HKQuantitySample，满足 Swift 6 严格并发。
-    nonisolated static func fetchRecentWeights(days: Int = 30) async throws -> [HealthWeightSample] {
-        guard isAvailable() else { throw HealthWeightAuthError.unavailable }
+    /// 窗口含今天全天、不含未来样本（strictStartDate + 有界 end），并限制返回条数防全表扫描
+    @MainActor static func fetchRecentWeights(days: Int = 30) async throws -> [HealthWeightSample] {
+        guard let store = sharedStore() else { throw HealthWeightAuthError.unavailable }
         guard let bodyMass = makeBodyMassType() else {
             throw HealthWeightAuthError.failed("无法初始化体重数据类型。")
         }
@@ -130,11 +155,13 @@ enum HealthWeightService {
         let calendar = LedgerDate.shanghaiCalendar
         let startOfToday = calendar.startOfDay(for: Date())
         let startDate = calendar.date(byAdding: .day, value: -(windowDays - 1), to: startOfToday) ?? startOfToday
-        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: nil)
-        let store = HKHealthStore()
+        // 结束边界 = 明天 00:00（上海时区）：今天全天都进窗口，未来误录的样本不进
+        let endDate = startOfToday.addingTimeInterval(86_400)
+        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: .strictStartDate)
         let descriptor = HKSampleQueryDescriptor<HKQuantitySample>(
             predicates: [.quantitySample(type: bodyMass, predicate: predicate)],
-            sortDescriptors: [SortDescriptor(\HKQuantitySample.startDate, order: .forward)])
+            sortDescriptors: [SortDescriptor(\HKQuantitySample.startDate, order: .forward)],
+            limit: max(windowDays * 10, 50))
         let raw = try await descriptor.result(for: store)
         var samples: [HealthWeightSample] = []
         samples.reserveCapacity(raw.count)
@@ -153,30 +180,35 @@ enum HealthWeightService {
     }
 
     /// 写入一条体重样本（20–500 kg；须先获得写入授权）。
-    /// 使用 HKMetadataKeySyncIdentifier + HKMetadataKeySyncVersion 实现同日原生覆盖去重。
-    nonisolated static func saveWeight(kg: Decimal, recordedOn: String) async throws {
-        guard isAvailable() else { throw HealthWeightAuthError.unavailable }
+    /// 使用 HKMetadataKeySyncIdentifier + HKMetadataKeySyncVersion 实现同日原生覆盖去重；
+    /// recordedOn 非法日期直接抛错（绝不悄悄落到今天，把体重记到错误的日子）
+    @MainActor static func saveWeight(kg: Decimal, recordedOn: String) async throws {
+        guard let store = sharedStore() else { throw HealthWeightAuthError.unavailable }
         guard kg >= 20, kg <= 500 else {
             throw HealthWeightAuthError.failed("体重需在 20–500 kg 之间才能写入 Apple 健康。")
         }
         guard let bodyMass = makeBodyMassType() else {
             throw HealthWeightAuthError.failed("无法初始化体重数据类型。")
         }
-        let store = HKHealthStore()
         guard store.authorizationStatus(for: bodyMass) == .sharingAuthorized else {
             throw HealthWeightAuthError.permissionDenied(
                 "尚未获得「健康」写入权限：请在 iOS「设置」→「隐私与安全性」→「健康」→「小家账本」中允许写入体重。"
             )
         }
+        let now = Date()
         let date: Date
         if recordedOn == LedgerDate.today() {
-            date = Date()
+            date = now
         } else if let parsed = LedgerDate.parse(recordedOn) {
             date = parsed.addingTimeInterval(12 * 3_600)
         } else {
-            date = Date()
+            throw HealthWeightAuthError.failed("体重记录日期无效（" + recordedOn + "），请重新选择日期。")
         }
-        let syncVersion = Int(Date().timeIntervalSince1970 * 1_000)
+        // 同步版本号严格单调：上次版本 +1 与当前毫秒取大者，同毫秒连写也不会版本回退导致覆盖去重失效
+        let lastVersion = UserDefaults.standard.integer(forKey: syncVersionDefaultsKey)
+        let nowMillis = Int(now.timeIntervalSince1970 * 1_000)
+        let syncVersion = max(lastVersion + 1, nowMillis)
+        UserDefaults.standard.set(syncVersion, forKey: syncVersionDefaultsKey)
         let quantity = HKQuantity(unit: .gramUnit(with: .kilo), doubleValue: kg.doubleValue)
         let sample = HKQuantitySample(
             type: bodyMass,
@@ -191,18 +223,21 @@ enum HealthWeightService {
         try await store.save(sample)
     }
 
-    /// 删除本 App 在指定日期写入 Apple 健康的体重样本（不触碰其它来源样本；无权限或失败静默忽略）
-    nonisolated static func deleteWeight(recordedOn: String) async {
-        guard isAvailable(),
+    /// 删除本 App 在指定日期写入 Apple 健康的体重样本（不触碰其它来源样本；无权限或失败静默忽略）。
+    /// 按 syncIdentifier 匹配：只删本 App 打过标记的样本，同日其它来源（手环 / 健康App手动）记录不受影响
+    @MainActor static func deleteWeight(recordedOn: String) async {
+        guard let store = sharedStore(),
               let bodyMass = makeBodyMassType(),
               let dayStart = LedgerDate.parse(recordedOn) else { return }
-        let store = HKHealthStore()
         guard store.authorizationStatus(for: bodyMass) == .sharingAuthorized else { return }
         let dayEnd = LedgerDate.shanghaiCalendar.date(byAdding: .day, value: 1, to: dayStart)
             ?? dayStart.addingTimeInterval(86_400)
         let datePredicate = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
         let sourcePredicate = HKQuery.predicateForObjects(from: HKSource.default())
-        let compound = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, sourcePredicate])
+        let syncPredicate = HKQuery.predicateForObjects(
+            withMetadataKey: HKMetadataKeySyncIdentifier,
+            allowedValues: [syncIdentifier(for: recordedOn)])
+        let compound = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, sourcePredicate, syncPredicate])
         let descriptor = HKSampleQueryDescriptor<HKQuantitySample>(
             predicates: [.quantitySample(type: bodyMass, predicate: compound)],
             sortDescriptors: [])
@@ -224,8 +259,8 @@ enum HealthWeightService {
     /// 4. 账本里本人已有记录的日期直接跳过（只补空缺日，不覆盖已有记录）；
     /// 5. 结果按日期升序。
     nonisolated static func planImport(samples: [HealthWeightSample], existing: [WeightItem],
-                                       userID: Int) -> [HealthWeightSample] {
-        let today = LedgerDate.today()
+                                       userID: Int,
+                                       today: String = LedgerDate.today()) -> [HealthWeightSample] {
         var latestByDay: [String: HealthWeightSample] = [:]
         for sample in samples where !sample.isFromSelf {
             guard sample.recordedOn <= today else { continue }

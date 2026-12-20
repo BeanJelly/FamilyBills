@@ -37,8 +37,20 @@ enum CSVImportParser {
 
     // MARK: - 编码识别
 
-    /// 编码自动识别：严格 UTF-8 优先，失败回退 GB18030（支付宝官方导出是 GBK）；再失败按 UTF-8 宽容解码
+    /// 编码自动识别：UTF-16 BOM 优先（FF FE = LE / FE FF = BE），其次严格 UTF-8，
+    /// 失败回退 GB18030（支付宝官方导出是 GBK）；再失败按 UTF-8 宽容解码。
+    /// BOM 必须先于 UTF-8/GB18030 判断：纯中文的 UTF-16 内容按 GB18030 常常也能「成功」解码成一串乱码
     static func decodeText(_ data: Data) -> String {
+        if data.count >= 2 {
+            let first = data[data.startIndex]
+            let second = data[data.index(after: data.startIndex)]
+            if first == 0xFF, second == 0xFE, let text = String(data: data, encoding: .utf16LittleEndian) {
+                return text
+            }
+            if first == 0xFE, second == 0xFF, let text = String(data: data, encoding: .utf16BigEndian) {
+                return text
+            }
+        }
         if let text = String(data: data, encoding: .utf8) { return text }
         let gbEncoding = String.Encoding(rawValue:
             CFStringConvertEncodingToNSStringEncoding(
@@ -77,18 +89,22 @@ enum CSVImportParser {
         if records.isEmpty {
             return ImportParseResult(format: .unknown, rows: [], totalLines: 0, skipped: 0)
         }
-        // 本站导出第一行即列头；微信/支付宝有多行元信息——扫前 20 条记录找列数最多的行作列头
+        // 列头行识别：扫前 25 条记录，第一条能被格式特征识别的行即列头。
+        // 微信 / 支付宝的元信息行可能比列头还宽，按「列数最多」找会错把元信息行当列头
         var headerIndex = 0
-        var best = -1
-        for index in 0..<min(records.count, 20) {
-            let columns = records[index].count
-            if columns > best { best = columns; headerIndex = index }
+        for index in 0..<min(records.count, 25) {
+            if detectFormat(records[index]) != .unknown {
+                headerIndex = index
+                break
+            }
         }
         let header = records[headerIndex]
         let format = detectFormat(header)
         if format == .unknown {
             return ImportParseResult(format: format, rows: [], totalLines: records.count, skipped: 0)
         }
+        // 列号每份文件只解析一次（旧实现每行重复调 findColumn 8–11 次，几千行文件白扫表头上万次）
+        let columns = HeaderColumns.resolve(header, format: format)
         var rows: [ImportRow] = []
         var skipped = 0
         for index in (headerIndex + 1)..<records.count {
@@ -96,10 +112,10 @@ enum CSVImportParser {
             if cells.count < 3 { continue }
             let parsed: ParsedRow?
             switch format {
-            case .ledger: parsed = parseLedgerRow(cells, header)
-            case .wechat: parsed = parseWechatRow(cells, header)
-            case .alipay: parsed = parseAlipayRow(cells, header)
-            default: parsed = parseGenericRow(cells, header)
+            case .ledger: parsed = parseLedgerRow(cells, columns)
+            case .wechat: parsed = parseWechatRow(cells, columns)
+            case .alipay: parsed = parseAlipayRow(cells, columns)
+            default: parsed = parseGenericRow(cells, columns)
             }
             guard let parsed else { continue }
             if parsed.type == nil {
@@ -108,7 +124,8 @@ enum CSVImportParser {
                 continue
             }
             var amountValid = false
-            if let amountValue = Decimal(string: parsed.amount), amountValue > 0 {
+            if let amountValue = Decimal(string: parsed.amount), amountValue > 0,
+               Money.isValidAmount(parsed.amount) {
                 amountValid = true
             }
             let normalizedDate = normalizeDate(parsed.occurredOn)
@@ -161,8 +178,15 @@ enum CSVImportParser {
                     currentCell.append(character)
                 }
             } else if character == "\"" {
-                quoted = true
-                hasContentInRow = true
+                // 只有单元格开头（无已有内容）的引号才算引用开始；
+                // 13"笔记本 这种未配对引号按普通字符处理，不会把后面整行吞进「引号内」
+                if currentCell.isEmpty {
+                    quoted = true
+                    hasContentInRow = true
+                } else {
+                    currentCell.append(character)
+                    hasContentInRow = true
+                }
             } else if character == "," {
                 currentRow.append(currentCell.trimmingCharacters(in: .whitespacesAndNewlines))
                 currentCell = ""
@@ -276,6 +300,75 @@ enum CSVImportParser {
         return -1
     }
 
+    /// 每份文件解析一次的列号快照（-1 = 该列不存在）：行解析只查表不再重复扫描列头
+    private struct HeaderColumns {
+        // 类型方向列：收支类型 / 类型 / 收/支
+        let typeText: Int
+        // 微信/支付宝的「交易类型」（中性资金流转识别用）
+        let entryType: Int
+        let amount: Int
+        // 发生日期 / 日期（ledger / generic 直取日期列）
+        let occurredOn: Int
+        // 发生时刻（仅 ledger）
+        let occurredTime: Int
+        // 交易时间 / 交易创建时间·付款时间 / 记账时间·交易时间
+        let datetime: Int
+        // 备注（ledger / generic）
+        let note: Int
+        // 微信/支付宝备注来源：交易对方
+        let counterpart: Int
+        // 微信/支付宝备注来源：商品 / 商品名称·商品说明
+        let goods: Int
+        // 分类 / 交易分类
+        let category: Int
+        // 账户 / 支付方式 / 收/付款方式
+        let account: Int
+        // 收付款人 / 成员
+        let member: Int
+
+        static func resolve(_ header: [String], format: ImportFormat) -> HeaderColumns {
+            switch format {
+            case .ledger:
+                return HeaderColumns(
+                    typeText: findColumn(header, "收支类型"), entryType: -1,
+                    amount: findColumn(header, "金额"),
+                    occurredOn: findColumn(header, "发生日期"),
+                    occurredTime: findColumn(header, "发生时刻"),
+                    datetime: -1, note: findColumn(header, "备注"),
+                    counterpart: -1, goods: -1,
+                    category: findColumn(header, "分类"), account: findColumn(header, "账户"),
+                    member: findColumn(header, "收付款人"))
+            case .wechat:
+                return HeaderColumns(
+                    typeText: findColumn(header, "收/支"), entryType: findColumn(header, "交易类型"),
+                    amount: findColumn(header, "金额(元)"),
+                    occurredOn: -1, occurredTime: -1,
+                    datetime: findColumn(header, "交易时间"), note: -1,
+                    counterpart: findColumn(header, "交易对方"), goods: findColumn(header, "商品"),
+                    category: -1, account: findColumn(header, "支付方式"),
+                    member: -1)
+            case .alipay:
+                return HeaderColumns(
+                    typeText: findColumn(header, "收/支"), entryType: findColumn(header, "交易类型"),
+                    amount: findColumn(header, "金额"),
+                    occurredOn: -1, occurredTime: -1,
+                    datetime: findColumn(header, "交易创建时间", "付款时间"), note: -1,
+                    counterpart: findColumn(header, "交易对方"), goods: findColumn(header, "商品名称", "商品说明"),
+                    category: findColumn(header, "交易分类"), account: findColumn(header, "收/付款方式"),
+                    member: -1)
+            default:
+                return HeaderColumns(
+                    typeText: findColumn(header, "类型"), entryType: -1,
+                    amount: findColumn(header, "金额"),
+                    occurredOn: findColumn(header, "日期"), occurredTime: -1,
+                    datetime: findColumn(header, "记账时间", "交易时间"), note: findColumn(header, "备注"),
+                    counterpart: -1, goods: -1,
+                    category: findColumn(header, "分类"), account: findColumn(header, "账户"),
+                    member: findColumn(header, "成员"))
+            }
+        }
+    }
+
     // MARK: - 内部行结构
 
     private struct ParsedRow {
@@ -360,8 +453,8 @@ enum CSVImportParser {
 
     // MARK: - 本站导出
 
-    private static func parseLedgerRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
-        let typeText = cell(cells, findColumn(header, "收支类型"))
+    private static func parseLedgerRow(_ cells: [String], _ columns: HeaderColumns) -> ParsedRow? {
+        let typeText = cell(cells, columns.typeText)
         let type: EntryType?
         if typeText.contains("支出") {
             type = .expense
@@ -373,80 +466,79 @@ enum CSVImportParser {
         if type == nil { return skipRow("非收支类型") }
         return ParsedRow(
             type: type,
-            amount: cleanAmount(cell(cells, findColumn(header, "金额"))) ?? "0",
-            occurredOn: cell(cells, findColumn(header, "发生日期")),
-            occurredTime: prefix(cell(cells, findColumn(header, "发生时刻")), 8),
-            note: cell(cells, findColumn(header, "备注")),
-            categoryName: optionalCell(cells, findColumn(header, "分类")),
-            accountName: optionalCell(cells, findColumn(header, "账户")),
-            memberName: optionalCell(cells, findColumn(header, "收付款人")),
+            amount: cleanAmount(cell(cells, columns.amount)) ?? "0",
+            occurredOn: cell(cells, columns.occurredOn),
+            occurredTime: prefix(cell(cells, columns.occurredTime), 8),
+            note: cell(cells, columns.note),
+            categoryName: optionalCell(cells, columns.category),
+            accountName: optionalCell(cells, columns.account),
+            memberName: optionalCell(cells, columns.member),
             skipReason: nil)
     }
 
     // MARK: - 微信
 
-    private static func parseWechatRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
-        let direction = cell(cells, findColumn(header, "收/支")).trimmingCharacters(in: .whitespaces)
+    private static func parseWechatRow(_ cells: [String], _ columns: HeaderColumns) -> ParsedRow? {
+        let direction = cell(cells, columns.typeText).trimmingCharacters(in: .whitespaces)
         if direction.contains("收入") {
             // 微信「收入」中性转账（零钱通等）跳过
-            let neutral = cell(cells, findColumn(header, "交易类型")).trimmingCharacters(in: .whitespaces)
+            let neutral = cell(cells, columns.entryType).trimmingCharacters(in: .whitespaces)
             if neutral.contains("零钱通") || neutral.contains("转入零钱") {
                 return skipRow("中性资金流转")
             }
-            return wechatBody(cells, header, .income)
+            return wechatBody(cells, columns, .income)
         }
-        if direction.contains("支出") { return wechatBody(cells, header, .expense) }
+        if direction.contains("支出") { return wechatBody(cells, columns, .expense) }
         return skipRow("不计收支（\(direction.isEmpty ? "/" : direction)）")
     }
 
-    private static func wechatBody(_ cells: [String], _ header: [String], _ type: EntryType) -> ParsedRow {
-        let (date, time) = splitDateTime(cell(cells, findColumn(header, "交易时间")))
+    private static func wechatBody(_ cells: [String], _ columns: HeaderColumns, _ type: EntryType) -> ParsedRow {
+        let (date, time) = splitDateTime(cell(cells, columns.datetime))
         return ParsedRow(
             type: type,
-            amount: positiveAmount(cell(cells, findColumn(header, "金额(元)"))),
+            amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
             occurredTime: time,
-            note: joinNotes(cell(cells, findColumn(header, "交易对方")), cell(cells, findColumn(header, "商品"))),
+            note: joinNotes(cell(cells, columns.counterpart), cell(cells, columns.goods)),
             categoryName: nil,
-            accountName: optionalCell(cells, findColumn(header, "支付方式")),
+            accountName: optionalCell(cells, columns.account),
             memberName: nil,
             skipReason: nil)
     }
 
     // MARK: - 支付宝
 
-    private static func parseAlipayRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
-        let direction = cell(cells, findColumn(header, "收/支")).trimmingCharacters(in: .whitespaces)
+    private static func parseAlipayRow(_ cells: [String], _ columns: HeaderColumns) -> ParsedRow? {
+        let direction = cell(cells, columns.typeText).trimmingCharacters(in: .whitespaces)
         if direction.contains("收入") {
-            let neutralType = cell(cells, findColumn(header, "交易分类")) + cell(cells, findColumn(header, "交易类型"))
+            let neutralType = cell(cells, columns.category) + cell(cells, columns.entryType)
             if neutralType.contains("余额宝") || neutralType.contains("转账") {
                 return skipRow("中性资金流转")
             }
-            return alipayBody(cells, header, .income)
+            return alipayBody(cells, columns, .income)
         }
-        if direction.contains("支出") { return alipayBody(cells, header, .expense) }
+        if direction.contains("支出") { return alipayBody(cells, columns, .expense) }
         return skipRow("不计收支（\(direction.isEmpty ? "未知" : direction)）")
     }
 
-    private static func alipayBody(_ cells: [String], _ header: [String], _ type: EntryType) -> ParsedRow {
-        let (date, time) = splitDateTime(cell(cells, findColumn(header, "交易创建时间", "付款时间")))
+    private static func alipayBody(_ cells: [String], _ columns: HeaderColumns, _ type: EntryType) -> ParsedRow {
+        let (date, time) = splitDateTime(cell(cells, columns.datetime))
         return ParsedRow(
             type: type,
-            amount: positiveAmount(cell(cells, findColumn(header, "金额"))),
+            amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
             occurredTime: time,
-            note: joinNotes(cell(cells, findColumn(header, "交易对方")),
-                            cell(cells, findColumn(header, "商品名称", "商品说明"))),
+            note: joinNotes(cell(cells, columns.counterpart), cell(cells, columns.goods)),
             categoryName: nil,
-            accountName: optionalCell(cells, findColumn(header, "收/付款方式")),
+            accountName: optionalCell(cells, columns.account),
             memberName: nil,
             skipReason: nil)
     }
 
     // MARK: - 随手记 / 钱迹等通用导出
 
-    private static func parseGenericRow(_ cells: [String], _ header: [String]) -> ParsedRow? {
-        let kindText = cell(cells, findColumn(header, "类型")).trimmingCharacters(in: .whitespaces)
+    private static func parseGenericRow(_ cells: [String], _ columns: HeaderColumns) -> ParsedRow? {
+        let kindText = cell(cells, columns.typeText).trimmingCharacters(in: .whitespaces)
         if kindText.contains("转账") || kindText.contains("不计收支") {
             return skipRow("账户间流转（\(kindText)）")
         }
@@ -459,19 +551,19 @@ enum CSVImportParser {
             type = nil
         }
         guard let type else { return skipRow("未知类型（\(kindText.isEmpty ? "空" : kindText)）") }
-        let rawDate = cell(cells, findColumn(header, "日期"))
-        let foundDatetime = cell(cells, findColumn(header, "记账时间", "交易时间"))
+        let rawDate = cell(cells, columns.occurredOn)
+        let foundDatetime = cell(cells, columns.datetime)
         let datetime = foundDatetime.isEmpty ? rawDate : foundDatetime
         let (date, time) = splitDateTime(datetime)
         return ParsedRow(
             type: type,
-            amount: positiveAmount(cell(cells, findColumn(header, "金额"))),
+            amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
             occurredTime: time,
-            note: cell(cells, findColumn(header, "备注")),
-            categoryName: optionalCell(cells, findColumn(header, "分类")),
-            accountName: optionalCell(cells, findColumn(header, "账户")),
-            memberName: optionalCell(cells, findColumn(header, "成员")),
+            note: cell(cells, columns.note),
+            categoryName: optionalCell(cells, columns.category),
+            accountName: optionalCell(cells, columns.account),
+            memberName: optionalCell(cells, columns.member),
             skipReason: nil)
     }
 

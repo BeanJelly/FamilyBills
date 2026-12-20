@@ -111,6 +111,8 @@ final class ReportModel {
 
     @ObservationIgnored private var loadGate = GenerationGate()
     @ObservationIgnored private var statementGate = GenerationGate()
+    /// 在途分享长图渲染任务：页面退出时取消并清理产物
+    @ObservationIgnored private var shareTask: Task<Void, Never>?
 
     init(year: Int) {
         let upper = max(2000, LedgerDate.currentYear())
@@ -175,12 +177,26 @@ final class ReportModel {
         rebuildDerived()
     }
 
+    /// 视图分享入口：包一层可取消的 Task（页面 onDisappear 时取消）
+    func startShare(_ app: AppModel) {
+        shareTask = Task { await share(app) }
+    }
+
     /// 渲染分享长图 → PNG 写临时目录 → 本地 Sheet 分享
     func share(_ app: AppModel) async {
         guard let report = data, !isSharing else { return }
         isSharing = true
-        defer { isSharing = false }
-        if let url = await ReportCardRenderer.render(report: report, year: year) {
+        defer {
+            isSharing = false
+            shareTask = nil
+        }
+        let url = await ReportCardRenderer.render(report: report, year: year)
+        if Task.isCancelled {
+            // 页面已退出：刚生成的 PNG 立即删掉，不在临时目录残留
+            StorageProtection.removeTemporaryFile(url)
+            return
+        }
+        if let url {
             if let oldURL = sharedFile?.url, oldURL != url {
                 StorageProtection.removeTemporaryFile(oldURL)
             }
@@ -189,6 +205,12 @@ final class ReportModel {
         } else {
             app.toast.show("当前设备无法生成图片")
         }
+    }
+
+    /// 页面退出：取消在途渲染，并把已生成未分享的 PNG 一并清理
+    func cancelShare() {
+        shareTask?.cancel()
+        closeSharedFile()
     }
 
     /// 分享弹层关闭时清理临时 PNG 文件，避免 tmp 残留

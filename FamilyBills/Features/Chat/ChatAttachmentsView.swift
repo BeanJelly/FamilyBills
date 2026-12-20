@@ -45,6 +45,8 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
     @State private var downloaded: [String: URL] = [:]
     @State private var downloadingID: String?
     @State private var downloadError = ""
+    /// 在途下载任务：弹层消失时取消，半途附件不再落盘残留
+    @State private var downloadTask: Task<Void, Never>?
     /// 缩略图与原图都加载失败的附件 id（对应 Web 端 failedImages；此时文件行出现「查看」）
     @State private var failedImageIDs: Set<String> = []
 
@@ -68,6 +70,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         }
         .frame(maxWidth: pureImage ? 230 : 240, alignment: .leading)
         .onDisappear {
+            downloadTask?.cancel()
             for url in downloaded.values {
                 StorageProtection.removeTemporaryFile(url)
             }
@@ -209,7 +212,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             }
         } else {
             Button {
-                Task { await download(file) }
+                downloadTask = Task { await download(file) }
             } label: {
                 Text(downloadingID == file.id ? "下载中" : "下载")
                     .font(.caption2)
@@ -227,16 +230,22 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         guard downloadingID == nil else { return }
         downloadingID = file.id
         downloadError = ""
+        defer { downloadingID = nil }
         do {
             let downloadedFile = try await onDownload(file)
-            downloaded[file.id] = try await downloadedFile.writeToTempInBackground(
+            let url = try await downloadedFile.writeToTempInBackground(
                 prefix: String(file.id.prefix(8)))
+            if Task.isCancelled {
+                // 弹层已关：刚落盘的文件立即清掉，不在临时目录残留
+                StorageProtection.removeTemporaryFile(url)
+                return
+            }
+            downloaded[file.id] = url
         } catch {
             if (error as? APIError)?.isCancelled != true {
                 downloadError = APIError.message(error)
             }
         }
-        downloadingID = nil
     }
 }
 
@@ -593,7 +602,8 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         return files
     }
 
-    /// 任意文件读取：附件最大 20MB，读取放到后台；安全作用域在读完之前一直持有
+    /// 任意文件读取：附件最大 20MB。FileProvider 云端占位文件可能上报 size 0 绕过预检，
+    /// 所以先查一次上报大小，再按同上限分块限读（超过立即中断），双重兜底不把超大文件读进内存
     static func importFile(_ url: URL,
                            onError: (String) -> Void)
         async -> [(data: Data, fileName: String, mimeType: String)] {
@@ -603,11 +613,19 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
                 url.stopAccessingSecurityScopedResource()
             }
         }
+        let reportedSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if reportedSize > ChatStore.maxAttachmentBytes {
+            onError("单个附件须为 1 字节至 20 MB")
+            return []
+        }
         do {
-            let data = try await FileReading.readInBackground(url)
+            let data = try await FileReading.readInBackground(url, maxBytes: ChatStore.maxAttachmentBytes)
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
                 ?? "application/octet-stream"
             return [(data: data, fileName: url.lastPathComponent, mimeType: mime)]
+        } catch is FileReadingError {
+            onError("单个附件须为 1 字节至 20 MB")
+            return []
         } catch {
             onError(readFailure)
             return []

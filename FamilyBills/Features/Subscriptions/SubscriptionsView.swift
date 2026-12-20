@@ -92,17 +92,31 @@ final class SubscriptionsModel {
             let ruleTask = Task { try await app.services.recurring.list() }
             let accountTask = Task { try await app.services.accounts.list() }
             let goalTask = Task { try await app.services.savings.list() }
+            defer {
+                subsTask.cancel()
+                ruleTask.cancel()
+                accountTask.cancel()
+                goalTask.cancel()
+            }
             let overviewValue = try await subsTask.value
-            let rulesValue = (try? await ruleTask.value) ?? []
-            let accountsValue = (try? await accountTask.value) ?? []
-            let goalsValue = (try? await goalTask.value) ?? []
+            // 次要请求失败保留现有数据：nil = 没拿到，不清空上一次的内容
+            let rulesValue = try? await ruleTask.value
+            let accountsValue = try? await accountTask.value
+            let goalsValue = try? await goalTask.value
             guard request == generation else { return }
             overview = overviewValue
             upcoming = Array(overviewValue.items.filter { $0.daysUntil >= 0 }.prefix(8))
-            rules = rulesValue
-            accounts = accountsValue
-            goals = goalsValue.map { goal in
-                GoalBrief(id: goal.id, name: goal.name, targetOn: goal.targetOn)
+            if let rulesValue {
+                rules = rulesValue
+            }
+            if let accountsValue {
+                accounts = accountsValue
+            }
+            if let goalsValue {
+                // 已归档目标不进日历：到期日还挂在日历上会误导
+                goals = goalsValue.filter { !$0.archived }.map { goal in
+                    GoalBrief(id: goal.id, name: goal.name, targetOn: goal.targetOn)
+                }
             }
             rebuildSnapshot()
         } catch {
@@ -206,8 +220,8 @@ final class SubscriptionsModel {
         var deduped: [FinanceCalendarEvent] = []
         for event in events {
             byDate[event.date, default: []].append(event)
-            // 去重键包含金额文本（label 已不含金额），保持「同名事件只列一条」的原语义
-            if seen.insert(event.label + " " + event.amountText).inserted {
+            // 去重键包含日期 + 金额文本：同名同额事件发生在不同天是两条（还款日 5 号和 20 号各一条）
+            if seen.insert(event.date + " " + event.label + " " + event.amountText).inserted {
                 deduped.append(event)
             }
         }
@@ -256,7 +270,8 @@ final class SubscriptionsModel {
         .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.subscriptions.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        // 订阅日历的数据源是周期账单 / 信用卡 / 目标：任一领域变化都重算（.task 裸写只在首挂载跑一次）
+        .task(id: "\(app.revisions.recurring):\(app.revisions.accounts):\(app.revisions.goals)") {
             await model.load(app)
         }
     }

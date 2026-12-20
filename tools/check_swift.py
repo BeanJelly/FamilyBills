@@ -325,7 +325,7 @@ TYPE_HEAD = re.compile(
     re.M,
 )
 FUNC_DECL = re.compile(
-    r"^[ \t]*(?:@\w+(?:\([^)\n]*\))?[ \t]+)*"
+    r"^[ \t]*(?:@\w+(?:\([^)\n]*\))?\s+)*"
     r"(?:(?:private|fileprivate|internal|public|open|static|class|final|override|mutating|nonisolated|dynamic)[ \t]+)*"
     r"func[ \t]+\w+",
     re.M,
@@ -352,13 +352,14 @@ def type_intervals(code: str, isolated_types: dict) -> list:
     intervals, stack, last = [], [], 0
     for idx, ch in enumerate(code):
         if ch == "{":
-            stack.append((idx, code[last:idx]))
+            # 记下入栈时的正文起点：嵌套块会不断覆盖 last，行号必须按各自的 header 起点算
+            stack.append((idx, last, code[last:idx]))
             last = idx + 1
         elif ch == "}":
             last = idx + 1
             if not stack:
                 continue
-            open_pos, header = stack.pop()
+            open_pos, header_start, header = stack.pop()
             m = TYPE_HEAD.search(header)
             if not m:
                 continue
@@ -366,7 +367,8 @@ def type_intervals(code: str, isolated_types: dict) -> list:
             isolated = "@MainActor" in m.group(0)
             if kind == "extension" and not isolated:
                 isolated = bool(isolated_types.get(name))
-            intervals.append((open_pos, idx, isolated, kind, name, header[m.end():], code.count("\n", 0, last + m.start()) + 1))
+            intervals.append((open_pos, idx, isolated, kind, name, header[m.end():],
+                              code.count("\n", 0, header_start + m.start()) + 1))
     return intervals
 
 
@@ -479,9 +481,58 @@ INT_IDENTS = {"dayofmonth"}
 IDENT = re.compile(r"[A-Za-z_]\w*")
 
 
+def _interp_expr_end(src: str, i: int, n: int) -> int:
+    """插值表达式 `\\(` 之后的位置起扫到配对 `)` 的下一位；正确跳过嵌套字符串、嵌套注释与嵌套插值。"""
+    depth = 1
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            cd, i = 1, i + 2
+            while i < n and cd > 0:
+                if src.startswith("/*", i):
+                    cd += 1
+                    i += 2
+                elif src.startswith("*/", i):
+                    cd -= 1
+                    i += 2
+                else:
+                    i += 1
+        else:
+            opened = _string_open(src, i)
+            if opened is not None:
+                quote, hashes, span = opened
+                closing = quote + ("#" * hashes)
+                esc_prefix = "\\" + ("#" * hashes)
+                i += span
+                while i < n and not src.startswith(closing, i):
+                    if src.startswith(esc_prefix + "(", i):
+                        i = _interp_expr_end(src, i + len(esc_prefix) + 1, n)
+                    else:
+                        if src.startswith(esc_prefix, i):
+                            i += len(esc_prefix)  # 转义前缀（\ 或 \#）之后再跳过被转义的字符
+                        i += 1
+                i += len(closing)
+            elif c == "(":
+                depth += 1
+                i += 1
+            elif c == ")":
+                depth -= 1
+                i += 1
+                if depth == 0:
+                    return i
+            else:
+                i += 1
+    return n
+
+
 def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
     """字符串字面量里的插值：[(行号, 起点下标, 终点下标, 表达式)]。起点是 `\\(` 的反斜杠，终点是配对 `)` 的下一位。
-    跳过注释；插值里的括号正常配对（表达式里可以再有括号）。"""
+    跳过注释（含嵌套块注释）；插值里的括号正常配对，且正确跳过表达式里的字符串字面量与注释。"""
     found = []
     i, n = 0, len(src)
     line = 1
@@ -494,26 +545,35 @@ def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
             j = src.find("\n", i)
             i = n if j < 0 else j
         elif src.startswith("/*", i):
-            j = src.find("*/", i + 2)
-            j = n if j < 0 else j + 2
+            cd, j = 1, i + 2
+            while j < n and cd > 0:
+                if src.startswith("/*", j):
+                    cd += 1
+                    j += 2
+                elif src.startswith("*/", j):
+                    cd -= 1
+                    j += 2
+                else:
+                    if src[j] == "\n":
+                        line += 1
+                    j += 1
             line += src.count("\n", i, j)
             i = j
-        elif _string_open(src, i) is not None:
-            quote, hashes, span = _string_open(src, i)
+        else:
+            opened = _string_open(src, i)
+            if opened is None:
+                i += 1
+                continue
+            quote, hashes, span = opened
             closing = quote + ("#" * hashes)
             esc_prefix = "\\" + ("#" * hashes)
             i += span
             while i < n and not src.startswith(closing, i):
                 if src.startswith(esc_prefix + "(", i):
                     start_expr = i + len(esc_prefix) + 1
-                    depth, j = 1, start_expr
-                    while j < n and depth:
-                        if src[j] == "(":
-                            depth += 1
-                        elif src[j] == ")":
-                            depth -= 1
-                        j += 1
+                    j = _interp_expr_end(src, start_expr, n)
                     found.append((line, i, j, src[start_expr:j - 1]))
+                    line += src.count("\n", start_expr, j - 1)
                     i = j
                 elif src.startswith(esc_prefix, i):
                     i += len(esc_prefix)
@@ -526,8 +586,6 @@ def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
                         line += 1
                     i += 1
             i += len(closing)
-        else:
-            i += 1
     return found
 
 
@@ -576,17 +634,20 @@ def check_axis_ticks(code: str, rel: str) -> list[str]:
 
 def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]:
     problems = []
+    code = blank_code(raw)
+    # 禁用 / 劝退写法按「去掉字符串与注释后的代码」核对（注释里提到 Timer、字符串里有感叹号都不算）；
+    # TODO / FIXME 与 Markdown 混入这两类按原文核对（注释与字符串恰恰是它们出现的地方）。
     for pattern, why in FORBIDDEN:
-        if re.search(pattern, raw):
+        haystack = raw if pattern.startswith(r"\b(TODO|FIXME|XXX)\b") else code
+        if re.search(pattern, haystack):
             problems.append(f"{rel}: [ERROR] {why}（匹配 /{pattern}/）")
     for pattern, why in WARN:
-        hits = [m.start() for m in re.finditer(pattern, raw)]
+        hits = [m.start() for m in re.finditer(pattern, code)]
         if hits:
-            line = raw.count("\n", 0, hits[0]) + 1
+            line = code.count("\n", 0, hits[0]) + 1
             problems.append(f"{rel}:{line}: [WARN] {why}（共 {len(hits)} 处）")
     if raw.count("```") or re.search(r"^\s*#{1,6}\s", raw, re.M):
         problems.append(f"{rel}: [ERROR] 文件里疑似混入了 Markdown")
-    code = blank_code(raw)
     problems.extend(check_brackets(rel, code))
     problems.extend(check_string_literal_newlines(rel, raw))
     problems.extend(check_isolation(code, rel, isolated_types))
@@ -602,10 +663,10 @@ def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]
 
 ENUM_TYPES = {
     "EntryType", "AccountType", "EntrySort", "BusinessKind", "RecoveryOrigin", "APIConstants",
-    "HTTPMethod", "EntrySort", "EntryExportFormat", "ImportFormat", "UsageFeature", "QueueError",
+    "HTTPMethod", "EntryExportFormat", "ImportFormat", "UsageFeature", "QueueError",
     "QueuedKind", "RecurringStatus", "BeneficiaryTone", "NoteSegment", "PendingStatus", "ChatSeq",
     "ToastStyle", "SessionPhase", "AppearanceSetting", "AppTab", "Route", "EditorMode",
-    "ReceivableEditorContext", "AppSheet", "ChatConnection", "MoneySign", "AsyncStateView", "Kind",
+    "ReceivableEditorContext", "AppSheet", "ChatConnection", "MoneySign", "Kind",
 }
 
 REQUIRED_TYPES = {

@@ -141,6 +141,9 @@ enum AppSheet: Hashable, Identifiable, Sendable {
 /// 登录过期被登出时，没保存的新建记账表单留下的草稿。
 /// 同一账号重新登录后自动恢复出来；换账号或主动退出登录则丢弃。
 struct ParkedDraft: Hashable, Sendable {
+    /// 草稿归属作用域 "familyId:userId"：同一用户换家庭（或换服务器）后旧草稿不再恢复，
+    /// 避免 Family 1 的草稿恢复进 Family 2 的表单
+    var ownerScope: String
     var ownerUserID: Int?
     var isTransfer: Bool
     var entryType: EntryType
@@ -184,6 +187,9 @@ final class EditorState {
 final class SheetCoordinator {
     private(set) var current: AppSheet?
     @ObservationIgnored private var queue: [AppSheet] = []
+    /// dismiss() / dismissAll() 清掉非空 current 后到 onDismiss 回调之间：
+    /// UIKit 会丢弃关闭动画期间的 present，这里把新请求排队，handleDismissed 再补展示
+    @ObservationIgnored private var isDismissing = false
 
     init() {}
 
@@ -194,7 +200,12 @@ final class SheetCoordinator {
             return
         }
         if current == nil {
-            current = sheet
+            if isDismissing {
+                // 正在关闭旧 Sheet：立即赋值会被 UIKit 丢掉，排进队列等 onDismiss 取出
+                queue.insert(sheet, at: 0)
+            } else {
+                current = sheet
+            }
         } else {
             queue.append(sheet)
         }
@@ -206,6 +217,10 @@ final class SheetCoordinator {
         if current == sheet { return }
         queue.removeAll { $0 == sheet }
         if current == nil {
+            if isDismissing {
+                queue.insert(sheet, at: 0)
+                return
+            }
             current = sheet
             return
         }
@@ -215,11 +230,17 @@ final class SheetCoordinator {
 
     /// 关闭当前
     func dismiss() {
+        if current != nil {
+            isDismissing = true
+        }
         current = nil
     }
 
     /// 清空队列并关闭全部
     func dismissAll() {
+        if current != nil {
+            isDismissing = true
+        }
         queue.removeAll()
         current = nil
     }
@@ -227,6 +248,7 @@ final class SheetCoordinator {
     /// 由根视图 `.sheet(onDismiss:)` 调用：关闭完成后取队列下一个；视图代码不要调用。
     /// 关闭动画期间如果有代码已经打开了新的 Sheet（current 非空），不要把它顶掉
     func handleDismissed() {
+        isDismissing = false
         guard current == nil else { return }
         current = queue.isEmpty ? nil : queue.removeFirst()
     }

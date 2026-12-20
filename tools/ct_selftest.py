@@ -86,6 +86,7 @@ import SwiftUI
             break
         }
         self.testAssign(message, mode: entry.type == .income ? .income : .expense)
+        _ = [note, n2, title, x, amount, theme, ok, bad, page, color, names, badNames]
     }
 
     func testAssign(_ message: ChatMessage, mode: EditorFormType) {
@@ -102,9 +103,6 @@ import SwiftUI
     }
 
     var name = ""
-}
-        _ = [note, n2, title, x, amount, theme, ok, bad, page, color, names, badNames]
-    }
 }
 
 final class ProbeModel {

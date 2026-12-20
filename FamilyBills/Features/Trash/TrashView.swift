@@ -63,6 +63,11 @@ final class TrashModel {
     var total: Int { result?.total ?? 0 }
     var hasMore: Bool { result?.hasMore ?? false }
 
+    /// 任一筛选生效中：筛选状态下的列表不是「全部回收站」，清空按钮隐藏（防误删筛选外的账目）
+    var hasActiveFilter: Bool {
+        typeSentinel != 0 || memberFilter != 0 || deleterFilter != 0
+    }
+
     /// 三个筛选项的组合键：任一变化只触发一次列表重载
     var filterKey: String {
         String(typeSentinel) + ":" + String(memberFilter) + ":" + String(deleterFilter)
@@ -167,8 +172,11 @@ final class TrashModel {
     // MARK: - 恢复
 
     /// 确认弹层之后执行；普通 / 特殊回款分流（同 TrashView.vue 的 restore）
+    /// 统一写互斥：恢复 / 彻底删除 / 清空同时只允许一个在途（并发会让行移除与重载互相踩）
+    var isBusy: Bool { restoringID != nil || purgingID != nil || emptying }
+
     @MainActor func restore(_ app: AppModel, entry: TrashEntry) async {
-        guard restoringID == nil else { return }
+        guard !isBusy else { return }
         let special = entry.businessKind != .normal
         restoringID = entry.id
         defer { restoringID = nil }
@@ -186,7 +194,8 @@ final class TrashModel {
                 selected = nil
                 app.toast.success(response.replayed ? "已确认恢复状态" : "退款已恢复")
                 successTick += 1
-                app.dataChanged(domains: .entriesAndAccounts)
+                // 特殊回款恢复关联退款来源账目与备注标签：receivables / tags 一起广播
+                app.dataChanged(domains: .entriesAccountsReceivablesTags)
                 await load(app)
             } catch {
                 if (error as? APIError)?.isCancelled == true { return }
@@ -212,7 +221,7 @@ final class TrashModel {
         guard let entry = duplicateTarget else { return }
         duplicateTarget = nil
         guard var command = commands[entry.id] else { return }
-        guard restoringID == nil else { return }
+        guard !isBusy else { return }
         command.force = true
         commands[entry.id] = command
         restoringID = entry.id
@@ -237,7 +246,8 @@ final class TrashModel {
             } else {
                 app.toast.show("上次恢复已完成，但这笔账后来又被删除；已刷新当前状态")
             }
-            app.dataChanged(domains: .entriesAndAccounts)
+            // 恢复可能带回原备注的标签：tags 一并广播
+            app.dataChanged(domains: .entriesAccountsTags)
             await load(app)
         } catch {
             let api = error as? APIError
@@ -260,16 +270,18 @@ final class TrashModel {
     // MARK: - 彻底删除 / 清空
 
     @MainActor func purge(_ app: AppModel, entry: TrashEntry) async {
-        guard purgingID == nil else { return }
+        guard !isBusy else { return }
         purgingID = entry.id
         defer { purgingID = nil }
         do {
             try await app.services.entries.purgeEntry(id: entry.id)
             selected = nil
             removeRow(entry.id)
+            // 行已永久删除：挂着的恢复指令一并清掉（requestId 不会再被用到）
+            commands.removeValue(forKey: entry.id)
             app.toast.success("已彻底删除")
             successTick += 1
-            app.dataChanged(domains: .entriesAndAccounts)
+            app.dataChanged(domains: .entriesAccountsTags)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -278,7 +290,9 @@ final class TrashModel {
     }
 
     @MainActor func emptyAll(_ app: AppModel) async {
-        guard !emptying, !rows.isEmpty else { return }
+        // 筛选生效中绝不清空（界面已隐藏按钮，这里再兜底一层）：emptyTrash 清的是整个回收站，
+        // 不是筛选结果，误触会把筛选外的账目一并永久删除
+        guard !isBusy, !rows.isEmpty, !hasActiveFilter else { return }
         emptying = true
         defer { emptying = false }
         do {
@@ -291,7 +305,9 @@ final class TrashModel {
                 app.toast.success("已清空 " + String(outcome.purged) + " 笔")
             }
             successTick += 1
-            app.dataChanged(domains: .entriesAndAccounts)
+            // 清空后全部行都没了：挂着的恢复指令整体作废；tags 一并广播
+            commands.removeAll()
+            app.dataChanged(domains: .entriesAccountsTags)
             await load(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
@@ -432,7 +448,8 @@ final class TrashModel {
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                 Spacer(minLength: 12)
-                if !model.rows.isEmpty {
+                // 任一筛选生效中隐藏「清空回收站」：emptyTrash 清的是整个回收站，不是筛选结果
+                if !model.rows.isEmpty && !model.hasActiveFilter {
                     Button(model.emptying ? "清空中…" : "清空回收站") {
                         showEmptyConfirm = true
                     }
@@ -509,7 +526,8 @@ final class TrashModel {
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
             if model.hasMore {
-                // 自动续拉：行出现即拉下一页；失败后按文案点按重试
+                // 自动续拉：行出现且游标变化时拉下一页（裸 .task 只在行首挂时触发一次，
+                // 同游标重挂不会再拉；失败后按文案点按重试）
                 Button {
                     Task { await model.load(app, more: true) }
                 } label: {
@@ -530,7 +548,7 @@ final class TrashModel {
                 .disabled(model.isLoadingMore || model.isLoading)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
-                .task {
+                .task(id: model.result?.nextCursor ?? "") {
                     await model.load(app, more: true)
                 }
             }

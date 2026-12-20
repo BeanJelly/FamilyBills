@@ -235,6 +235,12 @@ import SwiftUI
                     searchDraft = value
                 }
             }
+            .onChange(of: searchDraft) { _, newValue in
+                // 搜索框的 X / Cancel 不走 onSubmit：草稿被清空而关键词仍生效时立即清除并刷新
+                if newValue.isEmpty && !model.appliedKeyword.isEmpty {
+                    model.clearSearch()
+                }
+            }
     }
 
     // MARK: - 搜索建议（最近 8 条）

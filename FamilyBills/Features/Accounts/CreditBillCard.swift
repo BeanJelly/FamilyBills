@@ -23,10 +23,13 @@ struct CreditBillCard: View {
         bill.daysUntilDue < 0 && bill.outstanding > 0
     }
 
-    /// 还款日倒计时文案：已过 → 提醒逾期；3 天内 → 强调临近
+    /// 还款日倒计时文案：已过且有欠款 → 提醒逾期（已还清不说「已过还款日」）；3 天内 → 强调临近
     private var dueLabel: String {
-        if bill.daysUntilDue < 0 {
+        if bill.daysUntilDue < 0, bill.outstanding > 0 {
             return "已过还款日 " + String(-bill.daysUntilDue) + " 天"
+        }
+        if bill.daysUntilDue < 0 {
+            return "本期已还清"
         }
         if bill.daysUntilDue == 0 {
             return "今天还款日"
@@ -58,8 +61,9 @@ struct CreditBillCard: View {
             }
             LazyVGrid(columns: amountColumns, spacing: 8) {
                 amountCell("本期应还", Money.signed(max(bill.outstanding, 0)), emphasized: true)
+                // 未出账单可能为负（退款 / 多还冲抵）：走 signed，负号在 ¥ 前
                 amountCell("已还 / 账单", "¥" + Money.format(bill.repaid) + " / ¥" + Money.format(bill.billed), emphasized: false)
-                amountCell("未出账单", "¥" + Money.format(bill.unbilled), emphasized: true)
+                amountCell("未出账单", Money.signed(bill.unbilled), emphasized: true)
                 amountCell(bill.balance < 0 ? "当前欠款" : "当前余额",
                            "¥" + Money.format(bill.balance.absolute), emphasized: true)
             }

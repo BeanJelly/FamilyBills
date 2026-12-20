@@ -5,12 +5,21 @@ import SwiftUI
 // 注意：必须用 .placeholder —— .privacy 只对小组件 / 常亮屏生效，普通 App 视图里不产生视觉打码。
 
 private struct PrivacyRedactedModifier: ViewModifier {
-    @Environment(AppModel.self) private var app
+    /// 可选读取：ImageRenderer 导出分享图 / Previews 的环境里没有 AppModel 时取 nil，
+    /// 而不是非可选注入缺失直接崩溃（无 AppModel 即无隐私开关，按关闭处理）
+    @Environment(AppModel.self) private var app: AppModel?
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .redacted(reason: app.settings.privacyOn ? .placeholder : [])
-            .accessibilityHidden(app.settings.privacyOn)
+        if app?.settings.privacyOn == true {
+            // 只在隐私模式开启时叠加打码：不覆写同一视图上已有的 .redacted(reason:) 状态
+            //（例如加载占位 pending 的 placeholder 不被清掉）
+            content
+                .redacted(reason: .placeholder)
+                .accessibilityHidden(true)
+        } else {
+            content
+        }
     }
 }
 

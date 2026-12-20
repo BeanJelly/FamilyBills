@@ -62,11 +62,71 @@ struct MoneyTests {
         #expect(Money.parse("12,34") != Decimal(string: "1234", locale: nil))
     }
 
+    @Test("逗号写法不是合法余额：parseBalanceText 拒绝，绝不静默截断成 12 或 1234")
+    func commaDecimalIsNeverValidBalance() {
+        // 余额框里输入 "12,34"（欧式小数点 / 手滑千分位）：严格校验必须整体拒绝
+        #expect(AccountService.parseBalanceText("12,34") == nil)
+        #expect(AccountService.parseBalanceText("1,234.56") == nil)
+        #expect(AccountService.parseBalanceText("12,340") == nil)
+        // 合法写法不受影响
+        #expect(AccountService.parseBalanceText("12.34") == Decimal(string: "12.34", locale: nil))
+    }
+
+    @Test("compact 先按分四舍五入再去掉尾零")
+    func compactRoundsBeforeTrimming() {
+        // 舍入进位：1.005 → 1.01（不是先截断成 1.0）
+        #expect(Money.compact(d("1.005")) == "1.01")
+        #expect(Money.compact(d("12.30")) == "12.3")
+        #expect(Money.compact(d("12.34")) == "12.34")
+        // 舍入后是 0.00：输出 "0" 而不是 "-0" / 空串
+        #expect(Money.compact(d("0.004")) == "0")
+        #expect(Money.compact(d("-0.004")) == "0")
+        // 整数与小数各一条回归
+        #expect(Money.compact(d("1234.00")) == "1234")
+        #expect(Money.compact(d("-0.50")) == "-0.5")
+    }
+
     @Test("期初余额 / 对账允许 0 与负数")
     func decimalText() {
         #expect(Money.isDecimalText("0"))
         #expect(Money.isDecimalText("-3.5"))
         #expect(!Money.isDecimalText("1.234"))
         #expect(!Money.isDecimalText(""))
+        // 千分位逗号 / 科学计数法 / 字母（含 "nan"）都不是合法十进制文本：Decimal(string:) 会把它们宽松解析进来
+        #expect(!Money.isDecimalText("1,234.56"))
+        #expect(!Money.isDecimalText("1e5"))
+        #expect(!Money.isDecimalText("100abc"))
+        #expect(!Money.isDecimalText("nan"))
+    }
+
+    @Test("signed 的正负以舍入结果为准：-0.004 不显示负号")
+    func signedUsesRoundedSign() {
+        #expect(Money.signed(d("-0.004")) == "¥0.00")
+        #expect(Money.signed(d("-0.005")) == "−¥0.01")
+        #expect(Money.signed(d("-12.5")) == "−¥12.50")
+        #expect(Money.signed(d("12.5")) == "¥12.50")
+    }
+
+    @Test("NaN 按 0 展示，绝不输出 N.aN")
+    func nanRendersAsZero() {
+        let nan = Decimal.nan
+        #expect(Money.format(nan) == "0.00")
+        #expect(Money.signed(nan) == "¥0.00")
+        #expect(Money.plain(nan) == "0.00")
+        #expect(Money.compact(nan) == "0")
+        #expect(Money.format(nan, digits: 4) == "0.0000")
+    }
+
+    @Test("超出 Decimal 乘法上限的大数不输出 N.aN，也不崩")
+    func hugeAmountsDoNotOverflowIntoNaN() {
+        // greatestFiniteMagnitude × 10^scale 会溢出 Decimal 的 96 位尾数：
+        // 旧实现溢出成 NaN 输出 "N.aN"；新实现走字符串拆分兜底（或乘法自动进幂，两条路输出一致）
+        let huge = Decimal.greatestFiniteMagnitude
+        let formatted = Money.format(huge)
+        #expect(!formatted.contains("N"))
+        #expect(formatted.hasSuffix(".00"))
+        #expect(formatted.hasPrefix("79,228,162"))
+        // plain 的整数部分要么是 29 位尾数本体，要么是 ×100 后补两个 0 的 31 位——前者是后者的前缀
+        #expect(Money.plain(huge).hasPrefix("79228162514264337593543950335"))
     }
 }

@@ -27,7 +27,8 @@ struct Features: Codable, Hashable, Sendable {
     let minCookieLedgerWriteProtocol: Int
 }
 
-/// 功能开关仓库：60 秒时间缓存 + 在途请求合并（同 Web 端 fetchFeatures）
+/// 功能开关仓库：60 秒时间缓存 + 在途请求合并（同 Web 端 fetchFeatures）。
+/// invalidate() 递增代数并取消在途请求：换服务器后，旧站的响应不得再写进缓存或清掉新请求的登记
 @MainActor
 @Observable
 final class FeaturesStore {
@@ -36,6 +37,7 @@ final class FeaturesStore {
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private var fetchedAt: Date?
     @ObservationIgnored private var inFlight: Task<Features, Error>?
+    @ObservationIgnored private var generation = 0
 
     init(api: APIClient) { self.api = api }
 
@@ -46,9 +48,17 @@ final class FeaturesStore {
         if let inFlight {
             return try await inFlight.value
         }
+        generation += 1
+        let myGeneration = generation
         let task = Task { () throws -> Features in
-            defer { self.inFlight = nil }
             let value: Features = try await self.api.request(.get, "features")
+            defer {
+                if self.generation == myGeneration {
+                    self.inFlight = nil
+                }
+            }
+            // 期间发生过 invalidate（换服务器 / 管理员改动）：结果只还给发起者，不再发布进缓存
+            guard self.generation == myGeneration else { return value }
             self.current = value
             self.fetchedAt = Date()
             return value
@@ -57,8 +67,11 @@ final class FeaturesStore {
         return try await task.value
     }
 
-    /// 管理员改动系统设置后调用，下次 get 立即重新拉取
+    /// 管理员改动系统设置 / 换服务器后调用，下次 get 立即重新拉取
     func invalidate() {
+        generation += 1
+        inFlight?.cancel()
+        inFlight = nil
         current = nil
         fetchedAt = nil
     }

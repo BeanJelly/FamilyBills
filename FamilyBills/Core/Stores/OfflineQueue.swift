@@ -2,6 +2,51 @@ import Foundation
 
 enum QueuedKind: String, Codable, Hashable, Sendable { case entry, transfer }
 
+/// 离线队列项的作用域：服务器源 + 家庭 + 用户。
+/// 换账号 / 换服务器 / 换家庭都不清队列：只显示与重放「完全同作用域」的项，其余原地保留，
+/// 切回去后恢复并继续同步（互不串账，也不互相挤占 100 条配额）。
+struct OfflineQueueScope: Hashable, Sendable {
+    let serverOrigin: String
+    let familyId: Int
+    let userId: Int
+
+    /// serverOrigin 存入前归一化，保证「同一台服务器」只算一个作用域
+    init(serverOrigin: String, familyId: Int, userId: Int) {
+        self.serverOrigin = OfflineQueueScope.normalizeServerOrigin(serverOrigin)
+        self.familyId = familyId
+        self.userId = userId
+    }
+
+    /// 归一化服务器源：scheme://host[:port][/path]。scheme 与 host 小写、去掉默认端口（80/443）、
+    /// 保留非空 base path——`https://host/a` 与 `https://host/b` 是不同服务器，队列不得混用。
+    static func normalizeServerOrigin(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(), !scheme.isEmpty,
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return trimmed.lowercased()
+        }
+        var origin = scheme + "://" + host
+        if let port = url.port,
+           !((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) {
+            origin += ":" + String(port)
+        }
+        var path = url.path
+        if path.hasSuffix("/") {
+            path = String(path.dropLast())
+        }
+        if !path.isEmpty && path != "/" {
+            origin += path
+        }
+        return origin
+    }
+
+    /// 队列项是否属于这个作用域（serverOrigin / familyId 与入队快照完全一致，用户按 enqueuerId）
+    func contains(_ item: QueuedWrite) -> Bool {
+        serverOrigin == item.serverOrigin && familyId == item.familyId && userId == item.enqueuerId
+    }
+}
+
 struct QueuedWrite: Codable, Identifiable, Hashable, Sendable {
     var id: String { requestId }
     let kind: QueuedKind
@@ -17,11 +62,58 @@ struct QueuedWrite: Codable, Identifiable, Hashable, Sendable {
     let entryType: String?
     let amount: String
     let note: String
+    /// 入队时的服务器源（归一化）；换服务器 / 换账号 / 换家庭后不重放别的作用域的项
+    var serverOrigin: String = ""
+    /// 入队时的家庭 id（同上，防止把账记进另一个家庭）
+    var familyId: Int = 0
+
+    init(kind: QueuedKind, queuedAt: Date, enqueuerId: Int, path: String, body: Data,
+         requestId: String, entryType: String?, amount: String, note: String,
+         serverOrigin: String = "", familyId: Int = 0) {
+        self.kind = kind
+        self.queuedAt = queuedAt
+        self.enqueuerId = enqueuerId
+        self.path = path
+        self.body = body
+        self.requestId = requestId
+        self.entryType = entryType
+        self.amount = amount
+        self.note = note
+        self.serverOrigin = serverOrigin
+        self.familyId = familyId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, queuedAt, enqueuerId, path, body, requestId, entryType, amount, note
+        case serverOrigin, familyId
+    }
+
+    /// 旧版本落盘的 JSON 没有 serverOrigin / familyId（升级前入队的项）：解码补默认值，历史队列不丢。
+    /// encode 仍走合成实现，全字段照写。
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(QueuedKind.self, forKey: .kind)
+        let queuedAt = try container.decode(Date.self, forKey: .queuedAt)
+        let enqueuerId = try container.decode(Int.self, forKey: .enqueuerId)
+        let path = try container.decode(String.self, forKey: .path)
+        let body = try container.decode(Data.self, forKey: .body)
+        let requestId = try container.decode(String.self, forKey: .requestId)
+        let entryType = try container.decodeIfPresent(String.self, forKey: .entryType)
+        let amount = try container.decode(String.self, forKey: .amount)
+        let note = try container.decode(String.self, forKey: .note)
+        let serverOrigin = try container.decodeIfPresent(String.self, forKey: .serverOrigin) ?? ""
+        let familyId = try container.decodeIfPresent(Int.self, forKey: .familyId) ?? 0
+        self.init(kind: kind, queuedAt: queuedAt, enqueuerId: enqueuerId, path: path, body: body,
+                  requestId: requestId, entryType: entryType, amount: amount, note: note,
+                  serverOrigin: serverOrigin, familyId: familyId)
+    }
 }
 
 enum QueueError: LocalizedError, Equatable, Sendable {
     case limitReached
     case storageFailed
+    /// 入队请求本身不合法：requestId 为空或同作用域内重复（requestId 是幂等键，重复会让回滚误删别人的账）
+    case invalidRequest
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +121,8 @@ enum QueueError: LocalizedError, Equatable, Sendable {
             return "待同步离线记账已达上限（\(String(OfflineQueue.maxItems)) 笔），请联网同步后再记。"
         case .storageFailed:
             return "本地存储空间不足，无法暂存离线记账，请清理空间或联网后重试。"
+        case .invalidRequest:
+            return "这笔离线记账无法暂存（请求标识无效），请联网后重试。"
         }
     }
 }
@@ -52,6 +146,8 @@ struct ReplayResult: Hashable, Sendable {
 /// 幂等由后端 requestId 通道保证（账目 UNIQUE(family,created_by,request_id) / transfer_submission 主键），
 /// 重放成功出队、重复重放命中唯一键不重复入账、单项校验失败（4xx）出队进失败卡片人工裁决。
 /// 范围收敛：仅离线「新增」；编辑/删除带乐观锁 version 必然失配，不进队列。
+/// 隔离与保留：队列按 (服务器, 家庭, 用户) 分作用域，登出 / 换服务器 / 换家庭都不清队列，
+/// 只重放当前作用域的项，其余原地保留，切回去后恢复同步。
 @MainActor
 @Observable
 final class OfflineQueue {
@@ -62,6 +158,8 @@ final class OfflineQueue {
     private let send: @MainActor (QueuedWrite) async throws -> Void
     /// 队列文件所在目录；nil = 默认的 Application Support 目录（单元测试指到临时目录，不碰真实队列）
     @ObservationIgnored private let directory: URL?
+    /// 当前作用域提供者（AppModel 注入：api.baseURL + session）；nil = 未配置（单元测试走不区分作用域的旧语义）
+    @ObservationIgnored var scopeProvider: (@MainActor () -> OfflineQueueScope?)?
 
     private(set) var items: [QueuedWrite] = []
     private(set) var failures: [QueuedFailure] = []
@@ -78,49 +176,53 @@ final class OfflineQueue {
         failureCounter = (failures.map { $0.index }.max() ?? -1) + 1
     }
 
-    /// 全部待同步笔数
-    var pendingCount: Int { items.count }
+    /// 当前作用域可见的待同步项（服务器 + 家庭 + 用户完全一致才显示，防止换号后泄露前账号金额与备注）
+    var visibleItems: [QueuedWrite] {
+        guard let provider = scopeProvider else { return items }
+        guard let scope = provider() else { return [] }
+        return items.filter { scope.contains($0) }
+    }
 
-    /// 全部待同步金额合计（只累计 entry 类型；转账不是收支，不计入）
+    /// 当前作用域可见的失败卡（换号后不能查看或误删别的账号的失败记录）
+    var visibleFailures: [QueuedFailure] {
+        guard let provider = scopeProvider else { return failures }
+        guard let scope = provider() else { return [] }
+        return failures.filter { scope.contains($0.item) }
+    }
+
+    /// 当前作用域的待同步笔数
+    var pendingCount: Int { visibleItems.count }
+
+    /// 当前作用域的待同步金额合计（只累计 entry 类型；转账不是收支，不计入）
     var pendingTotal: Decimal {
-        Self.sumEntryAmount(items)
+        Self.sumEntryAmount(visibleItems)
     }
 
-    /// 仅返回归属指定用户的待同步项（防止切换账号后界面暴露前账号的金额与备注）
-    func visibleItems(for userId: Int?) -> [QueuedWrite] {
-        guard let userId else { return [] }
-        return items.filter { $0.enqueuerId == userId }
+    /// 当前作用域是否可立即重放：队列为空，或存在属于当前作用域的项
+    /// （其它作用域的项会被 replay 原地跳过，不再阻塞当前账号 / 家庭 / 服务器的同步）
+    var belongsToCurrent: Bool {
+        guard let provider = scopeProvider else { return true }
+        guard let scope = provider() else { return items.isEmpty }
+        return items.isEmpty || items.contains { scope.contains($0) }
     }
 
-    /// 仅返回归属指定用户的失败卡（防止换账号后查看或误删前账号的失败记录）
-    func visibleFailures(for userId: Int?) -> [QueuedFailure] {
-        guard let userId else { return [] }
-        return failures.filter { $0.item.enqueuerId == userId }
-    }
-
-    func pendingCount(for userId: Int?) -> Int {
-        visibleItems(for: userId).count
-    }
-
-    func pendingTotal(for userId: Int?) -> Decimal {
-        Self.sumEntryAmount(visibleItems(for: userId))
-    }
-
-    /// 入队：超上限抛 QueueError.limitReached；落盘失败回滚内存并抛 QueueError.storageFailed，杜绝静默丢账
+    /// 入队：requestId 必须非空且同作用域内唯一（幂等键；重复会在失败回滚时误删别人的账）；
+    /// 配额按作用域各 100 条（一个账号的滞留项不挤占别的账号）；落盘失败回滚内存并抛
+    /// QueueError.storageFailed，杜绝静默丢账
     func enqueue(_ item: QueuedWrite) throws {
-        guard items.count < OfflineQueue.maxItems else { throw QueueError.limitReached }
+        guard !item.requestId.isEmpty else { throw QueueError.invalidRequest }
+        guard !items.contains(where: { isSameScope($0, item) && $0.requestId == item.requestId }) else {
+            throw QueueError.invalidRequest
+        }
+        let scopeCount = items.filter { isSameScope($0, item) }.count
+        guard scopeCount < OfflineQueue.maxItems else { throw QueueError.limitReached }
         items.append(item)
         do {
             try persistItems()
         } catch {
-            items.removeAll { $0.requestId == item.requestId }
+            items.removeAll { isSameScope($0, item) && $0.requestId == item.requestId }
             throw QueueError.storageFailed
         }
-    }
-
-    /// 队列为空或全部属于当前用户：换账号后不重放（提示换回原账号同步）
-    func belongsToCurrent(userId: Int?) -> Bool {
-        items.isEmpty || items.allSatisfy { $0.enqueuerId == userId }
     }
 
     func dismissFailure(id: String) {
@@ -128,48 +230,19 @@ final class OfflineQueue {
         try? persistFailures()
     }
 
-    /// 串行重放（FIFO）：成功/幂等命中 → 出队；4xx 校验类 → 出队进失败卡片；
-    /// 断网（status 0）/ 401 / 429 / 5xx → 停止保队；重入直接返回空结果。
+    /// 串行重放入口：注入了作用域提供者时仅重放当前作用域的项（其它作用域原地保留）；
+    /// 未注入（单元测试 / 旧调用方）保持全量重放。重入直接返回空结果。
     func replay() async -> ReplayResult {
         if isReplaying { return ReplayResult() }
+        if scopeProvider == nil {
+            isReplaying = true
+            defer { isReplaying = false }
+            return await replayCore(scope: nil)
+        }
+        guard let scope = scopeProvider?() else { return ReplayResult() }
         isReplaying = true
         defer { isReplaying = false }
-        var newFailures: [QueuedFailure] = []
-        var synced = 0
-        var dirtySincePersist = 0
-        while !items.isEmpty {
-            let item = items[0]
-            do {
-                try await send(item)
-                synced += 1
-                removeByRequestIDInMemory(item.requestId)
-                dirtySincePersist += 1
-                // 每 5 笔检查点落盘一次，避免 50 笔重放造成 50 次主线程同步写盘（requestId 幂等保证重复安全）
-                if dirtySincePersist >= 5 {
-                    try? persistItems()
-                    dirtySincePersist = 0
-                }
-            } catch {
-                let status = (error as? APIError)?.status ?? 0
-                if status == 0 { break }
-                let busy = (error as? APIError)?.code == "OPERATION_BUSY"
-                if status == 401 || status == 429 || status >= 500 || busy { break }
-                if failures.count + newFailures.count >= OfflineQueue.maxFailures { break }
-                let message = (error as? APIError)?.message ?? "同步失败"
-                newFailures.append(QueuedFailure(index: failureCounter, item: item, message: message))
-                failureCounter += 1
-                removeByRequestIDInMemory(item.requestId)
-                dirtySincePersist += 1
-            }
-        }
-        if dirtySincePersist > 0 {
-            try? persistItems()
-        }
-        if !newFailures.isEmpty {
-            failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
-            try? persistFailures()
-        }
-        return ReplayResult(synced: synced, failures: newFailures)
+        return await replayCore(scope: scope)
     }
 
     func clear() {
@@ -186,13 +259,91 @@ final class OfflineQueue {
             .reduce(Decimal(0)) { total, item in total + (Money.parse(item.amount) ?? 0) }
     }
 
-    /// 按 requestId 出队（仅改内存，调用方按检查点统一落盘）
-    private func removeByRequestIDInMemory(_ requestId: String) {
-        if requestId.isEmpty {
+    /// 两个队列项是否属于同一作用域（服务器源 + 家庭 + 入队用户）
+    private func isSameScope(_ lhs: QueuedWrite, _ rhs: QueuedWrite) -> Bool {
+        lhs.serverOrigin == rhs.serverOrigin && lhs.familyId == rhs.familyId
+            && lhs.enqueuerId == rhs.enqueuerId
+    }
+
+    /// 串行重放核心（FIFO）：scope 为 nil 时不区分作用域（未配置提供者的旧语义）。
+    /// 成功/幂等命中 → 出队；4xx 校验类 → 出队进失败卡片；断网（status 0）/ 401 / 429 / 5xx → 停止保队；
+    /// 其它作用域的项原地跳过（不重放不删除，换回去再同步）；重放途中当前作用域被切换立即中止，
+    /// 在途的项留在队列（requestId 幂等保证下次重放安全）。
+    private func replayCore(scope: OfflineQueueScope?) async -> ReplayResult {
+        var newFailures: [QueuedFailure] = []
+        var synced = 0
+        var dirtySincePersist = 0
+        func matches(_ item: QueuedWrite) -> Bool {
+            guard let scope else { return true }
+            return scope.contains(item)
+        }
+        // index 只在「跳过别的作用域的项」时前进；处理过的项被移除后，下一项补到当前位置。
+        // 跳过分支恒定前进，处理分支恒定移除，循环必然收敛
+        var index = 0
+        while index < items.count {
+            let item = items[index]
+            if !matches(item) {
+                index += 1
+                continue
+            }
+            do {
+                try await send(item)
+                // 重放途中登出 / 换服务器 / 换家庭：立即中止，成功与否都不再动这份作用域的队列
+                if scopeProvider?() != scope { break }
+                synced += 1
+                removeMatched(item, scope: scope)
+                dirtySincePersist += 1
+                // 每 5 笔检查点落盘一次，避免 50 笔重放造成 50 次主线程同步写盘（requestId 幂等保证重复安全）
+                if dirtySincePersist >= 5 {
+                    try? persistItems()
+                    dirtySincePersist = 0
+                }
+            } catch {
+                // 请求发出去了才发现作用域被切换：同样立即中止，失败卡留给下次回原作用域再生成
+                if scopeProvider?() != scope { break }
+                let status = (error as? APIError)?.status ?? 0
+                if status == 0 { break }
+                let busy = (error as? APIError)?.code == "OPERATION_BUSY"
+                // 408 请求超时与断网 / 401 / 429 / 5xx 同属瞬时故障：停止保队，下次联网再重放
+                if status == 401 || status == 408 || status == 429 || status >= 500 || busy { break }
+                if failures.count + newFailures.count >= OfflineQueue.maxFailures {
+                    // 失败卡片已满：把最旧的一张轮换出去继续重放，而不是停下——
+                    // 否则一张旧失败卡就能永久堵死整个离线队列（队头阻塞）
+                    if !failures.isEmpty {
+                        failures.removeLast()
+                    } else {
+                        newFailures.removeLast()
+                    }
+                }
+                let message = (error as? APIError)?.message ?? "同步失败"
+                newFailures.append(QueuedFailure(index: failureCounter, item: item, message: message))
+                failureCounter += 1
+                removeMatched(item, scope: scope)
+                dirtySincePersist += 1
+            }
+        }
+        if dirtySincePersist > 0 {
+            try? persistItems()
+        }
+        if !newFailures.isEmpty {
+            failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
+            try? persistFailures()
+        }
+        return ReplayResult(synced: synced, failures: newFailures)
+    }
+
+    /// 按 requestId 出队（仅改内存，调用方按检查点统一落盘）；空 requestId 兜底移除队首。
+    /// 有作用域时只移除「同 requestId 且同作用域」的项，绝不会碰别的作用域的账
+    private func removeMatched(_ item: QueuedWrite, scope: OfflineQueueScope?) {
+        if item.requestId.isEmpty {
             if !items.isEmpty { items.removeFirst() }
             return
         }
-        items.removeAll { $0.requestId == requestId }
+        if let scope {
+            items.removeAll { $0.requestId == item.requestId && scope.contains($0) }
+        } else {
+            items.removeAll { $0.requestId == item.requestId }
+        }
     }
 
     private static var defaultDirectory: URL {
@@ -210,14 +361,24 @@ final class OfflineQueue {
     }
 
     private static func readItems(from url: URL) -> [QueuedWrite] {
-        guard let data = try? Data(contentsOf: url),
-              let loaded = try? APIJSON.decoder.decode([QueuedWrite].self, from: data) else { return [] }
-        return loaded
+        readDecodable([QueuedWrite].self, from: url) ?? []
     }
 
     private static func readFailures(from url: URL) -> [QueuedFailure] {
-        guard let data = try? Data(contentsOf: url),
-              let loaded = try? APIJSON.decoder.decode([QueuedFailure].self, from: data) else { return [] }
+        readDecodable([QueuedFailure].self, from: url) ?? []
+    }
+
+    /// 读盘 + 解码；文件存在但解码失败（非空数据）时先把原文件备份成 .corrupt 再返回 nil，
+    /// 下一次持久化才不会悄悄覆盖掉还没同步出去的数据
+    private static func readDecodable<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let loaded = try? APIJSON.decoder.decode(T.self, from: data) else {
+            guard !data.isEmpty else { return nil }
+            let backup = url.appendingPathExtension("corrupt")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: url, to: backup)
+            return nil
+        }
         return loaded
     }
 

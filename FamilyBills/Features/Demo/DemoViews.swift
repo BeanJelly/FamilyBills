@@ -36,6 +36,57 @@ private struct DemoDayGroup: Identifiable {
     }
 }
 
+/// 示例模式「我的」页：只读说明 + 退出入口。
+/// 绝不挂真实 SettingsHomeView——它会发真实 API 请求、暴露真实账号信息，还允许改真实数据。
+@MainActor struct DemoSettingsView: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.spacing) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Theme.primary)
+                    Text("这是示例模式")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Theme.textHeading)
+                    Text("示例模式下看不到账号与家庭设置。这里展示的账目都是编出来的演示数据，不会写入你的真实账本。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface()
+                Button {
+                    app.exitDemo()
+                } label: {
+                    Label("退出示例", systemImage: "xmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                Text("退出后回到你的真实账本，示例数据不会留下任何痕迹。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .contentMargins(.bottom, 96, for: .scrollContent)
+        .navigationTitle("我的")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .top) {
+            DemoExitPill()
+                .padding(.vertical, 6)
+        }
+    }
+}
+
 /// 示例账单页：汇总（本月支出 / 收入 / 结余 / 预算提示）+ 按天分组的只读列表
 @MainActor struct DemoLedgerView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 32
@@ -324,7 +375,8 @@ private struct DemoDayGroup: Identifiable {
                             .foregroundStyle(item.delta > 0 ? Theme.danger : Theme.income)
                     }
                     if index == 0 {
-                        StatusChip("已用 108%", background: Theme.dangerBackground, foreground: Theme.danger)
+                        StatusChip("已用 " + String(DemoData.budgetSpentPercent) + "%",
+                                   background: Theme.dangerBackground, foreground: Theme.danger)
                     }
                 }
             }
@@ -336,15 +388,21 @@ private struct DemoDayGroup: Identifiable {
 
     private var memberCard: some View {
         let totals = DemoData.totals
+        let members = DemoData.memberTotals
         return PanelCard(title: "谁付的钱", caption: "按收付款人统计", content: {
                 VStack(alignment: .leading, spacing: 0) {
-                    memberRow(name: "小林", tone: .owner, income: "收入 ¥9,059.00", expense: "支出 ¥422.90")
-                        .overlay(alignment: .bottom) {
+                    // 收支直接从 entries 按收付款人聚合：与列表逐笔金额永远一致
+                    ForEach(Array(members.enumerated()), id: \.element.name) { index, member in
+                        memberRow(name: member.name,
+                                  tone: index == 0 ? .owner : .partner,
+                                  income: "收入 ¥" + Money.format(member.income),
+                                  expense: "支出 ¥" + Money.format(member.expense))
+                        if index < members.count - 1 {
                             Rectangle()
                                 .fill(Theme.borderLight)
                                 .frame(height: 1)
                         }
-                    memberRow(name: "小夏", tone: .partner, income: "收入 ¥0.00", expense: "支出 ¥476.50")
+                    }
                     Text("支出 " + Money.format(totals.expense) + " · " + String(totals.count)
                         + " 笔——每一笔都能在示例账本里翻到。").privacyRedacted()
                         .font(.caption)

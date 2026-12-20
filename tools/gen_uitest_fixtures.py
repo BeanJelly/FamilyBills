@@ -190,18 +190,8 @@ def collect():
                                 continue
                             m += 1
                             continue
-                        if kind == "enum" and tk.kind == "kw" and tk.text == "case":
-                            m += 1
-                            while m < close and tokens[m].kind == "id":
-                                raw = None
-                                if m + 2 < close and tokens[m + 1].text == "=" and tokens[m + 2].kind == "str":
-                                    raw, m = tokens[m + 2].text[1:-1], m + 2
-                                info.cases.append((tokens[m].text, raw))
-                                if m + 1 < close and tokens[m + 1].text == ",":
-                                    m += 2
-                                    continue
-                                break
-                            continue
+                        # 枚举的 case 在上面 kind == "enum" 分支已经整块处理过（那里 continue 了），
+                        # 走到这里的一定是 struct / class，只看字段
                         if tk.kind == "kw" and tk.text in ("let", "var") and not skip_static(tokens, m):
                             if m + 1 < close and tokens[m + 1].kind == "id":
                                 fname, p = tokens[m + 1].text, m + 2
@@ -399,12 +389,14 @@ def month_entries(offset):
         expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"]
         if expense_pool:
             src = rng.choice(expense_pool)
-            items.append(make_entry(first + datetime.timedelta(days=16), REFUND_CAT, round(float(src["amount"]) * 0.6, 2),
+            refund_day = min(first + datetime.timedelta(days=16), last)
+            items.append(make_entry(refund_day, REFUND_CAT, round(float(src["amount"]) * 0.6, 2),
                                     None, None, "尺码不合适，退货退款 #退货", kind="REFUND", source_id=src["id"]))
         expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"]
         if expense_pool:
             src = rng.choice(expense_pool)
-            items.append(make_entry(first + datetime.timedelta(days=20), CAT_BY_NAME["工资"], 320.5, MEMBERS[1], ACCOUNTS[1],
+            reimburse_day = min(first + datetime.timedelta(days=20), last)
+            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], 320.5, MEMBERS[1], ACCOUNTS[1],
                                     "出差报销到账", kind="REIMBURSEMENT", source_id=src["id"]))
     items.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
     _month_cache[offset] = items
@@ -681,12 +673,14 @@ def accounts_full():
 
 
 def credit_bills():
+    # dueDate 与 dueDay=28 对齐（本月 28 号），daysUntilDue 按今天实算
+    due = month_first(0) + datetime.timedelta(days=27)
     return [{
         "accountId": 4, "name": "信用卡", "icon": "credit-card", "statementDay": 10, "dueDay": 28,
         "statementDate": dstr(month_first(-1) + datetime.timedelta(days=9)),
         "periodStart": dstr(month_first(-2) + datetime.timedelta(days=10)),
-        "dueDate": dstr(month_first(0) + datetime.timedelta(days=7)),
-        "daysUntilDue": 7, "billed": "3152.60", "repaid": "1000.00", "outstanding": "2152.60",
+        "dueDate": dstr(due),
+        "daysUntilDue": (due - TODAY).days, "billed": "3152.60", "repaid": "1000.00", "outstanding": "2152.60",
         "unbilled": "860.12", "balance": "-2156.44",
     }]
 
@@ -884,10 +878,15 @@ def chat():
 
 
 def admin_fixtures():
+    # restoreDrillLast 是「JSON 字符串」（内容是 RestoreDrill），不是裸日期
+    drill_day = TODAY - datetime.timedelta(days=4)
+    restore_drill = json.dumps({
+        "date": drill_day.strftime("%Y%m%d"), "status": "ok", "entries": 312, "error": None,
+    }, separators=(",", ":"))
     settings = {
         "registrationOpen": True, "familyMaxMembers": 6, "inviteCode": None, "weeklyReportEnabled": True,
         "dueReminderEnabled": True, "automationEnabled": True, "backupLastDailyAt": iso(TODAY - datetime.timedelta(days=1), 4, 35),
-        "restoreDrillLast": iso(TODAY - datetime.timedelta(days=4), 4, 40),
+        "restoreDrillLast": restore_drill,
     }
     overview = {
         "families": 1, "users": 2, "entries": 312, "entriesLast30d": 96, "chatMessages": 128, "chatAttachments": 14,
@@ -1069,13 +1068,14 @@ ROUTE_TYPES = {
     ("trash", "entries"): "TrashPage", ("subscriptions", "overview"): "SubscriptionsOverview",
     ("admin", "settings"): "AdminSettings", ("admin", "overview"): "UsageOverview", ("chat", "state"): "ChatState",
     ("chat", "messages"): "ChatPage", ("chat", "attachments", "config"): "ChatAttachmentConfig",
-    ("transfers",): "TransferPage",
+    ("transfers",): "TransferPage", ("invitations", ":s"): "InvitationPreview",
 }
 LIST_ROUTE_TYPES = {
     ("categories",): "Category", ("statements",): "StatementRow", ("accounts",): "Account", ("transfers", "items"): None,
     ("recurring",): "Recurring", ("goals",): "SavingsGoal", ("accounts", "credit-bills"): "CreditBill",
     ("tags",): "TagOption", ("webauthn", "credentials"): "PasskeyCredential", ("tokens",): "TokenRow",
     ("admin", "usage"): "FeatureUsageRow",
+    ("accounts", "options"): "AccountOption", ("entries", ":n", "attachments"): "EntryAttachment",
 }
 
 
@@ -1140,9 +1140,12 @@ def validate_all(routes, types):
             for i, item in enumerate(value):
                 check_field(owner, Field(str(i), inner, None), item, f"{where}[{i}]")
             return
-        if typ in ("Int", "Int64", "Double", "CGFloat"):
+        if typ in ("Int", "Int64"):
             if not isinstance(value, int) or isinstance(value, bool):
                 problems.append(f"{where}: 应为整数，实际 {value!r}")
+        elif typ in ("Double", "CGFloat"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                problems.append(f"{where}: 应为数字，实际 {value!r}")
         elif typ == "Bool":
             if not isinstance(value, bool):
                 problems.append(f"{where}: 应为布尔，实际 {value!r}")

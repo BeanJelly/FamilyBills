@@ -15,7 +15,10 @@ import SwiftUI
     }
 
     var body: some View {
-        let letter = name.isEmpty ? "?" : String(name.prefix(1))
+        // 先去空白再取首字：纯空白名（空格 / 换行）直接取 prefix(1) 会渲染出看不见的空白字，
+        // 与空名一样回退 "?"；accessibilityLabel 同口径
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letter = trimmed.isEmpty ? "?" : String(trimmed.prefix(1))
         ZStack {
             Circle()
                 .fill(tone.color)
@@ -31,6 +34,6 @@ import SwiftUI
     }
 
     private var label: String {
-        name.isEmpty ? "未知成员" : name
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知成员" : name
     }
 }

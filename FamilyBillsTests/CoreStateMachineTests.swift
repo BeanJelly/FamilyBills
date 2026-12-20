@@ -57,6 +57,30 @@ private func makeStateTestSession(userID: Int = 1, familyID: Int = 10) -> Sessio
     )
 }
 
+/// 每个用例独立的临时目录 + UserDefaults suite：AppModel 的会话 / 快速记账 / 离线缓存
+/// 不再共用 Application Support 与 UserDefaults.standard，避免并行 / 重复运行互相污染。
+@MainActor
+private func makeIsolatedApp() -> (app: AppModel, directory: URL, suite: String) {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("fb-state-test-" + UUID().uuidString, isDirectory: true)
+    let suite = "fb-state-test-" + UUID().uuidString
+    let app = AppModel(
+        offlineCache: OfflineCache(directory: directory.appendingPathComponent("cache", isDirectory: true)),
+        sessionDirectory: directory.appendingPathComponent("session", isDirectory: true),
+        quickEntryDirectory: directory.appendingPathComponent("quick-entry", isDirectory: true),
+        quickEntryLegacyDefaults: UserDefaults(suiteName: suite)
+    )
+    return (app, directory, suite)
+}
+
+/// 配合 defer 调用：清会话、删临时目录与 UserDefaults suite
+@MainActor
+private func cleanupIsolatedApp(_ app: AppModel, directory: URL, suite: String) {
+    app.session.clear()
+    UserDefaults().removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: directory)
+}
+
 /// LedgerModel 状态机测试（查询键、草稿校验、筛选复位、批量选择与预算口径）
 @Suite("LedgerModel 状态机")
 @MainActor
@@ -101,8 +125,8 @@ struct LedgerModelStateMachineTests {
 
     @Test("日期与金额区间草稿校验：拦截非法格式与倒挂范围，整月一致不计入筛选")
     func draftValidationGuards() {
-        let app = AppModel()
-        defer { app.session.clear() }
+        let (app, directory, suite) = makeIsolatedApp()
+        defer { cleanupIsolatedApp(app, directory: directory, suite: suite) }
         let model = LedgerModel()
         model.month = "2026-06"
 
@@ -185,11 +209,15 @@ struct StatisticsModelStateMachineTests {
         model.period = LedgerDate.currentMonth()
         #expect(!model.canShift(1))
 
-        // 年模式切换至当前年，月份若超过当前月应收敛到当前月
+        // 年模式切换至当前年：年份必须真正更新；月份超过当前月才收敛到当前月
+        // （12 月里跑也不会变成恒真的无效断言——年份前缀是硬校验）
         model.mode = .year
         model.period = "2024-12"
-        model.setYear(LedgerDate.currentYear())
-        #expect(model.period <= LedgerDate.currentMonth())
+        let currentYear = LedgerDate.currentYear()
+        let currentMonth = LedgerDate.currentMonth()
+        model.setYear(currentYear)
+        #expect(model.period.hasPrefix(String(currentYear)))
+        #expect(model.period <= currentMonth)
     }
 
     @Test("rebuildDerived / rebuildStructureSeries / rebuildHeatGrid 派生计算准确")
@@ -303,8 +331,8 @@ struct StatisticsModelStateMachineTests {
 @Suite("EntryEditorModel 与 SheetCoordinator 状态机", .serialized)
 @MainActor
 struct EntryEditorAndSheetTests {
-    private func makeConfiguredApp() -> AppModel {
-        let app = AppModel()
+    private func makeConfiguredApp() -> (app: AppModel, directory: URL, suite: String) {
+        let (app, directory, suite) = makeIsolatedApp()
         app.session.clear()
         app.session.setSession(makeStateTestSession(userID: 1, familyID: 10))
         app.session.setCategories([
@@ -312,13 +340,13 @@ struct EntryEditorAndSheetTests {
             Category(id: 2, type: .expense, name: "交通", icon: "car", color: "#5f89b7", sortOrder: 2, familyId: 10),
             Category(id: 101, type: .income, name: "工资", icon: "wallet", color: "#4f9a74", sortOrder: 1, familyId: 10),
         ])
-        return app
+        return (app, directory, suite)
     }
 
     @Test("表单初始化、脏检查、类型切换约束、算式折算与本地校验")
     func editorValidationAndTypeSwitch() async {
-        let app = makeConfiguredApp()
-        defer { app.session.clear() }
+        let (app, directory, suite) = makeConfiguredApp()
+        defer { cleanupIsolatedApp(app, directory: directory, suite: suite) }
 
         let editor = EntryEditorModel(mode: .newEntry, app: app)
         #expect(editor.title == "记下这一笔")
@@ -377,8 +405,8 @@ struct EntryEditorAndSheetTests {
 
     @Test("401 登录过期暂存草稿与同账号重登恢复、识别结果与模板回填")
     func parkedDraftTemplateAndRecognitionFill() {
-        let app = makeConfiguredApp()
-        defer { app.session.clear() }
+        let (app, directory, suite) = makeConfiguredApp()
+        defer { cleanupIsolatedApp(app, directory: directory, suite: suite) }
 
         let editor = EntryEditorModel(mode: .newEntry, app: app)
         editor.applyTemplate(RecentTemplate(
@@ -452,5 +480,114 @@ struct EntryEditorAndSheetTests {
         coordinator.dismissAll()
         coordinator.handleDismissed()
         #expect(coordinator.current == nil)
+    }
+}
+
+/// 深链入口与纯函数边界（join token 严格校验、report 年份收敛、算式 / 序号 / 标签 / 解码容错）
+@Suite("深链入口与纯函数边界", .serialized)
+@MainActor
+struct AppModelDeepLinkAndBoundaryTests {
+    @Test("join 深链：恰好 43 位 base64url 放行，尾随换行 / 越界长度 / 非法字符一律拒绝")
+    func joinTokenStrictValidation() async throws {
+        let (app, directory, suite) = makeIsolatedApp()
+        defer { cleanupIsolatedApp(app, directory: directory, suite: suite) }
+        // 指向不可达回环端口，避免单测向真实服务器发 GET /auth/me
+        app.updateServerURL("http://127.0.0.1:1")
+        await app.bootstrap()
+        #expect(app.router.pendingJoinToken == nil)
+
+        func joinURL(_ token: String) -> URL? {
+            var components = URLComponents(string: "familybills://join")
+            components?.path = "/" + token
+            return components?.url
+        }
+
+        // 短 token / ".." / 长 token / 不在 base64url 字母表的 "+"：全拒绝
+        app.handleURL(try #require(joinURL(String(repeating: "a", count: 42))))
+        #expect(app.router.pendingJoinToken == nil)
+        app.handleURL(try #require(joinURL("..")))
+        #expect(app.router.pendingJoinToken == nil)
+        app.handleURL(try #require(joinURL(String(repeating: "a", count: 44))))
+        #expect(app.router.pendingJoinToken == nil)
+        app.handleURL(try #require(joinURL(String(repeating: "+", count: 43))))
+        #expect(app.router.pendingJoinToken == nil)
+
+        // 恰好 43 位：放行（未登录时进 pendingJoinToken，登录页直达邀请页）
+        let valid = String(repeating: "a", count: 43)
+        app.handleURL(try #require(joinURL(valid)))
+        #expect(app.router.pendingJoinToken == valid)
+
+        // 尾随换行（ICU 正则的 $ 允许 "43位+\\n" 绕过）：token 实为 44 个字符，必须拒绝且不覆盖已暂存的
+        app.handleURL(try #require(joinURL(valid + "\n")))
+        #expect(app.router.pendingJoinToken == valid)
+        app.router.pendingJoinToken = nil
+    }
+
+    @Test("report 深链：年份越界或缺参回退当前年，正常年份照用")
+    func reportYearBounds() async throws {
+        let (app, directory, suite) = makeIsolatedApp()
+        defer { cleanupIsolatedApp(app, directory: directory, suite: suite) }
+        // 指向不可达回环端口，避免单测向真实服务器发 GET /auth/me
+        app.updateServerURL("http://127.0.0.1:1")
+        await app.bootstrap()
+        app.session.setSession(makeStateTestSession(userID: 1, familyID: 10))
+
+        let currentYear = LedgerDate.currentYear()
+        app.handleURL(try #require(URL(string: "familybills://report/1999")))
+        #expect(app.router.selectedTab == .statistics)
+        #expect(app.router.paths[.statistics]?.last == .report(year: 1999))
+
+        // 99999 / 1899 / 缺年份参数：收敛到当前年，不渲染荒诞年报
+        app.handleURL(try #require(URL(string: "familybills://report/99999")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))
+        app.handleURL(try #require(URL(string: "familybills://report/1899")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))
+        app.handleURL(try #require(URL(string: "familybills://report")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))
+    }
+
+    @Test("ArithmeticEvaluator 边界：负号开头 / 结果非正 / 连续运算符 / 长度上限")
+    func arithmeticEvaluatorBoundaries() {
+        #expect(ArithmeticEvaluator.evaluate("-5+10") == nil) // 首位必须是数字
+        #expect(ArithmeticEvaluator.evaluate("5-5") == nil) // 结果必须大于 0
+        #expect(ArithmeticEvaluator.evaluate("10++5") == nil) // 运算符必须夹在数字之间
+        #expect(ArithmeticEvaluator.evaluate("1+1+1+1") == "4.00")
+        // 长度上限 128：128 字符以内照常求值，129 起拒绝
+        let longValid = String(repeating: "1+", count: 63) + "12" // 恰好 128 字符
+        #expect(longValid.count == ArithmeticEvaluator.maxExpressionLength)
+        #expect(ArithmeticEvaluator.evaluate(longValid) == "75.00")
+        let tooLong = String(repeating: "1+", count: 64) + "2" // 129 字符
+        #expect(ArithmeticEvaluator.evaluate(tooLong) == nil)
+    }
+
+    @Test("ChatSeq.compare 去前导零按数值比较，max 返回原写法")
+    func chatSeqCompareStripsLeadingZeros() {
+        // "01" 若按位数或字典序比较会误判大于 "9"
+        #expect(ChatSeq.compare("01", "9") == -1)
+        #expect(ChatSeq.compare("9", "01") == 1)
+        #expect(ChatSeq.compare("007", "7") == 0)
+        #expect(ChatSeq.compare("0010", "9") == 1)
+        #expect(ChatSeq.compare("12", "9") == 1)
+        #expect(ChatSeq.max("01", "9") == "9")
+        #expect(ChatSeq.max("0012", "9") == "0012")
+    }
+
+    @Test("Hashtags.segments 对重复标签给出互不相同的段 id（ForEach 身份不碰撞）")
+    func hashtagSegmentsHaveUniqueIDs() {
+        let segments = Hashtags.segments("#a #b #a")
+        let tags = segments.filter { $0.kind == .tag }.map(\.value)
+        #expect(tags == ["a", "b", "a"])
+        #expect(segments.filter { $0.kind == .text }.count == 2)
+        #expect(Set(segments.map(\.id)).count == segments.count)
+    }
+
+    @Test("RecoveryOrigin 解码：已知原值照常映射，未知 / 空值容错为 unknown")
+    func recoveryOriginTolerantDecoding() throws {
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(RecoveryOrigin.self, from: Data("\"NEW\"".utf8)) == .new)
+        #expect(try decoder.decode(RecoveryOrigin.self, from: Data("\"LINKED_INCOME\"".utf8)) == .linkedIncome)
+        // 服务端未来新增来源 / 脏数据：整条记录不能解码失败
+        #expect(try decoder.decode(RecoveryOrigin.self, from: Data("\"SOMETHING_NEW\"".utf8)) == .unknown)
+        #expect(try decoder.decode(RecoveryOrigin.self, from: Data("\"\"".utf8)) == .unknown)
     }
 }

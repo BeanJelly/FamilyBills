@@ -62,9 +62,10 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
-        .contextMenu {
-            LedgerEntryContextMenu(entry: entry, onViewDetail: onTap)
-        }
+        // 管理模式下长按不弹菜单：点按即切换选中，「查看详情」误触会破坏选中集
+        .contextMenu(isManageMode
+            ? nil
+            : ContextMenu { LedgerEntryContextMenu(entry: entry, onViewDetail: onTap) })
         .listRowBackground(sectionPiece)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden)
@@ -107,9 +108,9 @@ import SwiftUI
         }
         .buttonStyle(.plain)
         .foregroundColor(Theme.text)
-        .contextMenu {
-            LedgerEntryContextMenu(entry: entry, onViewDetail: onTap)
-        }
+        .contextMenu(isManageMode
+            ? nil
+            : ContextMenu { LedgerEntryContextMenu(entry: entry, onViewDetail: onTap) })
         .padding(.horizontal, 14)
         .cardSurface()
         .listRowSeparator(.hidden)
@@ -194,10 +195,13 @@ import SwiftUI
                 .listRowSeparator(.hidden)
                 .listRowInsets(rowInsets)
             } else {
-                // 末尾哨兵行：出现 / 已加载数变化时取下一页
+                // 末尾哨兵行：身份 = 已加载数 + 页码（同一数量的不同页互不误触发）；
+                // 任务真正运行前再确认还没到服务端末尾（状态可能在行出现后已变化）
+                let sentinelKey = String(model.items.count) + ":" + String(model.current?.page ?? 0)
                 Color.clear
                     .frame(height: 1)
-                    .task(id: model.items.count) {
+                    .task(id: sentinelKey) {
+                        guard model.hasNext else { return }
                         await model.load(app, more: true)
                     }
                     .listRowSeparator(.hidden)

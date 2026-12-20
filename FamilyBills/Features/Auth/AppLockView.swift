@@ -1,7 +1,8 @@
 import SwiftUI
 
 // 任务 A7 · 应用锁遮罩（docs/01c-CONTRACT-APP.md §4「应用锁」）
-// 不透明整屏覆盖：出现时自动尝试一次系统验证，失败保持锁定，只提供手动解锁按钮，无任何绕过入口。
+// 不透明整屏覆盖：锁定态出现时由 AppModel 统一发起一次自动验证（didBecomeActive / bootstrap），
+// 失败保持锁定，只提供手动解锁按钮，无任何绕过入口。视图自身不再触发验证，避免多处挂载时重复弹窗。
 
 @MainActor struct AppLockView: View {
     @Environment(AppModel.self) private var app
@@ -41,13 +42,6 @@ import SwiftUI
                 .padding(.top, 6)
             }
             .padding(.horizontal, 24)
-        }
-        .task {
-            // 进入后台时也会切到上锁态：那时系统验证弹不出来，不白试一次；
-            // 回到前台后由 AppModel.didBecomeActive() 触发验证
-            if PrivacyShield.isForegroundActive() {
-                await app.unlock()
-            }
         }
     }
 }

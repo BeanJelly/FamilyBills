@@ -20,6 +20,8 @@ final class ReviewModel {
     var successTick = 0
     var errorTick = 0
     private(set) var hasAttemptedLoad = false
+    /// 体检请求在途：被取消（快速切月 / 刷新）时视图据此区分「还在算」与「没算出来」，不再永久骨架
+    private(set) var isLoadingHealth = false
 
     @ObservationIgnored private var gate = GenerationGate()
     @ObservationIgnored private var healthGate = GenerationGate()
@@ -125,11 +127,6 @@ final class ReviewModel {
             if let healthTask {
                 await healthTask.value
             }
-            if regenerate && pendingReloadAfterRegenerate {
-                pendingReloadAfterRegenerate = false
-                isRegenerating = false
-                await load(app, regenerate: false, forceHealth: true)
-            }
         } catch {
             guard gate.isCurrent(request) else { return }
             if loadedMonth != targetMonth {
@@ -143,12 +140,25 @@ final class ReviewModel {
                 loadError = APIError.message(error)
             }
         }
+        // 生成期间外部数据变了：无论本轮成功或失败（除被取消 / 被更新请求取代），都补一次普通刷新，
+        // 暂存标志必须消费掉，不然一直挂着
+        if regenerate, pendingReloadAfterRegenerate, gate.isCurrent(request), !Task.isCancelled {
+            pendingReloadAfterRegenerate = false
+            isRegenerating = false
+            await load(app, regenerate: false, forceHealth: true)
+        }
     }
 
     private func loadHealth(_ app: AppModel, force: Bool) async {
         if !force, health != nil { return }
         let token = healthGate.next()
+        isLoadingHealth = true
         healthError = ""
+        defer {
+            if healthGate.isCurrent(token) {
+                isLoadingHealth = false
+            }
+        }
         do {
             let report = try await app.services.statistics.healthCheck()
             guard healthGate.isCurrent(token) else { return }

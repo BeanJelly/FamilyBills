@@ -31,6 +31,8 @@ struct QuickActionTests {
     @Test("QuickActionBridge 入队、取出一次性消费与清空")
     func bridgeEnqueueTakeAndClear() {
         let bridge = QuickActionBridge.shared
+        // 断言中途失败也不能把 shared 的待执行动作泄漏给后续用例
+        defer { bridge.clear() }
         bridge.clear()
         #expect(bridge.pending == nil)
 

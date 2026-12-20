@@ -14,10 +14,12 @@ struct GoalRowSnapshot: Identifiable {
 
     init(goal: SavingsGoal, today: Date) {
         self.goal = goal
-        self.achieved = goal.contributedTotal >= goal.targetAmount
+        // 目标金额必须 > 0 才谈达成：targetAmount = 0 时 0 >= 0 会把新目标误标成「已达成」
+        self.achieved = goal.targetAmount > 0 && goal.contributedTotal >= goal.targetAmount
         let target = goal.targetAmount == 0 ? Decimal(1) : goal.targetAmount
         let pct = goal.contributedTotal / target * 100
-        self.progressPct = min(pct.doubleValue, 100)
+        // 负存入（修正错账）会把进度算成负数：钳到 0–100
+        self.progressPct = min(max(pct.doubleValue, 0), 100)
         if let targetOn = goal.targetOn, let targetDate = LedgerDate.parse(targetOn) {
             self.daysLeft = LedgerDate.shanghaiCalendar.dateComponents([.day], from: today, to: targetDate).day
         } else {
@@ -42,6 +44,8 @@ final class GoalsModel {
     var errorTick = 0
     @ObservationIgnored private var gate = GenerationGate()
     @ObservationIgnored private var loadedRevision = -1
+    /// 至少成功加载过一次：真实的空列表（0 个目标）不再被 isEmpty 误判成「还没加载」而反复重拉
+    @ObservationIgnored private(set) var hasLoaded = false
 
     /// goals 的三个变更点（load / replaceGoal / delete）之后调用
     private func rebuildDerived() {
@@ -57,7 +61,7 @@ final class GoalsModel {
     }
 
     @MainActor func load(_ app: AppModel, force: Bool = true) async {
-        if !force, loadedRevision == app.revisions.goals, !goals.isEmpty { return }
+        if !force, loadedRevision == app.revisions.goals, hasLoaded { return }
         let targetRev = app.revisions.goals
         let request = gate.next()
         isLoading = true
@@ -72,6 +76,7 @@ final class GoalsModel {
             guard gate.isCurrent(request) else { return }
             goals = loaded
             loadedRevision = targetRev
+            hasLoaded = true
             rebuildDerived()
         } catch {
             guard gate.isCurrent(request) else { return }

@@ -20,14 +20,20 @@ final class ReceivableDetailModel {
     /// 触感反馈计数（取消 / 恢复成功与失败）
     var successTick = 0
     var errorTick = 0
+    /// 在途请求代数：打开 / 刷新 / 取消 / 恢复并发时，旧响应不再覆盖新状态
+    @ObservationIgnored private var gate = GenerationGate()
 
     /// 首次打开拉取详情；失败提示并让调用方关闭弹层
     @MainActor func open(_ app: AppModel, id: Int) async -> Bool {
+        let token = gate.next()
         openFailed = false
         do {
-            detail = try await app.services.settlement.receivable(id: id)
+            let next = try await app.services.settlement.receivable(id: id)
+            guard gate.isCurrent(token) else { return false }
+            detail = next
             return true
         } catch {
+            guard gate.isCurrent(token) else { return false }
             if (error as? APIError)?.isCancelled == true { return false }
             openFailed = true
             app.toast.error(APIError.message(error))
@@ -38,7 +44,9 @@ final class ReceivableDetailModel {
     /// 操作 / 编辑保存后刷新详情；失败保留旧数据（同 Web 端 refreshDetail）
     @MainActor func refresh(_ app: AppModel) async {
         guard let id = detail?.id else { return }
-        if let next = try? await app.services.settlement.receivable(id: id) {
+        let token = gate.next()
+        if let next = try? await app.services.settlement.receivable(id: id),
+           gate.isCurrent(token) {
             detail = next
         }
     }
@@ -50,10 +58,12 @@ final class ReceivableDetailModel {
         acting = true
         defer { acting = false }
         do {
-            _ = try await app.services.settlement.cancelReceivable(
+            let result = try await app.services.settlement.cancelReceivable(
                 id: detail.id,
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
+            // 命令结果自带最新详情（含新 version）：先直接应用，后续操作不会拿旧 version 撞乐观锁
+            detail = result.receivable
             app.toast.success("已取消事项")
             successTick += 1
             app.dataChanged(domains: .entriesAccountsReceivables)
@@ -71,10 +81,11 @@ final class ReceivableDetailModel {
         acting = true
         defer { acting = false }
         do {
-            _ = try await app.services.settlement.restoreReceivable(
+            let result = try await app.services.settlement.restoreReceivable(
                 id: detail.id,
                 receivableVersion: detail.version,
                 sourceVersion: detail.sourceVersion)
+            detail = result.receivable
             app.toast.success("已恢复事项")
             successTick += 1
             app.dataChanged(domains: .entriesAccountsReceivables)
@@ -328,9 +339,16 @@ final class ReceivableDetailModel {
 
     @ViewBuilder
     private func actionsSection(_ detail: ReceivableView) -> some View {
+        let featuresUnavailable = app.features.current == nil
         let canOperate = detail.active
             && app.features.current?.settlement.createReimbursement == true
         VStack(alignment: .leading, spacing: 10) {
+            if featuresUnavailable {
+                // 功能开关没拿到时主操作被隐藏（看起来像没有权限）：给可重试的横幅而不是无声消失
+                ErrorBanner(message: "功能开关还没加载，「登记到账 / 调整约定」暂时隐藏。",
+                            actionTitle: "重新加载",
+                            action: { Task { _ = try? await app.features.get() } })
+            }
             if detail.active {
                 if canOperate {
                     AsyncActionButton(

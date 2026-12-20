@@ -16,6 +16,9 @@ final class CategoriesModel {
     var successTick = 0
     var errorTick = 0
     @ObservationIgnored private var gate = GenerationGate()
+    /// 已带着最新数据返回时记录的 categories 版本号：本页写操作 dataChanged 后
+    /// task(id:) 重触发比对它跳过，不再重复拉取
+    @ObservationIgnored var loadedRevision = -1
 
     @MainActor func load(_ app: AppModel) async {
         let token = gate.next()
@@ -69,6 +72,8 @@ final class CategoriesModel {
             app.toast.success("已删除")
             await refreshQuietly(app)
             app.dataChanged(domains: .categories)
+            // dataChanged 刚 bump 过版本号：记录它，task(id:) 的重触发直接跳过
+            loadedRevision = app.revisions.categories
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -129,7 +134,9 @@ struct CategorySettingsView: View {
         .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.categories.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        // 分类领域变化（识别回填新分类 / 别处增删）时重拉列表；本页写操作已就地刷新并同步版本号，跳过
+        .task(id: app.revisions.categories) {
+            if model.loadedRevision == app.revisions.categories { return }
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

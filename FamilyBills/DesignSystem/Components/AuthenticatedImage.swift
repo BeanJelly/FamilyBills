@@ -16,13 +16,18 @@ enum AuthenticatedImageResult: Sendable {
 /// 缩略图和原图都缓存在这里：一张 1200 万像素的原图解码后约 48MB，不设上限的话连看几张就把内存顶满，
 /// 所以按「解码后的字节数」计费，总量限制在 120MB，超了由 NSCache 淘汰。
 /// inflight 负责相同 key 的在途加载去重：列表里同时出现的多张同图（或同一附件的多个缩略格子）
-/// 只发一次请求，后来者等待共享结果。
+/// 只发一次请求，后来者等待共享结果。代数守卫保证 removeAll()（登出 / 换身份）之后：
+/// 旧任务的迟到结果不写缓存、也不误删新加载登记的 inflight 条目（否则会重复下载 + 跨身份串图）。
 @MainActor
 private final class ImageCache {
     static let shared = ImageCache()
     private let cache = NSCache<NSString, UIImage>()
-    /// 进行中的加载任务，按缓存键去重；完成后由发起者移除
+    /// 进行中的加载任务，按缓存键去重；完成后由发起者在代数未变时移除
     private var inflight: [String: Task<AuthenticatedImageResult, Never>] = [:]
+    /// 各在途任务登记时的代数（与 inflight 平行维护）
+    private var inflightGeneration: [String: Int] = [:]
+    /// 每次 removeAll() 递增
+    private var generation = 0
     private init() {
         cache.totalCostLimit = 120 * 1024 * 1024
     }
@@ -38,14 +43,17 @@ private final class ImageCache {
 
     /// 清空缓存与在途任务（登出 / 换服务器 / 切身份时调用，避免跨身份串图）
     func removeAll() {
+        generation += 1
         cache.removeAllObjects()
         for task in inflight.values {
             task.cancel()
         }
         inflight.removeAll()
+        inflightGeneration.removeAll()
     }
 
-    /// 缓存命中直接返回；否则并入相同 key 的在途任务，都没有才发起新的加载
+    /// 缓存命中直接返回；否则并入相同 key 的在途任务，都没有才发起新的加载。
+    /// 返回 .loaded 的结果由这里统一写缓存：代数已变（期间 removeAll）时作废，绝不入缓存
     func deduplicatedLoad(forKey key: String,
                           loader: @escaping @MainActor () async -> AuthenticatedImageResult) async -> AuthenticatedImageResult {
         if let cached = object(forKey: key) {
@@ -54,10 +62,23 @@ private final class ImageCache {
         if let running = inflight[key] {
             return await running.value
         }
+        let myGeneration = generation
         let task = Task { await loader() }
         inflight[key] = task
+        inflightGeneration[key] = myGeneration
         let result = await task.value
-        inflight.removeValue(forKey: key)
+        guard generation == myGeneration else {
+            // 期间发生过 removeAll：本次结果作废（视图多半也已销毁，返回取消保持占位）
+            return .cancelled
+        }
+        if case .loaded(let loaded) = result {
+            setImage(loaded, forKey: key)
+        }
+        // 只清掉自己登记的条目：别误删 removeAll 之后新加载的登记
+        if inflightGeneration[key] == myGeneration {
+            inflight.removeValue(forKey: key)
+            inflightGeneration.removeValue(forKey: key)
+        }
         return result
     }
 }
@@ -74,10 +95,11 @@ private final class ImageCache {
     private let key: String
 
     /// cacheKey：调用方已经知道稳定的缓存键时直接传入，
-    /// 省掉便利 init 场景下每次重建视图都要对 query 字典排序拼键的开销
+    /// 省掉便利 init 场景下每次重建视图都要对 query 字典排序拼键的开销。
+    /// user 段统一 `|user=<id>` 格式（未指定为 0），各 init 的键形状保持一致
     init(path: String, query: APIClient.Query = [:], chatUser: Int? = nil,
          contentMode: ContentMode = .fill, cacheKey: String? = nil) {
-        let resolvedKey = cacheKey ?? path + "|" + Self.queryString(query) + "|" + String(chatUser ?? 0)
+        let resolvedKey = cacheKey ?? path + "|" + Self.queryString(query) + "|user=" + String(chatUser ?? 0)
         self.path = path
         self.query = query
         self.chatUser = chatUser
@@ -96,7 +118,7 @@ private final class ImageCache {
             query: ["thumb": thumbText],
             chatUser: nil,
             contentMode: contentMode,
-            cacheKey: path + "|thumb=" + thumbText + "|0"
+            cacheKey: path + "|thumb=" + thumbText + "|user=0"
         )
     }
 
@@ -169,7 +191,9 @@ private final class ImageCache {
         }
     }
 
-    /// 网络取回 + 后台解码 + 写缓存；只返回结果，不碰视图状态（同一请求可被多个视图共享）
+    /// 网络取回 + 后台解码；只返回结果，不碰视图状态，也不直接写缓存——
+    /// 写缓存统一由 ImageCache.deduplicatedLoad 在代数校验通过后执行，
+    /// 避免登出 / 换身份后旧任务的迟到结果把别的账号的图片写进缓存
     private func fetchResult() async -> AuthenticatedImageResult {
         do {
             let data = try await app.api.data(path, query: query, chatUser: chatUser)
@@ -178,7 +202,6 @@ private final class ImageCache {
                 return .failed
             }
             guard !Task.isCancelled else { return .cancelled }
-            ImageCache.shared.setImage(decoded, forKey: key)
             return .loaded(decoded)
         } catch {
             if (error as? APIError)?.isCancelled == true { return .cancelled }

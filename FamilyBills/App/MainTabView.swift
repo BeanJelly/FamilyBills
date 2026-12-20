@@ -30,7 +30,12 @@ import SwiftUI
             }
             Tab("我的", systemImage: "person.2", value: AppTab.settings) {
                 tabRoot(.settings) {
-                    SettingsHomeView()
+                    // 示例模式不挂真实设置页：它会发真实请求、也能改真实数据
+                    if app.demo {
+                        DemoSettingsView()
+                    } else {
+                        SettingsHomeView()
+                    }
                 }
             }
         }

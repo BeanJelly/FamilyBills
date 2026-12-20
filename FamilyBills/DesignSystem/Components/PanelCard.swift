@@ -2,21 +2,29 @@ import SwiftUI
 
 // 任务 A4 · 实底卡面容器 + 进度条 + 状态小胶囊（docs/02-DESIGN-SYSTEM.md §6.7）
 
-/// 实底卡面 + 可选头部（图标 / 标题 / 说明 / 右侧操作）；横向页边距 16 由调用方给
-@MainActor struct PanelCard<Content: View>: View {
+/// 实底卡面 + 可选头部（图标 / 标题 / 说明 / 右侧操作）；横向页边距 16 由调用方给。
+/// 操作区走泛型 Action 而不是 AnyView：保留 SwiftUI 结构身份，状态（按钮高亮、动画）不被重置
+@MainActor struct PanelCard<Content: View, Action: View>: View {
     private let title: String?
     private let caption: String?
     private let systemImage: String?
-    private let actionView: AnyView?
+    private let actionView: Action?
     private let content: Content
 
     init(title: String? = nil, caption: String? = nil, systemImage: String? = nil,
-         action: (any View)? = nil, @ViewBuilder content: () -> Content) {
+         action: Action?, @ViewBuilder content: () -> Content) {
         self.title = title
         self.caption = caption
         self.systemImage = systemImage
-        self.actionView = action.map { AnyView($0) }
+        self.actionView = action
         self.content = content()
+    }
+
+    /// 不带操作区的便捷构造（Action 具体化为 EmptyView，保持结构 diffing 稳定）
+    init(title: String? = nil, caption: String? = nil, systemImage: String? = nil,
+         @ViewBuilder content: () -> Content) where Action == EmptyView {
+        self.init(title: title, caption: caption, systemImage: systemImage,
+                  action: nil, content: content)
     }
 
     var body: some View {

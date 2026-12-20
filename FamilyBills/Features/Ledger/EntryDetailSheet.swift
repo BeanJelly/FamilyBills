@@ -120,9 +120,11 @@ final class EntryDetailModel {
         }
     }
 
-    /// 保存后重载结算（登记到账 / 标记等嵌套编辑器的回调；ReceivableEditorModel 已广播全局变更，这里只刷局部结算视图）
+    /// 保存后重载结算（登记到账 / 标记等嵌套编辑器的回调；ReceivableEditorModel 已广播全局变更，这里只刷局部结算视图）。
+    /// 同时刷新详情本身：结算动作会推进 entry.version，不刷新的话后续编辑 / 删除会 EDIT_CONFLICT
     @MainActor func onReceivableSaved(_ app: AppModel) async {
         await loadSettlement(app)
+        await refreshDetail(app)
     }
 
     // MARK: - 候选收入 / 关联退款
@@ -157,6 +159,8 @@ final class EntryDetailModel {
             candidates = []
             candidatesLoaded = false
             await loadSettlement(app)
+            // 关联会推进 entry.version：同步刷新详情，后续编辑 / 删除才不会 EDIT_CONFLICT
+            await refreshDetail(app)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -178,8 +182,10 @@ final class EntryDetailModel {
         // 图片先在后台压缩（同 Web：压缩失败回退原图，服务端大小校验兜底）
         let prepared = await ImageCompression.prepareAttachmentInBackground(data)
         let payload = prepared.data
+        // 文件名带唯一后缀：同秒上传两张、或删除后重传同名不被服务端 / 客户端按名覆盖
+        let uniqueSuffix = UUID().uuidString.prefix(8)
         let fileName = "receipt-" + String(entry.id) + "-" + String(attachments.count + 1)
-            + (prepared.isImage ? ".jpg" : ".bin")
+            + "-" + uniqueSuffix + (prepared.isImage ? ".jpg" : ".bin")
         let mimeType = prepared.isImage ? "image/jpeg" : "application/octet-stream"
         do {
             let attachment = try await app.services.entries.uploadAttachment(
@@ -190,6 +196,8 @@ final class EntryDetailModel {
             attachments.append(attachment)
             app.toast.success("票据已挂到这笔账目")
             attachmentTick += 1
+            // 票据数变化影响账单列表的票据角标与离线缓存：广播账目领域刷新
+            app.dataChanged(domains: .entries)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
@@ -205,6 +213,7 @@ final class EntryDetailModel {
             try await app.services.entries.deleteAttachment(id: attachment.id)
             attachments.removeAll { $0.id == attachment.id }
             attachmentTick += 1
+            app.dataChanged(domains: .entries)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))

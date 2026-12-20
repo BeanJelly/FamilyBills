@@ -256,7 +256,9 @@ final class WeightsModel {
         }
     }
 
-    /// 身体档案（身高 80–250 / 年龄 10–100，仅本人）保存后重载（历史体脂率按新档案重算）
+    /// 身体档案（身高 80–250 / 年龄 10–100，仅本人）保存后重载（历史体脂率按新档案重算）。
+    /// 与记录 / 健康导入互斥：saveProfile 收尾的 load() 会涨代数，穿插进行会把
+    /// 在途导入 / 记录的在途请求判过期，导入被截停、写入健康被跳过
     @MainActor func saveProfile(_ app: AppModel) async {
         let heightText = heightDraft.trimmingCharacters(in: .whitespaces)
         guard let height = Int(heightText), height >= 80, height <= 250 else {
@@ -270,7 +272,7 @@ final class WeightsModel {
             errorTick += 1
             return
         }
-        guard !isProfileSaving else { return }
+        guard !isProfileSaving, !isSaving, !isHealthSyncing else { return }
         isProfileSaving = true
         profileError = ""
         defer { isProfileSaving = false }
@@ -385,9 +387,20 @@ final class WeightsModel {
         }
     }
 
-    /// 「从健康同步近 30 天」：读取 → 规划 → 逐日上传（只补空缺日）→ 末尾一次性应用最新响应并写缓存
+    /// 「从健康同步近 30 天」：读取 → 规划 → 逐日上传（只补空缺日）→ 末尾一次性应用最新响应并写缓存。
+    /// 先强制刷新到在线数据再规划：拿离线旧缓存判断「空缺日」会把服务端已有记录再传一遍
     @MainActor func importFromHealth(_ app: AppModel) async {
-        guard !isHealthSyncing, !isSaving else { return }
+        guard !isHealthSyncing, !isSaving, !isProfileSaving else { return }
+        if offlineSince != nil || isLoading {
+            await load(app)
+            if offlineSince != nil {
+                // 强刷后仍在离线降级：不导入，避免按旧缓存误判空缺日覆盖服务端记录
+                healthError = "当前展示的是离线数据，联网后再从健康导入"
+                healthErrorKind = .other
+                errorTick += 1
+                return
+            }
+        }
         isHealthSyncing = true
         importProgress = nil
         defer {

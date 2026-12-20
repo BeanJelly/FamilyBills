@@ -6,7 +6,10 @@ struct NoteSegment: Hashable, Sendable, Identifiable {
     enum Kind: Hashable, Sendable { case text, tag }
     let kind: Kind
     let value: String
-    var id: String { "\(kind)-\(value)" }
+    /// 段序号：重复标签（"#a #b #a"）或重复文本段的 id 不能相同，否则 ForEach 身份碰撞
+    /// （默认 0：测试等处直接构造仍可用 kind+value 的成员初始化器）
+    var index: Int = 0
+    var id: String { "\(index)-\(kind)-\(value)" }
 }
 
 enum Hashtags {
@@ -38,9 +41,11 @@ enum Hashtags {
                 }
                 if collected > 0 {
                     if textStart < cursor {
-                        result.append(NoteSegment(kind: .text, value: String(note[textStart..<cursor])))
+                        result.append(NoteSegment(kind: .text, value: String(note[textStart..<cursor]),
+                                    index: result.count))
                     }
-                    result.append(NoteSegment(kind: .tag, value: String(note[note.index(after: cursor)..<tagEnd])))
+                    result.append(NoteSegment(kind: .tag, value: String(note[note.index(after: cursor)..<tagEnd]),
+                                    index: result.count))
                     cursor = tagEnd
                     textStart = tagEnd
                     continue
@@ -49,9 +54,10 @@ enum Hashtags {
             cursor = note.index(after: cursor)
         }
         if textStart < note.endIndex {
-            result.append(NoteSegment(kind: .text, value: String(note[textStart..<note.endIndex])))
+            result.append(NoteSegment(kind: .text, value: String(note[textStart..<note.endIndex]),
+                                    index: result.count))
         }
-        return result.isEmpty ? [NoteSegment(kind: .text, value: note)] : result
+        return result.isEmpty ? [NoteSegment(kind: .text, value: note, index: 0)] : result
     }
 
     /// 备注中的去重标签列表（保持出现顺序）

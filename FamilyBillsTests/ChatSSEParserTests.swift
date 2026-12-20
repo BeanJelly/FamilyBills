@@ -32,4 +32,34 @@ struct ChatSSEParserTests {
         let events = parser.feed(Data("data: ping\n\n\n".utf8))
         #expect(events.isEmpty)
     }
+
+    @Test("裸 \\r 也能作为行终止符（老服务端只发 CR）")
+    func parsesBareCRLineTerminators() {
+        var parser = ChatSSEParser()
+        let events = parser.feed(Data("event: chat.ready\reven: chat.changed\r\r".utf8))
+        #expect(events == ["chat.ready", "chat.changed"])
+
+        // CR / LF / CRLF 混用也按行切
+        var mixed = ChatSSEParser()
+        let mixedEvents = mixed.feed(Data("event: chat.ready\r\nevent: chat.changed\n\revent: chat.third\r\r".utf8))
+        #expect(mixedEvents == ["chat.ready", "chat.changed", "chat.third"])
+    }
+
+    @Test("流开头的 UTF-8 BOM 被剥掉，首行 event 不会被吞")
+    func stripsUtf8BomOnFirstLine() {
+        var parser = ChatSSEParser()
+        let payload = "\u{FEFF}event: chat.ready\n\n: heartbeat\n\nevent: chat.changed\n\n"
+        let events = parser.feed(Data(payload.utf8))
+        #expect(events == ["chat.ready", "chat.changed"])
+    }
+
+    @Test("超过 64 KB 的超长行整体丢弃：不崩溃、不误触发，后续帧正常解析")
+    func oversizedLineDroppedCleanly() {
+        var parser = ChatSSEParser()
+        // 超长行里即使带着 event: 前缀也不能触发事件（异常服务端 / 恶意流）
+        let oversized = "event: chat.evil" + String(repeating: "x", count: ChatSSEParser.maxLineBytes)
+        let payload = "event: chat.ready\n\n" + oversized + "\nevent: chat.changed\n\n"
+        let events = parser.feed(Data(payload.utf8))
+        #expect(events == ["chat.ready", "chat.changed"])
+    }
 }

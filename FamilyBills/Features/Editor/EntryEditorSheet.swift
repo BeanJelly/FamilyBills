@@ -20,6 +20,8 @@ private enum EditorSubSheet: String, Identifiable {
     @State private var mode: EditorMode
     @State private var model: EntryEditorModel?
     @State private var showReloadDialog = false
+    /// 当前呈现的子弹层镜像：关闭回调只清它的来源状态，另外两个子弹层不受影响
+    @State private var activeSubSheet: EditorSubSheet?
     /// 日期选择范围（init 算一次；旧实现每次求值都 parse 两遍）
     private let dateRange: ClosedRange<Date>
 
@@ -86,6 +88,9 @@ private enum EditorSubSheet: String, Identifiable {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将替换当前未保存的修改。")
+        }
+        .onChange(of: presentedSubSheet, initial: true) { _, sheet in
+            activeSubSheet = sheet
         }
         .sheet(item: subSheetBinding) { sheet in
             switch sheet {
@@ -245,7 +250,8 @@ private enum EditorSubSheet: String, Identifiable {
         .cardSurface()
     }
 
-    /// 转账行：转出 / 转入账户、手续费（选填）、经手人（项间细线分隔）
+    /// 转账行：转出 / 转入账户、手续费（选填）、经手人、发生日期 / 时刻（项间细线分隔）。
+    /// 日期时刻与收支详情区同一套控件：转账也能改发生时间（补记昨天的还款等）
     @MainActor private func transferRows(_ model: EntryEditorModel) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             AccountPicker(
@@ -276,6 +282,12 @@ private enum EditorSubSheet: String, Identifiable {
             ), placeholder: "0.00（无则留空）")
             Divider()
             MemberPicker(title: "经手人", selection: memberBinding(model), members: app.session.members)
+            Divider()
+            DateField("发生日期", date: dateBinding(model), in: dateRange)
+            TimeField("发生时刻", time: Binding(
+                get: { model.occurredTime },
+                set: { model.occurredTime = $0 }
+            ))
         }
     }
 
@@ -537,21 +549,34 @@ private enum EditorSubSheet: String, Identifiable {
         )
     }
 
-    /// 三个嵌套子弹层合一的 item 绑定：呈现与否由 model 状态推导，关闭时清空对应来源
+    /// 由 model 状态推导的当前子弹层（呈现优先级与 subSheetBinding.get 一致）
+    private var presentedSubSheet: EditorSubSheet? {
+        guard let model else { return nil }
+        if model.showTemplateManager { return .templateManager }
+        if model.recognizedItems != nil { return .recognized }
+        if model.markContext != nil { return .mark }
+        return nil
+    }
+
+    /// 三个嵌套子弹层合一的 item 绑定：呈现与否由 model 状态推导，关闭时只清当前呈现的那一个来源
     private var subSheetBinding: Binding<EditorSubSheet?> {
         Binding(
-            get: {
-                guard let model else { return nil }
-                if model.showTemplateManager { return .templateManager }
-                if model.recognizedItems != nil { return .recognized }
-                if model.markContext != nil { return .mark }
-                return nil
-            },
+            get: { presentedSubSheet },
             set: { newValue in
-                guard newValue == nil else { return }
-                model?.showTemplateManager = false
-                model?.recognizedItems = nil
-                model?.markContext = nil
+                if let newValue {
+                    activeSubSheet = newValue
+                    return
+                }
+                switch activeSubSheet {
+                case .templateManager: model?.showTemplateManager = false
+                case .recognized:
+                    model?.recognizedItems = nil
+                    // 没选任何一笔直接关掉：识别前快照一并清掉，避免旧快照在下一轮识别里被误恢复
+                    model?.preRecognitionSnapshot = nil
+                case .mark: model?.markContext = nil
+                case nil: break
+                }
+                activeSubSheet = nil
             }
         )
     }

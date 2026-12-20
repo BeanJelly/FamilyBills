@@ -22,6 +22,9 @@ import SwiftUI
     @State private var amountMax: String
     /// 行内错误文案（空 = 无错误）
     @State private var formError = ""
+    /// 用户是否真的动过日期草稿：没动就「完成」时不写回日期——保存其它筛选（如收付款人）
+    /// 不会把「全部日期 / 自定义区间」无声打回当月
+    @State private var datesTouched = false
 
     init(model: LedgerModel) {
         self.model = model
@@ -147,16 +150,18 @@ import SwiftUI
             return
         }
 
-        // 全部校验通过：原子写回模型
+        // 全部校验通过：原子写回模型。日期草稿没被改过就不写——保住已生效的区间 / 全部日期
         model.type = type
         model.categoryID = categoryID
         model.memberID = memberID
         model.beneficiary = beneficiary
         model.accountID = accountID
         model.tagID = tagID
-        model.dateStartDraft = startText
-        model.dateEndDraft = endText
-        _ = model.applyDateDraft(app)
+        if datesTouched {
+            model.dateStartDraft = startText
+            model.dateEndDraft = endText
+            _ = model.applyDateDraft(app)
+        }
         model.amountMinDraft = minText
         model.amountMaxDraft = maxText
         _ = model.applyAmountDraft(app)
@@ -164,19 +169,20 @@ import SwiftUI
         dismiss()
     }
 
-    /// 「清除条件」：模型复位 + 本地草稿同步复位（面板保持打开，可继续重选）
+    /// 「清除条件」：只复位本 Sheet 的本地草稿（模型在「完成」时才整体写回生效，直接下滑关闭不误清）。
+    /// 日期复位视为有意修改：完成后会写回当月整月并清掉自定义区间与「全部日期」
     private func clearDrafts() {
-        model.resetFilters()
-        type = model.type
-        categoryID = model.categoryID
-        memberID = model.memberID
-        beneficiary = model.beneficiary
-        accountID = model.accountID
-        tagID = model.tagID
+        type = nil
+        categoryID = nil
+        memberID = nil
+        beneficiary = nil
+        accountID = nil
+        tagID = nil
         dateStart = LedgerDate.parse(LedgerDate.monthRange(model.month).start) ?? Date()
         dateEnd = LedgerDate.parse(LedgerDate.monthRange(model.month).end) ?? Date()
-        amountMin = model.amountMinDraft
-        amountMax = model.amountMaxDraft
+        amountMin = ""
+        amountMax = ""
+        datesTouched = true
         formError = ""
     }
 
@@ -273,11 +279,32 @@ import SwiftUI
     // MARK: - 区间行（草稿）
 
     private var dateStartRow: some View {
-        DateField("开始日期", date: $dateStart, in: Self.dateBounds)
+        DateField("开始日期", date: dateStartBinding, in: Self.dateBounds)
     }
 
     private var dateEndRow: some View {
-        DateField("结束日期", date: $dateEnd, in: Self.dateBounds)
+        DateField("结束日期", date: dateEndBinding, in: Self.dateBounds)
+    }
+
+    /// 日期选择器的绑定：任何改动都标记「动过日期草稿」（「完成」时才会写回模型）
+    private var dateStartBinding: Binding<Date> {
+        Binding(
+            get: { dateStart },
+            set: {
+                dateStart = $0
+                datesTouched = true
+            }
+        )
+    }
+
+    private var dateEndBinding: Binding<Date> {
+        Binding(
+            get: { dateEnd },
+            set: {
+                dateEnd = $0
+                datesTouched = true
+            }
+        )
     }
 
     private var amountMinRow: some View {

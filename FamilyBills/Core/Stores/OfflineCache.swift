@@ -7,16 +7,20 @@ struct CachedEnvelope<Value> {
     let data: Value
 }
 
-/// 离线写盘用的 Codable 包装（带 schemaVersion，模型演进时自动淘汰不兼容旧缓存）
+/// 离线写盘用的 Codable 包装（带 schemaVersion，模型演进时自动淘汰不兼容旧缓存）。
+/// generation = 写入时所处的 clearAll() 代数：同一秒内「清空 → 重存」也能靠代数区分新旧文件
 private struct StoreEnvelope<Payload: Encodable>: Encodable {
     let schemaVersion: Int
     let savedAt: Date
+    let generation: Int
     let data: Payload
 }
 
 private struct LoadEnvelope<Payload: Decodable>: Decodable {
     let schemaVersion: Int?
     let savedAt: Date
+    /// 旧版本缓存没有这个字段（解码为 nil，走 savedAt 与 lastClearedAt 的兼容比较）
+    let generation: Int?
     let data: Payload
 }
 
@@ -44,8 +48,11 @@ final class OfflineCache {
     private var indexLoaded = false
     /// 同会话内存层缓存（key → MemoryCacheEntry）
     private var memory: [String: MemoryCacheEntry] = [:]
-    /// clearAll() 时间水位：防止异步物理删除尚未完成前，紧随其后的 load() 读到旧文件
-    private var clearedAt: Date?
+    /// clearAll() 代数：每次清空 +1；save() 把当前代数写进文件，load() 时代数对不上即视为已被清空的旧文件。
+    /// （替代旧的 clearedAt 时间水位：Date 落盘按秒截断，同一秒内「清空 → 重存」会把新文件误删）
+    private var epoch = 0
+    /// 兼容旧缓存文件（无 generation 字段）的时间水位
+    private var lastClearedAt: Date?
     /// 串行后台磁盘 I/O 队列（仅接收 Sendable 值，绝不触碰 MainActor，避免死锁与并发竞态）
     private let ioQueue = DispatchQueue(label: "com.familybills.offlinecache", qos: .utility)
 
@@ -58,7 +65,8 @@ final class OfflineCache {
         loadIndexIfNeeded()
         let savedAt = Date()
         storeInMemory(key: key, entry: MemoryCacheEntry(savedAt: savedAt, value: value))
-        let envelope = StoreEnvelope(schemaVersion: Self.currentSchemaVersion, savedAt: savedAt, data: value)
+        let envelope = StoreEnvelope(schemaVersion: Self.currentSchemaVersion, savedAt: savedAt,
+                                     generation: epoch, data: value)
         guard let payloadData = try? APIJSON.encoder.encode(envelope) else { return }
 
         index[key] = milliseconds(from: savedAt)
@@ -107,7 +115,14 @@ final class OfflineCache {
             removeFileAsync(targetURL)
             return nil
         }
-        if let clearedAt, envelope.savedAt <= clearedAt {
+        if let fileGeneration = envelope.generation {
+            // clearAll() 之后写盘的文件代数必然等于当前代数；对不上就是已被清空的旧文件
+            if fileGeneration != epoch {
+                removeFileAsync(targetURL)
+                return nil
+            }
+        } else if let clearedAt = lastClearedAt, envelope.savedAt <= clearedAt {
+            // 仅旧版本文件（无 generation 字段）才走时间水位兼容判断
             removeFileAsync(targetURL)
             return nil
         }
@@ -175,7 +190,8 @@ final class OfflineCache {
         memory = [:]
         index = [:]
         indexLoaded = true
-        clearedAt = Date()
+        epoch += 1
+        lastClearedAt = Date()
         let dir = directory
         ioQueue.async {
             let fm = FileManager.default
@@ -224,9 +240,27 @@ final class OfflineCache {
     private func loadIndexIfNeeded() {
         guard !indexLoaded else { return }
         indexLoaded = true
-        guard let data = try? Data(contentsOf: indexURL),
-              let loaded = try? APIJSON.decoder.decode([String: Int].self, from: data) else { return }
+        guard let data = try? Data(contentsOf: indexURL) else { return }
+        guard !data.isEmpty, let loaded = try? APIJSON.decoder.decode([String: Int].self, from: data) else {
+            // index.json 损坏：清点文件已不可信，孤儿缓存从此躲过 clearGroup（最多拖满 30 天 TTL）。
+            // 立即清掉全部缓存文件与内存层，让降级展示从头重建
+            wipeOrphanedCacheFiles()
+            return
+        }
         index = loaded
+    }
+
+    /// index.json 损坏时的兜底：删掉缓存目录下全部文件（含损坏的 index 本身），下次按全新缓存启动
+    private func wipeOrphanedCacheFiles() {
+        memory = [:]
+        let dir = directory
+        ioQueue.async {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            for file in files {
+                try? fm.removeItem(at: file)
+            }
+        }
     }
 
     private func storeInMemory(key: String, entry: MemoryCacheEntry) {

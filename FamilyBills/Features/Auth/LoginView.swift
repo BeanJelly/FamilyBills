@@ -207,7 +207,8 @@ import UIKit
         AsyncActionButton(
             title: busy ? "正在登录…" : "进入小家账本",
             busy: busy,
-            disabled: username.isEmpty || password.isEmpty
+            // 与 submit 同口径：去空白后判空（纯空格账号不该放行）
+            disabled: username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty
         ) {
             Task { await submit() }
         }
@@ -292,9 +293,11 @@ import UIKit
         onJoin?(token)
     }
 
-    /// 提取 "/join/<token>"（43 位 base64url）里的邀请 token
+    /// 提取 "/join/<token>"（43 位 base64url）里的邀请 token。
+    /// 尾随负向断言锚定边界：超长的 base64url 串不得截取前 43 位充数（拼出无效或指向别处的邀请）
     private static func joinToken(in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: "/join/([A-Za-z0-9_-]{43})") else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: "/join/([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])")
+        else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range),
               match.numberOfRanges >= 2,
@@ -303,13 +306,14 @@ import UIKit
     }
 
     private func submit() async {
-        guard !busy, !username.isEmpty, !password.isEmpty else { return }
+        let trimmedUsername = username.trimmingCharacters(in: .whitespaces)
+        guard !busy, !trimmedUsername.isEmpty, !password.isEmpty else { return }
         busy = true
         formError = ""
         defer { busy = false }
         do {
             let session = try await app.services.auth.login(
-                LoginRequest(username: username, password: password, device: AppConfig.loginDevice)
+                LoginRequest(username: trimmedUsername, password: password, device: AppConfig.loginDevice)
             )
             app.session.setSession(session)
             successTick += 1
@@ -370,14 +374,24 @@ import UIKit
 
     private func save() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
+        // 去掉尾斜杠后再做严格校验（URLComponents 比 URL 更严，能拦下带空格等畸形输入）
+        var candidate = trimmed
+        while candidate.hasSuffix("/") {
+            candidate = String(candidate.dropLast())
+        }
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else {
+              let host = components.host, !host.isEmpty,
+              // 拒绝带账号密码 / 查询串 / 锚点的地址（它们不属于服务器基地址，且可能被用来注入参数）
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              // 端口必须在 1…65535（0 与负数、超大值都拒绝）
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
             error = "服务器地址格式不正确"
             return
         }
-        app.updateServerURL(trimmed)
+        app.updateServerURL(candidate)
         // 换了服务器：公开 features（注册入口 / 上限等）立即按新地址重取
         Task { _ = try? await app.features.get() }
         dismiss()

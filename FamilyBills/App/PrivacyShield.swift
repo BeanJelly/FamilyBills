@@ -21,7 +21,7 @@ final class PrivacyShield {
 
     private var window: UIWindow?
     /// 遮罩窗口接管键盘焦点之前的 key window；遮罩撤掉时还回去
-    private var previousKeyWindow: UIWindow?
+    private weak var previousKeyWindow: UIWindow?
     private var mode: Mode = .hidden
 
     private init() {}
@@ -31,29 +31,40 @@ final class PrivacyShield {
         if newMode == .hidden {
             hide()
             mode = newMode
+            app.isLockWindowAttached = false
             return
         }
         if window == nil {
             // 启动完成前可能还没有前台场景：拿不到就先不遮，下次状态变化再试
             guard let scene = Self.foregroundScene() else { return }
             let newWindow = UIWindow(windowScene: scene)
-            newWindow.windowLevel = .alert + 1
             previousKeyWindow = scene.keyWindow
             window = newWindow
         }
         guard let window else { return }
         syncAppearance(window, app: app)
         if newMode == .lock {
+            // 应用锁：真锁屏要挡住 Sheet / 弹窗并接管键盘焦点
+            window.windowLevel = .alert + 1
+            window.isUserInteractionEnabled = true
             window.rootViewController = UIHostingController(
                 rootView: AppLockView()
                     .environment(app)
                     .preferredColorScheme(app.settings.colorScheme))
+            // 锁窗已挂上：RootView 的兜底 AppLockView 不再重复挂载（同一界面只渲染一份）
+            app.isLockWindowAttached = true
+            window.makeKeyAndVisible()
         } else {
+            // 纯色遮罩：只负责盖画面。不抢 key 状态、不吞触摸（系统验证弹窗 / 键盘焦点
+            // 仍归主窗口），层级压到主窗口之上、Sheet 之下即可
+            window.windowLevel = .normal + 1
+            window.isUserInteractionEnabled = false
             window.rootViewController = UIHostingController(
                 rootView: ShieldCoverView()
                     .preferredColorScheme(app.settings.colorScheme))
+            app.isLockWindowAttached = false
+            window.isHidden = false
         }
-        window.makeKeyAndVisible()
         mode = newMode
     }
 

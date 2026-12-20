@@ -98,6 +98,56 @@ struct RecurringMathTests {
         #expect(RecurringMath.daysUntilNextDue(rule, today: "2026-06-10") == 0)
     }
 
+    @Test("INTERVAL intervalDays 配成 0 时按 1 天兜底：不除零、不原地踏步")
+    func intervalZeroDaysClampedToOne() {
+        let rule = makeRule(
+            frequency: APIConstants.frequencyInterval,
+            intervalDays: 0,
+            startDate: "2026-06-01"
+        )
+        // 06-01 起每天一期：今天 06-10 的下一期就是今天（gap = 9），间隔一天
+        #expect(RecurringMath.nextDue(rule, today: "2026-06-10") == "2026-06-10")
+        #expect(RecurringMath.daysUntilNextDue(rule, today: "2026-06-10") == 0)
+    }
+
+    @Test("INTERVAL 今天已生成过（lastGeneratedOn == today）时下一期从 anchor + days 起")
+    func intervalGeneratedTodaySkipsToNextPeriod() {
+        let rule = makeRule(
+            frequency: APIConstants.frequencyInterval,
+            intervalDays: 7,
+            startDate: "2026-06-01",
+            lastGeneratedOn: "2026-06-10"
+        )
+        // 06-10 这一期已经生成：不再返回今天重复扣款
+        #expect(RecurringMath.nextDue(rule, today: "2026-06-10") == "2026-06-17")
+        #expect(RecurringMath.daysUntilNextDue(rule, today: "2026-06-10") == 7)
+    }
+
+    @Test("起始日在未来的规则显示「未开始」而不是「生效中」")
+    func futureStartDateReportsPending() {
+        let rule = makeRule(
+            frequency: APIConstants.frequencyMonthly,
+            dayOfMonth: 5,
+            startDate: "2026-07-01",
+            endDate: "2027-06-30"
+        )
+        #expect(RecurringMath.status(rule, today: "2026-06-20") == .pending)
+        #expect(RecurringMath.status(rule, today: "2026-07-01") == .active)
+    }
+
+    @Test("财务日历锚点畸形（日期不存在）不输出垃圾日期也不死循环")
+    func recurringDuesMalformedAnchorTerminates() {
+        let rule = makeRule(
+            frequency: APIConstants.frequencyInterval,
+            intervalDays: 3,
+            startDate: "2026-01-01",
+            endDate: "2026-03-31",
+            lastGeneratedOn: "2026-02-99"
+        )
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-02", today: "2026-01-27").isEmpty)
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-03", today: "2026-01-27").isEmpty)
+    }
+
     @Test("周频与年频的财务日历日期推算准确")
     func weeklyAndYearlyDues() {
         // 2026-06-01 是周一

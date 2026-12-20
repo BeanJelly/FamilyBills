@@ -122,7 +122,18 @@ final class RecurringFormModel {
             }
         }
         if let end = endDate, end < LedgerDate.today() {
-            formError = "截止日期不能早于今天"
+            // 编辑过期规则且没动过截止日期时放行：改个备注 / 分类不该被「已过期」卡死
+            if !(isEditing && end == originalEndDate) {
+                formError = "截止日期不能早于今天"
+                errorTick += 1
+                return false
+            }
+        }
+        // memberID 由 prepareDefaults 兜底（init 拿不到环境）；保存时再兜一次，
+        // 弹层秒开秒存的竞态下不会把 0 当 memberId 入库
+        let resolvedMemberID = memberID != 0 ? memberID : (app.session.user?.id ?? 0)
+        guard resolvedMemberID != 0 else {
+            formError = "请选择付款人"
             errorTick += 1
             return false
         }
@@ -137,7 +148,7 @@ final class RecurringFormModel {
             type: type,
             amount: amountText,
             categoryId: categoryID,
-            memberId: memberID,
+            memberId: resolvedMemberID,
             frequency: frequency,
             dayOfMonth: dayOfMonth,
             dayOfWeek: frequency == APIConstants.frequencyWeekly ? dayOfWeek : nil,

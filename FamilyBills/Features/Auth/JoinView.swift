@@ -191,7 +191,8 @@ import SwiftUI
         DisclosureGroup("改为创建新账号加入", isExpanded: $showAltForm) {
             VStack(alignment: .leading, spacing: Theme.spacing) {
                 joinField("昵称", text: $nickname, placeholder: "账本里怎么称呼你")
-                joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
+                joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线",
+                          contentType: .username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 passwordField("密码", text: $password, placeholder: "至少 8 位", shown: $showPassword)
@@ -227,7 +228,8 @@ import SwiftUI
     @ViewBuilder
     private var newAccountSection: some View {
         joinField("昵称", text: $nickname, placeholder: "账本里怎么称呼你")
-        joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线")
+        joinField("登录账号", text: $username, placeholder: "3–32 位字母、数字或下划线",
+                  contentType: .username)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
         passwordField("密码", text: $password, placeholder: "至少 8 位", shown: $showPassword)
@@ -243,12 +245,14 @@ import SwiftUI
         }
     }
 
-    private func joinField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
+    private func joinField(_ title: String, text: Binding<String>, placeholder: String,
+                           contentType: UITextContentType? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
             TextField(placeholder, text: text)
+                .textContentType(contentType)
                 .font(.body)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 12)
@@ -317,7 +321,8 @@ import SwiftUI
 
     /// 未登录：创建新账号加入
     private func join() async {
-        guard !busy else { return }
+        // joiningExisting（拿现有账号直接加入）与注册加入互斥：两路并发会各自 setSession 互相覆盖
+        guard !busy, !joiningExisting else { return }
         // 客户端先校验（同 RegisterView 口径），省一次必败请求
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)

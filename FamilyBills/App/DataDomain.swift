@@ -38,6 +38,10 @@ struct DataDomain: OptionSet, Sendable, Hashable {
     static let entriesAccountsReceivables: DataDomain = [.entries, .accounts, .receivables]
     static let entriesAccountsRecurring: DataDomain = [.entries, .accounts, .recurring]
     static let tagsAndEntries: DataDomain = [.tags, .entries]
+    /// 回收站：恢复 / 彻底删除 / 清空（账目 + 账户 + 备注标签）
+    static let entriesAccountsTags: DataDomain = [.entries, .accounts, .tags]
+    /// 回收站特殊回款恢复（退款 + 来源账目 + 账户 + 备注标签）
+    static let entriesAccountsReceivablesTags: DataDomain = [.entries, .accounts, .receivables, .tags]
 
     /// 需要联动本地通知（到期提醒 / 预算预警）的领域
     static let notificationRelevant: DataDomain = [

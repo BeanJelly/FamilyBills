@@ -39,6 +39,7 @@ APP_MEMBERS = {
     "features": "FeaturesStore", "offlineQueue": "OfflineQueue", "offlineCache": "OfflineCache",
     "quickEntry": "QuickEntryStore", "usage": "UsageTracker", "chat": "ChatStore", "editor": "EditorState",
     "settings": "AppSettings", "api": "APIClient", "connectivity": "ConnectivityMonitor",
+    "notifications": "NotificationScheduler", "revisions": "DataRevisions",
 }
 SERVICE_TYPES = {"auth": "AuthService", "entries": "EntryService", "accounts": "AccountService",
                  "settlement": "SettlementService", "statements": "StatementService",
@@ -48,12 +49,15 @@ SERVICE_TYPES = {"auth": "AuthService", "entries": "EntryService", "accounts": "
                  "admin": "AdminService"}
 STATIC_TYPES = ["Theme", "Money", "LedgerDate", "Beneficiary", "Hashtags", "RecurringMath", "QuickTags",
                 "ArithmeticEvaluator", "CSVImportParser", "ImageCompression", "KeyValueStore", "FileReading",
-                "CategorySymbols", "ChatSeq", "APIJSON", "AppConfig"]
+                "CategorySymbols", "ChatSeq", "APIJSON", "AppConfig",
+                "ChartStyle", "HealthWeightService", "NotificationPayloadBuilder", "MonthPickerMath",
+                "StorageProtection", "OrderedPageMerger", "UITestSupport"]
 CASE_ENUMS = ["Route", "AppSheet", "EditorMode", "AppTab", "EntryType", "AccountType", "EntrySort",
               "BusinessKind", "RecoveryOrigin", "AppearanceSetting", "UsageFeature", "EditorFormType",
               "StatisticsMode", "StatisticsScope", "TrendViewMode", "MarkAfterSave", "DraftStatus",
               "PendingStatus", "RecurringStatus", "SessionPhase", "ChatConnection", "ToastStyle",
-              "MoneySign", "ImportFormat", "QueuedKind", "BeneficiaryTone"]
+              "MoneySign", "ImportFormat", "QueuedKind", "BeneficiaryTone",
+              "NotificationDestination", "QuickAction", "DataDomain", "HealthWeightErrorKind"]
 NOT_CASES = {"self", "allCases", "rawValue", "init"}
 # 这些名字的调用不来自项目类型（系统 / Foundation / SwiftUI 自带），即使与项目类型重名也跳过
 SYSTEM_CALLS = {"Task", "String", "Int", "Double", "Float", "Bool", "Array", "Dictionary", "Set", "Data",
@@ -62,8 +66,8 @@ SYSTEM_CALLS = {"Task", "String", "Int", "Double", "Float", "Bool", "Array", "Di
                 "JSONDecoder", "JSONEncoder", "NSRegularExpression", "Decimal", "TimeZone", "Locale",
                 "AnyView", "Timer", "FileManager", "UserDefaults", "UIPasteboard", "LAContext", "CGPoint",
                 "CGSize", "CGRect", "ImageRenderer", "HTTPURLResponse", "HTTPCookie", "URLSession",
-                "URLRequest", "AsyncStream", "ProcessInfo", " NWPathMonitor", "NWPathMonitor", "Shader",
-                "DateComponents", "Text", "LocalizedStringKey", "OpenURLAction", "SharePreview"}
+                "AsyncStream", "ProcessInfo", "NWPathMonitor", "Shader",
+                "LocalizedStringKey", "OpenURLAction", "SharePreview"}
 
 DECL = re.compile(
     r"\b(final\s+class|class|struct|enum|protocol|actor)\s+([A-Za-z_]\w*)(<[^{]*?>)?\s*(:\s*[^{]*?)?\{")
@@ -157,28 +161,38 @@ class TypeIndex:
         if t is None or t["kind"] not in ("struct", "class"):
             return None
         main = t["main"]
-        # 显式 init 只认「类型自身缩进 + 4」那一层（嵌套类型的 init 不算）
-        base = t["indent"] + "    "
+        # 显式 init 只认类型体第一层（花括号深度 1）行首的声明：嵌套类型 / 方法体内的 init 不算，
+        # 也不依赖「缩进恰好 4 空格」的假设
         init_line = re.compile(
-            r"^" + re.escape(base)
-            + r"(?:@\w+(?:\([^)\n]*\))?[ \t]+)*"
-            + r"(?:(?:public|internal|private|fileprivate|open|convenience|required|override|nonisolated)[ \t]+)*"
-            + r"init[?!]?[ \t]*(?:<[^>\n]*>)?[ \t]*\(", re.M)
+            r"(?:@\w+(?:\([^)\n]*\))?[ \t]+)*"
+            r"(?:(?:public|internal|private|fileprivate|open|convenience|required|override|nonisolated)[ \t]+)*"
+            r"init[?!]?[ \t]*(?:<[^>\n]*>)?[ \t]*\(")
         explicit = []
         for block in t["blocks"]:
-            for mm in init_line.finditer(block):
+            matches = list(init_line.finditer(block))
+            line_starts = [block.rfind("\n", 0, mm.start()) + 1 for mm in matches]
+            depths = _brace_depths_at(block, line_starts)
+            for mm, depth, line_start in zip(matches, depths, line_starts):
+                if depth != 1 or block[line_start:mm.start()].strip():
+                    continue  # 不在类型体第一层的行首（嵌套类型 / self.init 调用都不算）
                 explicit.append(parse_params(block[mm.end():]))
         if explicit:
             return explicit
         if t["kind"] == "class":
             # 没有显式 init 的类：只要存储属性都有默认值就有隐式 init()，只放行无参构造
             return [([], set(), set())]
-        # memberwise：只看类型自身缩进 + 4 的属性行
+        # memberwise：只看类型体第一层的属性行
         labels, optional, closures = [], set(), set()
-        for line in main.split("\n"):
-            if not line.startswith(base) or line.startswith(base + " "):
-                continue
+        lines = main.split("\n")
+        starts, off = [], 0
+        for line in lines:
+            starts.append(off)
+            off += len(line) + 1
+        depths = _brace_depths_at(main, starts)
+        for line, depth in zip(lines, depths):
             s = line.strip()
+            if not s or depth != 1:
+                continue
             if "{" in s or s.startswith("func") or s.startswith("init") or s.startswith("//"):
                 continue
             if re.search(r"\b(private|fileprivate|static|lazy)\b", s.split(" var ")[0].split(" let ")[0]):
@@ -208,6 +222,25 @@ def find_close(text: str, open_pos: int, open_ch: str = "(", close_ch: str = ")"
             if depth == 0:
                 return i
     return len(text) - 1
+
+
+def _brace_depths_at(code: str, positions: list[int]) -> list[int]:
+    """code 里各下标位置的花括号深度（positions 升序；源码已 blank，字符串注释不会干扰计数）"""
+    out, pos_idx, depth, total = [], 0, 0, len(positions)
+    for i, ch in enumerate(code):
+        while pos_idx < total and positions[pos_idx] == i:
+            out.append(depth)
+            pos_idx += 1
+        if pos_idx >= total:
+            break
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+    while pos_idx < total:
+        out.append(depth)
+        pos_idx += 1
+    return out
 
 
 def iter_depth(text: str):
@@ -256,7 +289,8 @@ def split_default(rest: str):
 def parse_params(after_paren: str):
     """after_paren = '(' 之后的内容；返回 (labels, optional, closures)。
     labels 里 '_' 表示无标签参数；closures 是闭包类型参数的标签集合。"""
-    inner = after_paren[: find_close("(" + after_paren, 0)]
+    # find_close 是在前面补了 '(' 的串上算的：配对 ')' 的下标减 1 才是内容终点（补进去的 '(' 占了第 0 位）
+    inner = after_paren[: find_close("(" + after_paren, 0) - 1]
     labels, optional, closures = [], set(), set()
     for raw in split_top(inner):
         p = raw.strip()

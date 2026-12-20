@@ -52,35 +52,50 @@ struct CoreBusinessModelsTests {
     }
 
     @MainActor
-    @Test("OfflineQueue 按用户 ID 过滤可见队列与失败卡，防止跨账号泄露")
+    @Test("OfflineQueue 按 (服务器, 家庭, 用户) 作用域过滤可见队列与失败卡，防止跨账号泄露")
     func offlineQueueUserIsolation() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("FamilyBillsQueueIsolation-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let scopeA = OfflineQueueScope(serverOrigin: "https://a.example.com", familyId: 1, userId: 101)
+        let scopeB = OfflineQueueScope(serverOrigin: "https://a.example.com", familyId: 1, userId: 202)
         let queue = OfflineQueue(send: { @MainActor _ in
             throw APIError(status: 400, code: "INVALID", message: "校验失败", existing: nil)
         }, directory: dir)
+        queue.scopeProvider = { scopeA }
 
         try queue.enqueue(QueuedWrite(
             kind: .entry, queuedAt: Date(), enqueuerId: 101, path: "/entries",
-            body: Data("{}".utf8), requestId: "r1", entryType: "EXPENSE", amount: "50.00", note: "A 的账"
+            body: Data("{}".utf8), requestId: "r1", entryType: "EXPENSE", amount: "50.00", note: "A 的账",
+            serverOrigin: scopeA.serverOrigin, familyId: scopeA.familyId
         ))
         try queue.enqueue(QueuedWrite(
             kind: .entry, queuedAt: Date(), enqueuerId: 202, path: "/entries",
-            body: Data("{}".utf8), requestId: "r2", entryType: "EXPENSE", amount: "80.00", note: "B 的账"
+            body: Data("{}".utf8), requestId: "r2", entryType: "EXPENSE", amount: "80.00", note: "B 的账",
+            serverOrigin: scopeB.serverOrigin, familyId: scopeB.familyId
         ))
 
-        #expect(queue.visibleItems(for: 101).map(\.requestId) == ["r1"])
-        #expect(queue.pendingCount(for: 101) == 1)
-        #expect(queue.pendingTotal(for: 101) == 50)
-        #expect(queue.visibleItems(for: 202).map(\.requestId) == ["r2"])
-        #expect(queue.visibleItems(for: 999).isEmpty)
+        #expect(queue.visibleItems.map(\.requestId) == ["r1"])
+        #expect(queue.pendingCount == 1)
+        #expect(queue.pendingTotal == 50)
 
+        // 只重放当前作用域的项：A 的进失败卡，B 的原地保留
         _ = await queue.replay()
-        #expect(queue.visibleFailures(for: 101).count == 1)
-        #expect(queue.visibleFailures(for: 202).count == 1)
-        #expect(queue.visibleFailures(for: 999).isEmpty)
+        #expect(queue.visibleFailures.count == 1)
+        #expect(queue.items.map(\.requestId) == ["r2"])
+
+        queue.scopeProvider = { scopeB }
+        #expect(queue.visibleItems.map(\.requestId) == ["r2"])
+        #expect(queue.pendingCount == 1)
+        #expect(queue.pendingTotal == 80)
+        #expect(queue.visibleFailures.isEmpty)
+
+        // 未登录（提供者返回 nil）：什么都不显示，也不误清任何作用域的账
+        queue.scopeProvider = { nil }
+        #expect(queue.visibleItems.isEmpty)
+        #expect(queue.visibleFailures.isEmpty)
+        #expect(queue.items.count == 1)
     }
 
     @Test("Money.compactFormatted 省略整数 .00 保留千分位与小数")
@@ -89,10 +104,23 @@ struct CoreBusinessModelsTests {
         #expect(Money.compactFormatted(Decimal(string: "1234.50", locale: nil) ?? 0) == "1,234.50")
     }
 
+    @Test("余额文本严格解析：千分位 / 科学计数法 / nan / 多位小数一律拒绝，防静默截断")
+    func balanceTextStrictParsing() {
+        #expect(AccountService.parseBalanceText("1234.56") == Money.parse("1234.56"))
+        #expect(AccountService.parseBalanceText(" -3.5 ") == Money.parse("-3.5"))
+        #expect(AccountService.parseBalanceText("0") == 0)
+        #expect(AccountService.parseBalanceText("") == nil)
+        #expect(AccountService.parseBalanceText("1,234.56") == nil)
+        #expect(AccountService.parseBalanceText("100abc") == nil)
+        #expect(AccountService.parseBalanceText("nan") == nil)
+        #expect(AccountService.parseBalanceText("1e5") == nil)
+        #expect(AccountService.parseBalanceText("1.234") == nil)
+    }
+
     @Test("通知顺延触发标记与去重键，以及 HealthKit 同步标识稳定")
-    func notificationScheduleAndHealthSyncID() {
+    func notificationScheduleAndHealthSyncID() throws {
         let pastDue = "2026-01-02"
-        let now = LedgerDate.parse("2026-01-01")?.addingTimeInterval(10 * 3_600) ?? Date()
+        let now = try #require(LedgerDate.parse("2026-01-01")?.addingTimeInterval(10 * 3_600))
         let schedule = NotificationPayloadBuilder.billTriggerSchedule(dueDate: pastDue, now: now)
         #expect(schedule?.isDeferred == true)
 

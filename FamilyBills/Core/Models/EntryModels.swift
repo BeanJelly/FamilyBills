@@ -228,8 +228,9 @@ struct RestoreResult: Codable, Hashable, Sendable {
 }
 
 struct RecognizedItem: Codable, Hashable, Sendable, Identifiable {
-    /// type + amount + occurredOn 组合作为前端列表标识
-    var id: String { "\(type.rawValue)-\(occurredOn ?? "")-\(amount ?? "")-\(note ?? "")" }
+    /// 客户端生成的列表标识（不参与编解码）：同一张票据可能出现完全相同的两行（同日同额同备注），
+    /// 用字段拼 id 会在 RecognizedItemsSheet 里碰撞导致选择串行
+    let id = UUID()
 
     let type: EntryType
     let amount: String?
@@ -242,6 +243,11 @@ struct RecognizedItem: Codable, Hashable, Sendable, Identifiable {
     let occurredOn: String?
     let occurredTime: String?
     let discountAmount: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case type, amount, categoryId, categoryName, note, paymentMethod
+        case accountId, accountName, occurredOn, occurredTime, discountAmount
+    }
 }
 
 struct RecognitionResponse: Codable, Hashable, Sendable {

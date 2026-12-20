@@ -61,4 +61,74 @@ struct CSVImportParserTests {
         #expect(id1 == id1Again)
         #expect(id1 != id2)
     }
+
+    @Test("单元格里未转义的引号不会吞掉后续行")
+    func unquotedMidCellQuoteDoesNotSwallowRows() {
+        // 旧实现把单元格里第一个 " 当引号字段的开端，把后面的行全吞进一个字段
+        let csv = """
+        日期,类型,分类,金额,账户,备注
+        2026-06-01,支出,日用,45.00,招商银行,买了13"笔记本支架
+        2026-06-02,支出,餐饮,20.00,招商银行,午饭
+        """
+        let result = CSVImportParser.parse(csv)
+        #expect(result.format == .generic)
+        #expect(result.rows.count == 2)
+        #expect(result.rows[0].note.contains("笔记本"))
+        #expect(result.rows[0].amount == "45.00")
+        #expect(result.rows[1].occurredOn == "2026-06-02")
+        #expect(result.rows[1].note == "午饭")
+    }
+
+    @Test("UTF-16LE BOM 文件解码正确（部分记账 App 的导出编码）")
+    func decodesUtf16LittleEndianBom() {
+        let text = """
+        日期,类型,分类,金额,账户,备注
+        2026-06-03,支出,交通,8.00,地铁卡,通勤
+        """
+        var data = Data([0xFF, 0xFE]) // UTF-16LE BOM
+        data.append(contentsOf: text.data(using: .utf16LittleEndian) ?? Data())
+
+        // decodeText 按 LE 解码（BOM 保留为字符，parse 负责剥掉）
+        #expect(CSVImportParser.decodeText(data) == "\u{FEFF}" + text)
+        let result = CSVImportParser.parse(CSVImportParser.decodeText(data))
+        #expect(result.format == .generic)
+        #expect(result.rows.count == 1)
+        #expect(result.rows[0].type == .expense)
+        #expect(result.rows[0].amount == "8.00")
+        #expect(result.rows[0].note == "通勤")
+    }
+
+    @Test("本站导出（ledger）与支付宝（alipay）表头都能识别并解析")
+    func parsesLedgerAndAlipayHeaders() {
+        let ledgerCSV = """
+        账目ID,发生日期,发生时刻,收支类型,金额,分类,账户,收付款人,备注,录入人
+        9001,2026-05-01,09:30:00,支出,45.50,餐饮,招商银行,小爱,午饭,小爱
+        9002,2026-05-02,21:05:00,收入,8600.00,工资,微信钱包,老婆,工资,老婆
+        """
+        let ledger = CSVImportParser.parse(ledgerCSV)
+        #expect(ledger.format == .ledger)
+        #expect(ledger.rows.count == 2)
+        #expect(ledger.rows[0].type == .expense)
+        #expect(ledger.rows[0].amount == "45.50")
+        #expect(ledger.rows[0].occurredOn == "2026-05-01")
+        #expect(ledger.rows[0].occurredTime == "09:30:00")
+        #expect(ledger.rows[0].memberName == "小爱")
+        #expect(ledger.rows[1].type == .income)
+        #expect(ledger.rows[1].occurredTime == "21:05:00")
+
+        let alipayCSV = """
+        交易号,交易创建时间,交易对方,商品说明,收/支,金额,收/付款方式,交易分类
+        2026050120001201,2026-05-01 12:30:00,咖啡店,拿铁,支出,¥32.50,余额,餐饮消费
+        2026050220001202,2026-05-02 08:10:00,张三,转账,收入,¥200.00,余额宝,转账
+        """
+        let alipay = CSVImportParser.parse(alipayCSV)
+        #expect(alipay.format == .alipay)
+        #expect(alipay.rows.count == 2)
+        // 收入里的「余额宝 / 转账」是中性资金流转：跳过不计收支
+        #expect(alipay.rows[0].type == .expense)
+        #expect(alipay.rows[0].amount == "32.50")
+        #expect(alipay.rows[0].occurredOn == "2026-05-01")
+        #expect(alipay.rows[1].isSkipped)
+        #expect(alipay.rows[1].skipReason == "中性资金流转")
+    }
 }

@@ -40,7 +40,8 @@ final class AdminService {
     }
 
     func runAutomationTask(_ task: String) async throws {
-        try await api.requestEmpty(.post, "admin/automation/\(task)", body: try api.encode(EmptyBody()))
+        let encoded = try APIClient.encodePathSegment(task)
+        try await api.requestEmpty(.post, "admin/automation/\(encoded)", body: try api.encode(EmptyBody()))
     }
 
     func featureUsage() async throws -> [FeatureUsageRow] {

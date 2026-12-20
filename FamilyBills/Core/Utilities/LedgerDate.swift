@@ -107,7 +107,12 @@ enum LedgerDate {
     /// ASCII "yyyy-MM-dd" 直接走整数 Sakamoto 算法求星期，零 Calendar / Date 分配；
     /// 其余写法（带时刻 / 空白 / 非法日期）回退 parse，行为与旧实现一致。
     static func dayLabel(_ date: String) -> String {
-        if date == today() { return "今天" }
+        dayLabel(date, today: today())
+    }
+
+    /// 调用方已备好「今天」的重载：分组循环里不再每组各读一次时钟
+    static func dayLabel(_ date: String, today todayValue: String) -> String {
+        if date == todayValue { return "今天" }
         if let parts = asciiDateParts(date),
            let weekday = gregorianWeekday(year: parts.year, month: parts.month, day: parts.day) {
             let month = parts.month
@@ -166,7 +171,8 @@ enum LedgerDate {
     // MARK: - 解析与转换
 
     /// 宽容解析接口时间戳：接受 `2026-11-16T09:12:33.123456+08:00`（小数秒 0–9 位）、`…Z`、
-    /// `…±HH:MM`、`2026-11-16T09:12:33`（无时区按上海）、`2026-11-16`（当天 00:00 上海时间）
+    /// `…±HH:MM`、`2026-11-16T09:12:33`（无时区按上海）、`2026-11-16`（当天 00:00 上海时间）。
+    /// 所有数字段只接受 ASCII 0–9（全角 / 阿拉伯-印度数字一律拒绝），且带下限校验
     static func parse(_ value: String) -> Date? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let characters = Array(text)
@@ -175,8 +181,9 @@ enum LedgerDate {
         let yearText = String(characters[0..<4])
         let monthText = String(characters[5..<7])
         let dayText = String(characters[8..<10])
-        guard let year = Int(yearText), let month = Int(monthText), let day = Int(dayText),
+        guard let year = asciiDigits(yearText), let month = asciiDigits(monthText), let day = asciiDigits(dayText),
               yearText.count == 4, monthText.count == 2, dayText.count == 2,
+              year >= 1,
               month >= 1, month <= 12, day >= 1, day <= 31 else { return nil }
 
         var hour = 0
@@ -192,23 +199,26 @@ enum LedgerDate {
             guard characters.count >= cursor + 5, characters[cursor + 2] == ":" else { return nil }
             let hourText = String(characters[cursor..<(cursor + 2)])
             let minuteText = String(characters[(cursor + 3)..<(cursor + 5)])
-            guard let parsedHour = Int(hourText), let parsedMinute = Int(minuteText),
+            guard let parsedHour = asciiDigits(hourText), let parsedMinute = asciiDigits(minuteText),
                   hourText.count == 2, minuteText.count == 2,
-                  parsedHour <= 23, parsedMinute <= 59 else { return nil }
+                  parsedHour >= 0, parsedHour <= 23, parsedMinute >= 0, parsedMinute <= 59 else { return nil }
             hour = parsedHour
             minute = parsedMinute
             cursor += 5
             if cursor < characters.count, characters[cursor] == ":" {
                 guard characters.count >= cursor + 3 else { return nil }
                 let secondText = String(characters[(cursor + 1)..<(cursor + 3)])
-                guard let parsedSecond = Int(secondText), secondText.count == 2, parsedSecond <= 59 else { return nil }
+                guard let parsedSecond = asciiDigits(secondText), secondText.count == 2,
+                      parsedSecond >= 0, parsedSecond <= 59 else { return nil }
                 second = parsedSecond
                 cursor += 3
             }
             if cursor < characters.count, characters[cursor] == "." || characters[cursor] == "," {
                 cursor += 1
                 var fraction = ""
-                while cursor < characters.count, let digit = characters[cursor].wholeNumberValue, digit >= 0, digit <= 9 {
+                while cursor < characters.count,
+                      let digit = characters[cursor].wholeNumberValue,
+                      characters[cursor] >= "0", characters[cursor] <= "9", digit >= 0, digit <= 9 {
                     if fraction.count < 3 { fraction.append(characters[cursor]) }
                     cursor += 1
                 }
@@ -225,9 +235,9 @@ enum LedgerDate {
                     guard characters.count >= cursor + 6, characters[cursor + 3] == ":" else { return nil }
                     let offsetHourText = String(characters[(cursor + 1)..<(cursor + 3)])
                     let offsetMinuteText = String(characters[(cursor + 4)..<(cursor + 6)])
-                    guard let offsetHour = Int(offsetHourText), let offsetMinute = Int(offsetMinuteText),
+                    guard let offsetHour = asciiDigits(offsetHourText), let offsetMinute = asciiDigits(offsetMinuteText),
                           offsetHourText.count == 2, offsetMinuteText.count == 2,
-                          offsetHour <= 23, offsetMinute <= 59 else { return nil }
+                          offsetHour >= 0, offsetHour <= 23, offsetMinute >= 0, offsetMinute <= 59 else { return nil }
                     let magnitude = offsetHour * 3600 + offsetMinute * 60
                     offsetSeconds = marker == "+" ? magnitude : -magnitude
                     cursor += 6
@@ -265,6 +275,16 @@ enum LedgerDate {
     }
 
     // MARK: - 内部实现
+
+    /// 全部字符都是 ASCII 数字（0…9）时返回对应整数；空串 / 全角 / 阿拉伯-印度数字等返回 nil
+    private static func asciiDigits(_ text: String) -> Int? {
+        var number = 0
+        for byte in text.utf8 {
+            guard byte >= 48, byte <= 57 else { return nil }
+            number = number * 10 + Int(byte - 48)
+        }
+        return text.isEmpty ? nil : number
+    }
 
     /// "yyyy-MM" → (year, month)；严格 7 字节 ASCII（第 5 字节是 "-"），格式不对返回 nil
     private static func monthParts(_ month: String) -> (year: Int, month: Int)? {

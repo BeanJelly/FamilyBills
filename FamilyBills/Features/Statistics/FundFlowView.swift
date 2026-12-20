@@ -3,10 +3,25 @@ import SwiftUI
 // 任务 B4 · 资金流向桑基图（Canvas 自绘：列标题 + 胶囊节点 + 来源→目标渐变贝塞尔色带）。
 // 收入列 → 账户列 → 支出列；选中色带时高亮相连节点并淡化其余路径，支持复点取消与触觉反馈。
 
+/// 桑基列：节点几何一律按（列，名称）寻址——收入与支出可能存在同名分类（如「其他」），
+/// 平面 String 键会让两列互相覆盖高度 / 槽位，画出倒卷色带
+private enum SankeyColumn: Hashable {
+    case income
+    case account
+    case expense
+}
+
+/// （列，名称）节点键
+private struct SankeyNodeKey: Hashable {
+    let column: SankeyColumn
+    let name: String
+}
+
 /// 桑基布局：节点列与色带（Canvas 渲染与命中测试共用）
 struct FundFlowLayout {
     struct Node {
         let name: String
+        let column: SankeyColumn
         let value: Decimal
         let x: CGFloat
         let top: CGFloat
@@ -19,6 +34,8 @@ struct FundFlowLayout {
         let linkIndex: Int
         let sourceName: String
         let targetName: String
+        let sourceColumn: SankeyColumn
+        let targetColumn: SankeyColumn
         let startX: CGFloat
         let startYTop: CGFloat
         let startYBottom: CGFloat
@@ -143,8 +160,8 @@ private final class FundFlowLayoutBox {
             for column in layout.columns {
                 for node in column {
                     let isConnected = activeRibbon == nil
-                        || activeRibbon?.sourceName == node.name
-                        || activeRibbon?.targetName == node.name
+                        || (activeRibbon?.sourceName == node.name && activeRibbon?.sourceColumn == node.column)
+                        || (activeRibbon?.targetName == node.name && activeRibbon?.targetColumn == node.column)
                     let nodeAlpha: CGFloat = isConnected ? 1.0 : 0.36
                     let rect = CGRect(
                         x: node.x - nodeWidth / 2,
@@ -256,28 +273,39 @@ private final class FundFlowLayoutBox {
         let incomeNodes = flow.incomeNodes
         let accountNodes = flow.accountNodes
         let expenseNodes = flow.expenseNodes
+        let incomeSet = Set(incomeNodes)
+        let expenseSet = Set(expenseNodes)
 
-        // 节点流入 / 流出一次 O(L) 遍历算好
-        var nodeInflow: [String: Decimal] = [:]
-        var nodeOutflow: [String: Decimal] = [:]
-        for link in flow.links {
-            nodeOutflow[link.source, default: 0] += link.value
-            nodeInflow[link.target, default: 0] += link.value
+        // 链路端点定列：起点只在收入 / 账户两列，终点只在账户 / 支出两列。
+        // 名称同时出现在收入与支出（如「其他」）时按所在列拆开，几何互不覆盖
+        func sourceKey(_ name: String) -> SankeyNodeKey {
+            SankeyNodeKey(column: incomeSet.contains(name) ? .income : .account, name: name)
         }
-        func nodeValue(_ name: String) -> Decimal {
-            let inflow = nodeInflow[name] ?? 0
-            let outflow = nodeOutflow[name] ?? 0
+        func targetKey(_ name: String) -> SankeyNodeKey {
+            SankeyNodeKey(column: expenseSet.contains(name) ? .expense : .account, name: name)
+        }
+
+        // 节点流入 / 流出一次 O(L) 遍历算好（负值链路不计入，厚度按 0 处理）
+        var nodeInflow: [SankeyNodeKey: Decimal] = [:]
+        var nodeOutflow: [SankeyNodeKey: Decimal] = [:]
+        for link in flow.links where link.value > 0 {
+            nodeOutflow[sourceKey(link.source), default: 0] += link.value
+            nodeInflow[targetKey(link.target), default: 0] += link.value
+        }
+        func nodeValue(_ key: SankeyNodeKey) -> Decimal {
+            let inflow = nodeInflow[key] ?? 0
+            let outflow = nodeOutflow[key] ?? 0
             return inflow > outflow ? inflow : outflow
         }
 
-        func columnTotal(_ names: [String]) -> Decimal {
-            names.reduce(Decimal(0)) { $0 + nodeValue($1) }
+        func columnTotal(_ names: [String], _ column: SankeyColumn) -> Decimal {
+            names.reduce(Decimal(0)) { $0 + nodeValue(SankeyNodeKey(column: column, name: $1)) }
         }
 
-        func buildColumn(_ names: [String], xFraction: CGFloat, color: Color,
-                         labelLeading: Bool) -> [FundFlowLayout.Node] {
+        func buildColumn(_ names: [String], _ column: SankeyColumn, xFraction: CGFloat,
+                         color: Color, labelLeading: Bool) -> [FundFlowLayout.Node] {
             guard !names.isEmpty else { return [] }
-            let total = columnTotal(names)
+            let total = columnTotal(names, column)
             guard total > 0 else { return [] }
             let count = CGFloat(names.count)
             // 节点过多时间隙收缩，保证「4pt 最小节点 + 间隙」也放得下，末尾节点不被挤出画布
@@ -290,7 +318,8 @@ private final class FundFlowLayoutBox {
             let available = Swift.max(usableHeight - gaps, 20)
             // 先按占比分配，再整体缩放抵消「最小 4pt」逐个抬底带来的累加溢出
             let rawHeights = names.map { name in
-                max(CGFloat((nodeValue(name) / total).doubleValue) * available, 4)
+                let value = nodeValue(SankeyNodeKey(column: column, name: name))
+                return max(CGFloat((value / total).doubleValue) * available, 4)
             }
             let rawSum = rawHeights.reduce(0, +)
             let scale = rawSum > available && rawSum > 0 ? available / rawSum : 1
@@ -305,7 +334,8 @@ private final class FundFlowLayoutBox {
                 )
                 result.append(FundFlowLayout.Node(
                     name: name,
-                    value: nodeValue(name),
+                    column: column,
+                    value: nodeValue(SankeyNodeKey(column: column, name: name)),
                     x: x,
                     top: cursor,
                     height: nodeHeight,
@@ -317,69 +347,60 @@ private final class FundFlowLayoutBox {
             return result
         }
 
-        let incomeColumn = buildColumn(incomeNodes, xFraction: columnXs[0],
+        let incomeColumn = buildColumn(incomeNodes, .income, xFraction: columnXs[0],
                                        color: Theme.income, labelLeading: true)
-        let accountColumn = buildColumn(accountNodes, xFraction: columnXs[1],
+        let accountColumn = buildColumn(accountNodes, .account, xFraction: columnXs[1],
                                         color: Theme.primaryDark, labelLeading: width < 340)
-        let expenseColumn = buildColumn(expenseNodes, xFraction: columnXs[2],
+        let expenseColumn = buildColumn(expenseNodes, .expense, xFraction: columnXs[2],
                                         color: Theme.primary, labelLeading: false)
 
-        var nodeTop: [String: CGFloat] = [:]
-        var nodeHeight: [String: CGFloat] = [:]
-        var nodeX: [String: CGFloat] = [:]
-        var nodeColor: [String: Color] = [:]
-        for (columnIndex, column) in [incomeColumn, accountColumn, expenseColumn].enumerated() {
-            for node in column {
-                nodeTop[node.name] = node.top
-                nodeHeight[node.name] = node.height
-                nodeX[node.name] = node.x
-                nodeColor[node.name] = columnColor(columnIndex)
-            }
+        var nodeTop: [SankeyNodeKey: CGFloat] = [:]
+        var nodeHeight: [SankeyNodeKey: CGFloat] = [:]
+        var nodeX: [SankeyNodeKey: CGFloat] = [:]
+        for node in incomeColumn + accountColumn + expenseColumn {
+            let key = SankeyNodeKey(column: node.column, name: node.name)
+            nodeTop[key] = node.top
+            nodeHeight[key] = node.height
+            nodeX[key] = node.x
         }
 
-        var slotsOut: [String: CGFloat] = [:]
-        var slotsIn: [String: CGFloat] = [:]
+        var slotsOut: [SankeyNodeKey: CGFloat] = [:]
+        var slotsIn: [SankeyNodeKey: CGFloat] = [:]
         var ribbons: [FundFlowLayout.Ribbon] = []
         for (index, link) in flow.links.enumerated() {
-            guard let sourceTop = nodeTop[link.source], let sourceHeight = nodeHeight[link.source],
-                  let sourceX = nodeX[link.source],
-                  let targetTop = nodeTop[link.target], let targetHeight = nodeHeight[link.target],
-                  let targetX = nodeX[link.target],
-                  let sourceColor = nodeColor[link.source],
-                  let targetColor = nodeColor[link.target] else { continue }
-            let sourceValue = nodeValue(link.source)
-            let targetValue = nodeValue(link.target)
+            guard link.value > 0 else { continue }
+            let sourceNode = sourceKey(link.source)
+            let targetNode = targetKey(link.target)
+            guard let sourceTop = nodeTop[sourceNode], let sourceHeight = nodeHeight[sourceNode],
+                  let sourceX = nodeX[sourceNode],
+                  let targetTop = nodeTop[targetNode], let targetHeight = nodeHeight[targetNode],
+                  let targetX = nodeX[targetNode] else { continue }
+            let sourceValue = nodeValue(sourceNode)
+            let targetValue = nodeValue(targetNode)
             guard sourceValue > 0, targetValue > 0 else { continue }
             let thicknessSource = CGFloat((link.value / sourceValue).doubleValue) * sourceHeight
             let thicknessTarget = CGFloat((link.value / targetValue).doubleValue) * targetHeight
-            let sourceOffset = slotsOut[link.source] ?? 0
-            let targetOffset = slotsIn[link.target] ?? 0
+            let sourceOffset = slotsOut[sourceNode] ?? 0
+            let targetOffset = slotsIn[targetNode] ?? 0
             ribbons.append(FundFlowLayout.Ribbon(
                 linkIndex: index,
                 sourceName: link.source,
                 targetName: link.target,
+                sourceColumn: sourceNode.column,
+                targetColumn: targetNode.column,
                 startX: sourceX + nodeWidth / 2,
                 startYTop: sourceTop + sourceOffset,
                 startYBottom: sourceTop + sourceOffset + thicknessSource,
                 endX: targetX - nodeWidth / 2,
                 endYTop: targetTop + targetOffset,
                 endYBottom: targetTop + targetOffset + thicknessTarget,
-                sourceColor: sourceColor,
-                targetColor: targetColor
+                sourceColor: sourceNode.column == .income ? Theme.income : Theme.primaryDark,
+                targetColor: targetNode.column == .expense ? Theme.primary : Theme.primaryDark
             ))
-            slotsOut[link.source] = sourceOffset + thicknessSource
-            slotsIn[link.target] = targetOffset + thicknessTarget
+            slotsOut[sourceNode] = sourceOffset + thicknessSource
+            slotsIn[targetNode] = targetOffset + thicknessTarget
         }
         return FundFlowLayout(columns: [incomeColumn, accountColumn, expenseColumn], ribbons: ribbons)
-    }
-
-    /// 列序号 → 颜色（0 收入 / 1 账户 / 2 支出）
-    private func columnColor(_ column: Int) -> Color {
-        switch column {
-        case 0: return Theme.income
-        case 1: return Theme.primaryDark
-        default: return Theme.primary
-        }
     }
 
     // MARK: - 命中测试

@@ -63,8 +63,14 @@ enum RecurringMath {
             // 锚点 = 上次生成/跳过的扣款日；无锚点 = 起始日（缺省今天）
             let anchor = item.lastGeneratedOn ?? item.startDate ?? today
             if anchor > today { return anchor }
-            let days = item.intervalDays ?? 2
+            // intervalDays 配成 0 / 负数时按 1 天兜底，避免除零与原地踏步
+            let days = max(item.intervalDays ?? 2, 1)
             guard let diff = daysBetween(anchor, today) else { return LedgerDate.shiftDays(anchor, days) }
+            // 今天这一期已经生成过（lastGeneratedOn == today）：下一期从 anchor + days 起，
+            // 不再返回今天重复扣款（与 recurringDues 的「严格晚于今天」口径一致）
+            if diff == 0, item.lastGeneratedOn != nil {
+                return LedgerDate.shiftDays(anchor, days)
+            }
             let gap = ((diff + days - 1) / days) * days
             return LedgerDate.shiftDays(anchor, gap)
         default:
@@ -81,6 +87,8 @@ enum RecurringMath {
 
     static func status(_ item: Recurring, today: String = LedgerDate.today()) -> RecurringStatus {
         if !item.active { return .stopped }
+        // 未来才开始（次年房租等）：起始日没到就显示「未开始」，不算「生效中」
+        if let start = item.startDate, start > today { return .pending }
         let next = nextDue(item, today: today)
         if let start = item.startDate, start > next { return .pending }
         if let end = item.endDate, end < next { return .completed }
@@ -114,7 +122,7 @@ enum RecurringMath {
             return remainingPeriods == 1 ? "约 1 年" : "约 \(String(remainingPeriods)) 年"
         }
         if item.frequency == APIConstants.frequencyInterval {
-            return "约 \(String(remainingPeriods * (item.intervalDays ?? 2))) 天"
+            return "约 \(String(remainingPeriods * max(item.intervalDays ?? 2, 1))) 天"
         }
         let months = item.frequency == APIConstants.frequencyWeekly
             ? Int((Double(remainingPeriods) * 7 / 30.4).rounded())
@@ -224,10 +232,13 @@ enum RecurringMath {
                 due = LedgerDate.shiftDays(due, steps * days)
             }
             while due.hasPrefix(month) {
-                if due > today, due >= start, due <= end {
+                if due > today, due >= start, due <= end, LedgerDate.isValidDate(due) {
                     dues.append(due)
                 }
-                due = LedgerDate.shiftDays(due, days)
+                // 锚点畸形（解析失败 shiftDays 原样返回）时游标不再前进：必须兜底跳出，否则死循环
+                let next = LedgerDate.shiftDays(due, days)
+                guard next > due else { break }
+                due = next
             }
         default:
             let day = rule.dayOfMonth ?? 1
@@ -318,7 +329,8 @@ enum RecurringMath {
         case APIConstants.frequencyYearly:
             return makeDate(year: year(ofDate: date) + periods, month: item.monthOfYear ?? 1, day: item.dayOfMonth ?? 1)
         case APIConstants.frequencyInterval:
-            return LedgerDate.shiftDays(date, periods * (item.intervalDays ?? 2))
+            // intervalDays 畸形（0 / 负数）按 1 天兜底：periodRange 里已同步钳制，这里防止计划表游标原地踏步
+            return LedgerDate.shiftDays(date, periods * max(item.intervalDays ?? 2, 1))
         default:
             return makeDate(year: year(ofDate: date), month: monthNumber(ofDate: date) + periods, day: item.dayOfMonth ?? 1)
         }

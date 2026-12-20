@@ -29,6 +29,10 @@ final class AccountsModel {
     var errorTick = 0
     /// 删除 / 恢复进行中的行级互斥锁（双击不再连发两个请求）
     private(set) var isMutating = false
+    /// 已带着最新数据返回时记录的「accounts:entries」revision 键：
+    /// deleteOrRestore 成功后 dataChanged 会再 bump 一次 revision，task(id:) 重触发时
+    /// 比对它跳过重复拉取（同一变化不再连发两遍请求）
+    @ObservationIgnored var loadedRevisionKey = ""
 
     @ObservationIgnored private var generation = 0
 
@@ -51,7 +55,12 @@ final class AccountsModel {
     private func subtitle(for account: Account) -> String {
         var parts: [String] = []
         if account.type == .credit, let statementDay = account.statementDay {
-            parts.append("账单日 " + String(statementDay) + " 日 · 还款日 " + String(account.dueDay ?? 0) + " 日")
+            var cycle = "账单日 " + String(statementDay) + " 日"
+            // 未设还款日的信用卡只显示账单日，不再出现「还款日 0 日」
+            if let dueDay = account.dueDay {
+                cycle += " · 还款日 " + String(dueDay) + " 日"
+            }
+            parts.append(cycle)
         } else {
             parts.append("期初 " + Money.signed(account.initialBalance))
         }
@@ -144,6 +153,8 @@ final class AccountsModel {
             }
             await load(app)
             app.dataChanged(domains: .accounts)
+            // dataChanged 刚 bump 过 revision：记录当前键，让 task(id:) 的这轮重触发直接跳过
+            loadedRevisionKey = String(app.revisions.accounts) + ":" + String(app.revisions.entries)
             successTick += 1
             if account.archived {
                 app.toast.success("已恢复")
@@ -248,6 +259,10 @@ struct AccountsSettingsView: View {
             model.hydrateFromCache(app)
         }
         .task(id: String(app.revisions.accounts) + ":" + String(app.revisions.entries)) {
+            // deleteOrRestore 已带着 revision 同步后的数据返回：这一轮重触发无需再拉
+            if model.loadedRevisionKey == String(app.revisions.accounts) + ":" + String(app.revisions.entries) {
+                return
+            }
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)

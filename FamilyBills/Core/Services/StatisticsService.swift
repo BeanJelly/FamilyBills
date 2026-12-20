@@ -65,14 +65,17 @@ final class StatisticsService {
         try await api.request(.get, "report", query: ["year": String(year)])
     }
 
-    /// 月度复盘（regenerate 时追加 regenerate=true，强制重出摘要）
+    /// 月度复盘（regenerate 时追加 regenerate=true，强制重出摘要）。
+    /// regenerate 有服务端副作用（重新调用 LLM、重复扣额度）：放宽超时到 60 秒并禁用 GET 自动重试，
+    /// 避免「>20s 超时重发一次」把额度双扣
     func review(year: Int, month: Int, regenerate: Bool = false) async throws -> ReviewData {
         let params: APIClient.Query = [
             "year": String(year),
             "month": String(month),
             "regenerate": regenerate ? "true" : nil,
         ]
-        return try await api.request(.get, "review", query: params)
+        return try await api.request(.get, "review", query: params,
+                                     timeout: 60, retryable: !regenerate)
     }
 
     func healthCheck() async throws -> HealthReport {

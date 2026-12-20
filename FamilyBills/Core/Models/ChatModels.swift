@@ -90,9 +90,18 @@ struct PendingMessage: Identifiable, Hashable, Sendable {
 enum ChatSeq {
     /// -1 / 0 / 1
     static func compare(_ a: String, _ b: String) -> Int {
-        if a.count != b.count { return a.count < b.count ? -1 : 1 }
-        if a == b { return 0 }
-        return a < b ? -1 : 1
+        let sa = stripLeadingZeros(a)
+        let sb = stripLeadingZeros(b)
+        if sa.count != sb.count { return sa.count < sb.count ? -1 : 1 }
+        if sa == sb { return 0 }
+        return sa < sb ? -1 : 1
+    }
+
+    /// 去掉前导零（保留 "0" 本身），避免 "007" 按位数误判为大于 "10"
+    private static func stripLeadingZeros(_ s: String) -> String {
+        guard s.count > 1, s.hasPrefix("0") else { return s }
+        let stripped = String(s.drop(while: { $0 == "0" }))
+        return stripped.isEmpty ? "0" : stripped
     }
 
     static func max(_ a: String, _ b: String) -> String {

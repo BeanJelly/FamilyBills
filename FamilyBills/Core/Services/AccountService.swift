@@ -23,7 +23,7 @@ final class AccountService {
             let parsedBalance: Decimal
             if trimmed.isEmpty {
                 parsedBalance = 0
-            } else if let decimal = Money.parse(trimmed) {
+            } else if let decimal = AccountService.parseBalanceText(trimmed) {
                 parsedBalance = decimal
             } else {
                 throw APIError(status: 400, code: "INVALID_AMOUNT", message: "期初余额格式不正确", existing: nil)
@@ -77,9 +77,20 @@ final class AccountService {
         try await api.request(.post, "accounts/\(id)/restore")
     }
 
+    /// 余额文本严格校验 + 解析（期初余额 / 一键对账共用），空串返回 nil。
+    /// Decimal(string:) 对 "1,234.56"（千分位）、"nan"、科学计数法这类输入会宽松解析造成静默截断或串值；
+    /// 这里先用 isDecimalText 限定「至多两位小数的十进制」，再按 Decimal 精确解析
+    nonisolated static func parseBalanceText(_ text: String) -> Decimal? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Money.isDecimalText(trimmed), let parsed = Money.parse(trimmed) else {
+            return nil
+        }
+        return parsed
+    }
+
     /// 一键对账：按当前真实余额校准期初差额（不产生流水，不影响收支统计）
     func reconcile(id: Int, currentBalance: String) async throws -> Account {
-        guard let parsed = Money.parse(currentBalance) else {
+        guard let parsed = AccountService.parseBalanceText(currentBalance) else {
             throw APIError(status: 400, code: "INVALID_AMOUNT", message: "当前余额格式不正确", existing: nil)
         }
         return try await api.request(.post, "accounts/\(id)/reconcile",

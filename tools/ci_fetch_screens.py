@@ -9,13 +9,16 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 REPO = "BeanJelly/FamilyBills"
 BRANCH = "ci-screens"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if hasattr(sys.stdout, "buffer"):
-    sys.stdout.buffer.reconfigure(encoding="utf-8", errors="replace") if hasattr(sys.stdout.buffer, "reconfigure") else None
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 
 def fetch(url, binary=False):
@@ -38,11 +41,14 @@ items = json.loads(fetch(f"https://api.github.com/repos/{REPO}/contents/shots?re
 shots = sorted((item for item in items if item["name"].endswith(".png")), key=lambda item: item["name"])
 done = 0
 for item in shots:
-    path = os.path.join(out, item["name"])
+    # basename 防路径穿越；URL 里带中文文件名要 quote，否则请求 404
+    fname = os.path.basename(item["name"])
+    path = os.path.join(out, fname)
     if os.path.exists(path) and os.path.getsize(path) > 0:
         continue
+    quoted = urllib.parse.quote(fname)
     with open(path, "wb") as handle:
-        handle.write(fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/shots/{item['name']}", binary=True))
+        handle.write(fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/shots/{quoted}", binary=True))
     done += 1
 say(f"截图 {len(shots)} 张，本次下载 {done} 张 → {out}")
 log = os.path.join(out, "ui-test.log")

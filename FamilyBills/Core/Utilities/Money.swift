@@ -5,6 +5,8 @@ enum Money {
     static let maxText = "99999999.99"
     /// 记账金额上限；用字符串构造，避免浮点尾数
     private static let maxAmount = Decimal(string: maxText) ?? 0
+    /// U+2212 负号（数学减号，比 ASCII 连字符宽，金额展示用）
+    private static let minusPrefix = "−"
 
     /// 10^0 … 10^20 乘法因子表（Decimal 乘 10 的幂精确；scale 上限 20，见 roundedParts）
     private static let pow10: [Decimal] = {
@@ -24,9 +26,11 @@ enum Money {
         return (parts.negative ? "-" : "") + group(parts.whole) + fractionTail(parts.fraction)
     }
 
-    /// 负号（U+2212 "−"）置于 ¥ 前："¥1,234.56" / "−¥1,234.56"
+    /// 负号（U+2212 "−"）置于 ¥ 前："¥1,234.56" / "−¥1,234.56"。
+    /// 正负以「舍入到 digits 位之后」为准：-0.004 舍入成 0.00 后不得再显示成 "−¥0.00"（旧实现看原始值正负）
     static func signed(_ value: Decimal, digits: Int = 2) -> String {
-        minusSign(value) + "¥" + format(value.absolute, digits: digits)
+        let parts = roundedParts(value, digits: digits)
+        return (parts.negative ? minusPrefix : "") + "¥" + group(parts.whole) + fractionTail(parts.fraction)
     }
 
     /// 无千分位、固定 2 位："1234.56"（接口请求与本地存储用）
@@ -72,7 +76,7 @@ enum Money {
 
     /// value < 0 → "−"，否则 ""
     static func minusSign(_ value: Decimal) -> String {
-        value < 0 ? "−" : ""
+        value < 0 ? minusPrefix : ""
     }
 
     // MARK: - 内部实现
@@ -108,17 +112,25 @@ enum Money {
         byte >= 48 && byte <= 57
     }
 
-    /// 舍入到 digits 位后拆出整数与小数部分；不经过 Double，全程 Decimal 精确运算
+    /// 舍入到 digits 位后拆出整数与小数部分；不经过 Double，全程 Decimal 精确运算。
+    /// NaN / 无穷（上游除零、溢出产生）按 0 展示，绝不把 "N.aN" 之类塞进界面；
+    /// magnitude × 10^scale 超出 Decimal 38 位有效数字会溢出成 NaN，此时退回按十进制字符串直接拆分。
     private static func roundedParts(_ value: Decimal, digits: Int) -> (negative: Bool, whole: String, fraction: String) {
         let scale = min(max(digits, 0), 20)
+        guard !value.isNaN, !value.isInfinite else {
+            return (false, "0", String(repeating: "0", count: scale))
+        }
         var rounded = Decimal()
         var source = value
         NSDecimalRound(&rounded, &source, scale, .plain)
         // Decimal(-0.004) 舍入成 "-0.00" 后与 0 相等，不会误带负号
         let negative = rounded < 0
         let magnitude = negative ? -rounded : rounded
-        // 乘以 10^scale 得到整数值的 Decimal（乘法精确，位数远小于 38 位上限）
+        // 乘以 10^scale 得到整数值的 Decimal（乘法精确；位数远小于 38 位上限时才走这条路）
         let scaled = magnitude * pow10[scale]
+        if scaled.isNaN || scaled.isInfinite {
+            return splitMagnitude(magnitude, scale: scale, negative: negative)
+        }
         var digitsText = String(describing: scaled)
         if let dot = digitsText.firstIndex(of: ".") {
             digitsText = String(digitsText[..<dot])
@@ -131,6 +143,28 @@ enum Money {
             return (negative, String(digitsText[..<cut]), String(digitsText[cut...]))
         }
         return (negative, digitsText, "")
+    }
+
+    /// 溢出兜底：不做 10^scale 乘法，直接按舍入后数值的十进制描述串拆出整数与小数部分
+    private static func splitMagnitude(_ magnitude: Decimal, scale: Int, negative: Bool)
+        -> (negative: Bool, whole: String, fraction: String) {
+        let text = String(describing: magnitude)
+        // 科学计数法描述串拆不出固定位数的小数：按 0 展示，不带负号（正常金额不会走到这里）
+        if text.contains("E") || text.contains("e") {
+            return (false, "0", String(repeating: "0", count: scale))
+        }
+        if let dot = text.firstIndex(of: ".") {
+            let whole = String(text[..<dot])
+            var fraction = String(text[text.index(after: dot)...])
+            if fraction.count > scale {
+                fraction = String(fraction.prefix(scale))
+            }
+            while fraction.count < scale {
+                fraction += "0"
+            }
+            return (negative, whole.isEmpty ? "0" : whole, fraction)
+        }
+        return (negative, text, String(repeating: "0", count: scale))
     }
 
     /// 整数部分每 3 位插一个千分位逗号（单趟 UTF-8 字节拼装）

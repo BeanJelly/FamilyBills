@@ -71,6 +71,28 @@ struct OfflineCacheTests {
         #expect(reopened.load(OfflineCacheSamplePayload.self, key: "accounts:1") == nil)
     }
 
+    @Test("同一秒内 clearAll → save → trimMemory → load：代数判定优先于时间水位，读到刚存的新值")
+    func sameSecondClearSaveTrimLoadReturnsNewValue() async {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = OfflineCache(directory: dir)
+        cache.save(OfflineCacheSamplePayload(name: "旧值", amount: 1), key: "ledger:1:2026-06")
+        await cache.flushForTesting()
+
+        // 登出 → 立即换号登录的时序：清空与重存落在同一秒，文件时间戳无法区分新旧，
+        // 必须靠 clearAll() 写进文件的 generation（代数）判定
+        cache.clearAll()
+        let fresh = OfflineCacheSamplePayload(name: "新值", amount: 2)
+        cache.save(fresh, key: "ledger:1:2026-06")
+        await cache.flushForTesting()
+        cache.trimMemory()
+
+        // trimMemory 之后只能走磁盘：旧实现按时间水位会把同秒写入的文件误判为清空前的旧文件返回 nil
+        let reloaded = cache.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06")
+        #expect(reloaded?.data == fresh)
+    }
+
     @Test("超过 TTL 的缓存视为失效")
     func expiredCacheReturnsNil() async {
         let dir = makeTempDir()

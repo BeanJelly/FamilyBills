@@ -74,7 +74,9 @@ struct PerfCoreUtilsTests {
         #expect(LedgerDate.dayLabel("2024-03-01") == "3月1日 周五")
         #expect(LedgerDate.dayLabel("2023-03-01") == "3月1日 周三")
         #expect(LedgerDate.dayLabel("2025-01-01") == "1月1日 周三")
-        #expect(LedgerDate.dayLabel("2026-12-10") == "12月10日 周四")
+        // 固定 today 注入：不随测试运行日期漂移（跑到 2026-12-10 当天会返回「今天」）
+        #expect(LedgerDate.dayLabel("2026-12-10", today: "2026-12-20") == "12月10日 周四")
+        #expect(LedgerDate.dayLabel("2023-12-10") == "12月10日 周日")
     }
 
     @Test("LedgerDate.dayLabel：今天与非法日期")

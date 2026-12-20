@@ -189,6 +189,9 @@ private struct ChatScrollCloseness: Equatable {
     let chat: ChatStore
     @State private var previewing: ChatAttachment?
     @State private var shareTarget: ChatShareTarget?
+    /// 在途分享任务与防重入标记：列表消失时取消，半途落盘的附件即时清理
+    @State private var shareTask: Task<Void, Never>?
+    @State private var isSharing = false
     /// 当前是否贴底（距底 ≤ 60pt），由 onScrollGeometryChange 实时维护
     @State private var isNearBottom = true
     /// 左滑露出时刻的共享状态（读写只在行内最小子视图）
@@ -231,7 +234,8 @@ private struct ChatScrollCloseness: Equatable {
                                 previewing = attachment
                             },
                             onShare: {
-                                Task { await share(item.message) }
+                                guard shareTask == nil else { return }
+                                shareTask = Task { await share(item.message) }
                             },
                             onCopy: { content in
                                 UIPasteboard.general.string = content
@@ -316,6 +320,9 @@ private struct ChatScrollCloseness: Equatable {
         }
         .sheet(item: $shareTarget) { target in
             shareSheet(target)
+        }
+        .onDisappear {
+            shareTask?.cancel()
         }
     }
 
@@ -467,10 +474,16 @@ private struct ChatScrollCloseness: Equatable {
 
     // MARK: - 分享
 
-    /// 长按菜单「分享」：把消息附件逐个下载落盘（写临时目录在后台），就绪后弹系统分享
+    /// 长按菜单「分享」：把消息附件逐个下载落盘（写临时目录在后台），就绪后弹系统分享。
+    /// isSharing 防重入：连续点两条消息的「分享」不会并发下载两份
     private func share(_ message: ChatMessage) async {
         guard let files = message.attachments, !files.isEmpty, let user = chat.userId else { return }
-        guard shareTarget == nil else { return }
+        guard shareTarget == nil, !isSharing else { return }
+        isSharing = true
+        defer {
+            isSharing = false
+            shareTask = nil
+        }
         var urls: [URL] = []
         for file in files {
             do {

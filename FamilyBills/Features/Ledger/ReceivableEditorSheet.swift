@@ -78,7 +78,8 @@ final class ReceivableEditorModel {
     var receiptDateRange: ClosedRange<Date> {
         let lower = context.receivable.map { LedgerDate.parse($0.source.occurredOn) ?? Date.distantPast }
             ?? Date.distantPast
-        let upper = LedgerDate.parse(LedgerDate.today()) ?? Date()
+        // 上限补到今天 23:59:59（与 EntryEditorSheet 一致）：午夜上限会让「今天」在当天下午变得不可选
+        let upper = (LedgerDate.parse(LedgerDate.today()) ?? Date()).addingTimeInterval(86_399)
         return lower...max(lower, upper)
     }
 

@@ -50,6 +50,8 @@ struct WeightRecordCard: View {
     private func healthSuggestionPill(_ suggestion: HealthWeightSample) -> some View {
         Button {
             model.weightDraft = Money.compact(suggestion.weightKg)
+            // 填入的是「今日」体重：日期还停在补记的历史日期时拉回今天，不然数值会记到旧日期上
+            model.recordDate = LedgerDate.parse(LedgerDate.today()) ?? model.recordDate
             model.healthSuggestion = nil
         } label: {
             HStack(spacing: 5) {

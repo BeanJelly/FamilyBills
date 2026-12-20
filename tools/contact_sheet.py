@@ -16,11 +16,16 @@ height = 1280
 for a in sys.argv[1:]:
     if a.startswith("--height="):
         height = int(a.split("=", 1)[1])
+if len(args) < 3:
+    sys.exit(__doc__)
 out, cols, files = args[0], int(args[1]), args[2:]
+if cols <= 0:
+    sys.exit("每行列数必须是正整数")
 gap, label_h = 12, 34
 tiles = []
 for path in files:
-    image = Image.open(path).convert("RGB")
+    with Image.open(path) as opened:
+        image = opened.convert("RGB")
     scale = height / image.height
     tiles.append((os.path.splitext(os.path.basename(path))[0], image.resize((round(image.width * scale), height), Image.LANCZOS)))
 if not tiles:

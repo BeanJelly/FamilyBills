@@ -210,10 +210,18 @@ import SwiftUI
     @ViewBuilder
     private var compareDeltaChip: some View {
         if let pct = model.compareTotalPct {
-            Text((pct > 0 ? "↑ +" : "↓ ") + String(pct) + "%")
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+            // 舍入后 0% 按持平显示：红色「↑ 0%」/ 绿色「↓ 0%」都自相矛盾
+            if pct == 0 {
+                Text("持平")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+            } else {
+                Text((pct > 0 ? "↑ +" : "↓ ") + String(pct) + "%")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+            }
         }
     }
 
@@ -328,13 +336,23 @@ import SwiftUI
         if category.lastYear > 0 {
             let pct = Int(((category.thisYear - category.lastYear) / category.lastYear * 100)
                 .rounded(toPlaces: 0).doubleValue)
-            let sign = pct > 0 ? "+" : ""
-            Text(sign + String(pct) + "%")
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
-                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 64, alignment: .trailing)
-                .privacyRedacted()
+            if pct == 0 {
+                // 舍入后 0%：显示「持平」，不渲染「↑ 0%」这种自相矛盾的涨跌
+                Text("持平")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 64, alignment: .trailing)
+                    .privacyRedacted()
+            } else {
+                let sign = pct > 0 ? "+" : ""
+                Text(sign + String(pct) + "%")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 64, alignment: .trailing)
+                    .privacyRedacted()
+            }
         } else {
             Text("新增")
                 .font(.caption2)

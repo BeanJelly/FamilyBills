@@ -37,6 +37,9 @@ final class NotificationScheduler {
     /// 排期写入串行链（仅序列化本地 UNUserNotificationCenter 读写，不含网络请求）
     @ObservationIgnored private var scheduleChain: Task<Void, Never>?
     @ObservationIgnored private var lastDailySnapshot: DailyReminderSnapshot?
+    /// 排期代数：登出清理（performClearAllOnSignOut）时 +1。
+    /// 网络拉取期间发生登出 / 清理时，晚到的 applyBillChannelResults 不再补写已清空的排期
+    @ObservationIgnored private var generation = 0
 
     init() {}
 
@@ -137,7 +140,9 @@ final class NotificationScheduler {
 
     // MARK: 日常习惯提醒
 
-    /// 每日记账 / 每日称重：配置快照未变化时跳过重复重排（force = true 时强制重排）
+    /// 每日记账 / 每日称重：配置快照未变化时跳过重复重排（force = true 时强制重排）。
+    /// 只有「已授权且全部 add 成功」才记快照；未授权 / 注册失败时清掉快照，
+    /// 保证拿到授权后（或下次重试）一定会重建排期
     func syncDailyReminders(settings: AppSettings, force: Bool = false) async {
         let snapshot = DailyReminderSnapshot(
             ledgerEnabled: settings.dailyLedgerReminderEnabled,
@@ -147,15 +152,26 @@ final class NotificationScheduler {
             privacyOn: settings.privacyOn)
         await runSerialized {
             if !force, self.lastDailySnapshot == snapshot { return }
-            await self.performSyncDailyReminders(settings: settings)
-            self.lastDailySnapshot = snapshot
+            let applied = await self.performSyncDailyReminders(settings: settings)
+            self.lastDailySnapshot = applied ? snapshot : nil
         }
     }
 
-    private func performSyncDailyReminders(settings: AppSettings) async {
+    /// 返回是否已授权且全部排期写入成功
+    private func performSyncDailyReminders(settings: AppSettings) async -> Bool {
         let center = UNUserNotificationCenter.current()
+        await refreshStatus()
+        guard isAuthorized else {
+            // 未授权：清掉可能残留的旧排期（授权状态变化前不重复排）
+            center.removePendingNotificationRequests(
+                withIdentifiers: [NotificationKeys.dailyLedger, NotificationKeys.dailyWeight])
+            await refreshPendingCount()
+            return false
+        }
+        // 已授权但开关被关掉时也要移除旧排期：先无条件清一次，再按开关重排
         center.removePendingNotificationRequests(
             withIdentifiers: [NotificationKeys.dailyLedger, NotificationKeys.dailyWeight])
+        var allSucceeded = true
         if settings.dailyLedgerReminderEnabled {
             let time = NotificationPayloadBuilder.minutesToHourMinute(settings.dailyLedgerReminderMinutes)
             let request = repeatingDailyRequest(
@@ -163,7 +179,11 @@ final class NotificationScheduler {
                 hour: time.hour, minute: time.minute,
                 text: NotificationPayloadBuilder.buildDailyLedgerContent(privacyOn: settings.privacyOn),
                 category: NotificationCategoryID.dailyLedger)
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+            } catch {
+                allSucceeded = false
+            }
         }
         if settings.dailyWeightReminderEnabled {
             let time = NotificationPayloadBuilder.minutesToHourMinute(settings.dailyWeightReminderMinutes)
@@ -172,9 +192,14 @@ final class NotificationScheduler {
                 hour: time.hour, minute: time.minute,
                 text: NotificationPayloadBuilder.buildDailyWeightContent(privacyOn: settings.privacyOn),
                 category: NotificationCategoryID.dailyWeight)
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+            } catch {
+                allSucceeded = false
+            }
         }
         await refreshPendingCount()
+        return allSucceeded
     }
 
     // MARK: 到期账单提醒
@@ -182,18 +207,27 @@ final class NotificationScheduler {
     /// 便捷入口：保留对外签名兼容；内部先并发拉取网络再串行写本地排期。返回是否至少有一路成功同步。
     @discardableResult
     func syncBillReminders(app: AppModel) async -> Bool {
-        await syncBillReminders(
+        let privacySnapshot = app.settings.privacyOn
+        return await syncBillReminders(
             enabled: app.settings.billDueReminderEnabled,
             signedIn: app.session.phase == .signedIn,
             demo: app.demo,
-            privacyOn: app.settings.privacyOn,
+            privacyOn: privacySnapshot,
             fetchRecurring: { try await app.services.recurring.list() },
             fetchCreditBills: { try await app.services.accounts.creditBills() },
-            fetchReceivables: { try await app.services.settlement.receivables(progress: "open", size: 50).items }
+            fetchReceivables: { try await app.services.settlement.receivables(progress: "open", size: 50).items },
+            // 拉取期间开关可能被切换（隐私模式 / 关提醒 / 进示例）：写排期前按最新状态复核
+            verifyLive: {
+                app.settings.billDueReminderEnabled
+                    && app.session.phase == .signedIn
+                    && app.settings.privacyOn == privacySnapshot
+                    && !app.demo
+            }
         )
     }
 
-    /// 彻底解耦版本：网络请求在 runSerialized 之外并发执行，按通道独立清理重排，断网绝不清空已有提醒
+    /// 彻底解耦版本：网络请求在 runSerialized 之外并发执行，按通道独立清理重排，断网绝不清空已有提醒。
+    /// 拉取结束后在 runSerialized 里复核代数与最新开关状态：期间登出 / 关提醒 / 开隐私模式时不再写排期
     @discardableResult
     func syncBillReminders(
         enabled: Bool,
@@ -202,10 +236,15 @@ final class NotificationScheduler {
         privacyOn: Bool,
         fetchRecurring: @MainActor @escaping () async throws -> [Recurring],
         fetchCreditBills: @MainActor @escaping () async throws -> [CreditBill],
-        fetchReceivables: @MainActor @escaping () async throws -> [ReceivableListItem]
+        fetchReceivables: @MainActor @escaping () async throws -> [ReceivableListItem],
+        verifyLive: (@MainActor () async -> Bool)? = nil
     ) async -> Bool {
-        guard enabled, signedIn, !demo else {
+        // 示例模式（预览真实账号的数据）绝不清空已登录用户的真实账单提醒
+        if demo { return false }
+        let fetchGeneration = generation
+        guard enabled, signedIn else {
             await runSerialized {
+                guard self.generation == fetchGeneration else { return }
                 await self.removeBillRequests(matchingPrefixes: [NotificationKeys.billPrefix])
                 await self.refreshPendingCount()
             }
@@ -214,6 +253,7 @@ final class NotificationScheduler {
         await refreshStatus()
         guard isAuthorized else {
             await runSerialized {
+                guard self.generation == fetchGeneration else { return }
                 await self.removeBillRequests(matchingPrefixes: [NotificationKeys.billPrefix])
                 await self.refreshPendingCount()
             }
@@ -233,10 +273,22 @@ final class NotificationScheduler {
         guard fetched.anySucceeded else { return false }
 
         let today = LedgerDate.today()
+        var applied = true
         await runSerialized {
+            // 拉取期间发生过登出清理（generation 已变）或开关状态反转：放弃本轮结果
+            guard self.generation == fetchGeneration else {
+                applied = false
+                return
+            }
+            if let verifyLive {
+                guard await verifyLive() else {
+                    applied = false
+                    return
+                }
+            }
             await self.applyBillChannelResults(fetched, today: today, privacyOn: privacyOn)
         }
-        return true
+        return applied
     }
 
     private func applyBillChannelResults(_ fetched: BillChannelFetchResult,
@@ -272,18 +324,34 @@ final class NotificationScheduler {
             }
         }
 
-        // 仅清理本次成功拉取的通道前缀，失败通道的旧排期原样保留
-        await removeBillRequests(matchingPrefixes: prefixesToReplace)
-
+        // 仅清理本次成功拉取的通道前缀，失败通道的旧排期原样保留。
+        // pending 快照只取一次：remove 与「剩余其它账单条数」都基于同一份快照计算，
+        // 避免 remove 之后再次跨 XPC 拉取时，期间新增/移除的请求让额度统计与实际不符
         let center = UNUserNotificationCenter.current()
-        let remainingOtherBills = await center.pendingNotificationRequests()
-            .filter { $0.identifier.hasPrefix(NotificationKeys.billPrefix) }
+        let pending = await center.pendingNotificationRequests()
+        let idsToRemove = pending
+            .map { request in request.identifier }
+            .filter { identifier in prefixesToReplace.contains { identifier.hasPrefix($0) } }
+        if !idsToRemove.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: idsToRemove)
+        }
+        let remainingOtherBills = pending
+            .filter { request in
+                request.identifier.hasPrefix(NotificationKeys.billPrefix)
+                    && !prefixesToReplace.contains { request.identifier.hasPrefix($0) }
+            }
             .count
         let budgetSlots = max(NotificationLimits.maxBillReminders - remainingOtherBills, 0)
         let selected = NotificationPayloadBuilder.selectUpcomingBillReminders(
             candidates: candidates, limit: budgetSlots, today: today)
 
         let defaults = UserDefaults.standard
+        // 顺延去重键带当天日期前缀：顺手清掉非今天前缀的历史残留键，否则它们会永久堆积
+        let todayDeferredPrefix = NotificationKeys.billDeferredPrefix + today + "."
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(NotificationKeys.billDeferredPrefix) && !key.hasPrefix(todayDeferredPrefix) {
+            defaults.removeObject(forKey: key)
+        }
         let now = Date()
         for candidate in selected {
             guard let schedule = NotificationPayloadBuilder.billTriggerSchedule(
@@ -432,6 +500,8 @@ final class NotificationScheduler {
 
     private func performClearAllOnSignOut() async {
         lastDailySnapshot = nil
+        // 代数 +1：拉取账单列表期间登出时，晚到的 applyBillChannelResults 不再补写已清空的排期
+        generation += 1
         let center = UNUserNotificationCenter.current()
         let prefixes = [NotificationKeys.billPrefix, NotificationKeys.budgetPrefix, NotificationKeys.chat]
         let pending = await center.pendingNotificationRequests()

@@ -118,6 +118,8 @@ final class EntryEditorModel {
     @ObservationIgnored var recognizedImage: Data?
     /// 在途截图识别任务：关闭弹层或切到转账时立即取消，防幽灵回填
     @ObservationIgnored var recognitionTask: Task<Void, Never>?
+    /// 多笔识别应用 items[0] 前的表单快照：切换到第 k 笔时先恢复，避免 items[0] 的非空字段泄漏进 items[k]
+    @ObservationIgnored var preRecognitionSnapshot: EditorSnapshot?
     /// 打开时的表单快照：isDirty = 当前快照 != 它
     @ObservationIgnored var originalSnapshot = EditorSnapshot(
         type: .expense, amount: "", categoryID: 1, memberID: 0, beneficiary: "",
@@ -134,6 +136,8 @@ final class EntryEditorModel {
     private let isNewTransfer: Bool
     /// 打开编辑器时的登录用户：被登出时据此决定草稿归谁（app.editor.ownerUserID 会被登出流程清空，不能用它）
     let ownerUserID: Int?
+    /// 打开编辑器时的 "familyId:userId" 作用域：草稿按它归属，换家庭后旧草稿不恢复
+    let ownerScope: String
     /// 这份表单是从登录过期前留下的草稿恢复出来的
     private(set) var restoredFromParked = false
 
@@ -159,6 +163,7 @@ final class EntryEditorModel {
         transferSeed = seed
         isNewTransfer = newTransfer
         ownerUserID = app.session.user?.id
+        ownerScope = app.session.scope
         app.editor.ownerUserID = ownerUserID
         var details = false
         switch mode {
@@ -180,9 +185,9 @@ final class EntryEditorModel {
             details = true
         }
         let blankSnapshot = snapshot()
-        // 新建：这位用户上次被登出时留了没保存的草稿 → 恢复出来（换账号的草稿不恢复）
-        if case .newEntry = mode, let parked = app.editor.parkedDraft, parked.ownerUserID != nil,
-           parked.ownerUserID == ownerUserID {
+        // 新建：这位用户上次被登出时留了没保存的草稿 → 恢复出来（换账号 / 换家庭的草稿不恢复）
+        if case .newEntry = mode, let parked = app.editor.parkedDraft,
+           !parked.ownerScope.isEmpty, parked.ownerScope == ownerScope {
             restore(parked)
             app.editor.parkedDraft = nil
             restoredFromParked = true
@@ -338,6 +343,10 @@ final class EntryEditorModel {
         if !isEditing && requestId == nil {
             requestId = EntryEditorModel.newRequestID()
         }
+        if newType != .expense {
+            // 待报销 / 代垫标记只对普通支出有意义：切到收入 / 转账即清
+            markAfterSave = nil
+        }
         if newType == .income {
             beneficiary = APIConstants.beneficiaryHome
         }
@@ -348,6 +357,7 @@ final class EntryEditorModel {
         }
         if newType == .transfer {
             cancelRecognition()
+            clearRecognizedImage()
             outAccountID = 0
             inAccountID = 0
         }
@@ -360,6 +370,18 @@ final class EntryEditorModel {
         categoryLoading = true
         defer { categoryLoading = false }
         await app.session.loadCategories(force: force)
+        // 新建（非转账）时当前分类可能在加载后的列表里已不存在（缓存未落地就开了编辑器）：
+        // 回退到最常用分类或该类型首个，避免提交带一个服务端不认的分类 id
+        if !isEditing, !isTransfer,
+           !app.session.categories(of: entryType).contains(where: { $0.id == categoryID }) {
+            categoryID = preferredCategory(entryType)
+                ?? app.session.categories(of: entryType).first?.id
+                ?? categoryID
+            // 用户还没改过表单时同步打开时快照：分类自动回退不算「未保存的修改」
+            if !isDirty {
+                originalSnapshot = snapshot()
+            }
+        }
         // 分类列表变化会影响组合胶囊的「分类已删」过滤
         refreshTemplates()
         formError = ""
@@ -450,7 +472,8 @@ final class EntryEditorModel {
         inAccountID = transfer.inAccountId
         feeAmount = transfer.feeAmount.map(Money.compact) ?? ""
         occurredOn = transfer.occurredOn
-        occurredTime = transfer.occurredTime ?? ""
+        // 与 fill(from:) 同口径截到 "HH:mm"：编辑转账打开时表单与快照一致，不误报 isDirty
+        occurredTime = String((transfer.occurredTime ?? "").prefix(5))
         note = transfer.note ?? ""
         version = transfer.version
         requestId = nil

@@ -37,6 +37,12 @@ final class SecurityModel {
     // —— 通行密钥 ——
     var passkeys: [PasskeyCredential] = []
     var passkeyBusy = false
+    /// 通行密钥列表加载失败信息（空 = 无错误；视图给出重试入口）
+    var passkeyLoadError = ""
+
+    // —— 关闭应用锁前的身份验证 ——
+    /// 系统验证进行中：开关 binding 在此期间拒绝再次触发，避免连发多个验证弹窗
+    var isVerifyingDisable = false
 
     // —— 全量备份 ——
     var isBackingUp = false
@@ -73,6 +79,8 @@ final class SecurityModel {
         defer { isChangingPassword = false }
         do {
             try await app.services.auth.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+            // 改密成功：内存里的密码明文立即清掉（随后登出回登录页）
+            wipePasswords()
             successTick += 1
             // 所有会话失效：清本地会话回登录页，再提示（同 Web 端 session.clear → toast）
             await app.signOut()
@@ -90,11 +98,24 @@ final class SecurityModel {
     /// 应用锁等于没锁，开关要禁用。回前台时经 refreshDeviceAuth() 重查。
     private(set) var deviceAuthAvailable = true
 
-    /// 通行密钥列表；失败不打断其余设置（同 Web 端 catch），顺带复查锁屏密码状态
+    /// 清空内存中的密码明文（改密成功 / 离开页面时调用）
+    func wipePasswords() {
+        currentPassword = ""
+        newPassword = ""
+        confirmPassword = ""
+    }
+
+    /// 通行密钥列表；失败不打断其余设置（同 Web 端 catch），但把错误亮出来给重试入口；
+    /// 顺带复查锁屏密码状态
     @MainActor func loadPasskeys(_ app: AppModel) async {
         refreshDeviceAuth()
-        if let list = try? await app.services.auth.listPasskeys() {
+        do {
+            let list = try await app.services.auth.listPasskeys()
             passkeys = list
+            passkeyLoadError = ""
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return }
+            passkeyLoadError = APIError.message(error)
         }
     }
 
@@ -127,7 +148,9 @@ final class SecurityModel {
         defer { isBackingUp = false }
         do {
             let file = try await app.services.backup.downloadBackup()
-            let url = try await file.writeToTempInBackground()
+            // 唯一前缀：连续导出两份备份 / 默认名撞车时不互相覆盖
+            let url = try await file.writeToTempInBackground(
+                prefix: "backup" + String(UUID().uuidString.prefix(8)))
             exportedFile = BackupExportFile(url: url, fileName: file.fileName)
             app.usage.track(.backupExport)
             successTick += 1
@@ -180,15 +203,17 @@ final class SecurityModel {
                 target.url.stopAccessingSecurityScopedResource()
             }
         }
-        // 备份最大 64MB，读取放到后台，并在读入后再次核验实际字节数（防止 FileProvider 返回 0 绕过预检）
-        guard let data = try? await FileReading.readInBackground(target.url) else {
-            errorTick += 1
-            app.toast.show("备份文件读取失败，请重新选择")
-            return
-        }
-        guard data.count <= SecurityModel.maxImportBytes else {
+        // 备份最大 64MB：分块读取、超过上限立即中断（防止 FileProvider 返回 0 绕过预检后把超大文件读进内存）
+        let data: Data
+        do {
+            data = try await FileReading.readInBackground(target.url, maxBytes: SecurityModel.maxImportBytes)
+        } catch is FileReadingError {
             errorTick += 1
             app.toast.show("备份文件超过 64 MB 上限")
+            return
+        } catch {
+            errorTick += 1
+            app.toast.show("备份文件读取失败，请重新选择")
             return
         }
         do {
@@ -275,6 +300,10 @@ struct SecuritySettingsView: View {
         }
         .onChange(of: model.confirmPassword) { _, _ in
             clampPassword($model.confirmPassword)
+        }
+        .onDisappear {
+            // 离开页面即清密码明文：未提交的输入不在内存里过夜
+            model.wipePasswords()
         }
         .sheet(item: $model.exportedFile) { file in
             BackupExportSheet(file: file)
@@ -400,10 +429,28 @@ struct SecuritySettingsView: View {
             ForEach(model.passkeys) { item in
                 passkeyRow(item)
             }
-            if model.passkeys.isEmpty {
+            if model.passkeys.isEmpty, model.passkeyLoadError.isEmpty {
                 Text("还没有通行密钥。")
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
+            }
+            if !model.passkeyLoadError.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("通行密钥列表没加载出来：" + model.passkeyLoadError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Task { await model.loadPasskeys(app) }
+                    } label: {
+                        Text("重试")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.primary)
+                            .frame(minWidth: 44, minHeight: 30, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         } header: {
             SectionHeader(title: "通行密钥",
@@ -499,8 +546,15 @@ struct SecuritySettingsView: View {
                 if next {
                     app.settings.biometricLockEnabled = true
                 } else {
+                    // 系统验证在途时拒绝再次触发：连点开关会叠出多个验证弹窗
+                    guard !model.isVerifyingDisable else {
+                        model.errorTick += 1
+                        return
+                    }
+                    model.isVerifyingDisable = true
                     Task {
                         let verified = await model.verifyBeforeDisablingLock()
+                        model.isVerifyingDisable = false
                         if verified {
                             app.settings.biometricLockEnabled = false
                         } else {

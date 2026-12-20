@@ -69,6 +69,10 @@ struct ReportView: View {
         .refreshable {
             await model.loadAll(app)
         }
+        .onDisappear {
+            // 页面退出：取消在途分享渲染并清理已生成的临时 PNG
+            model.cancelShare()
+        }
         .onChange(of: reportRevisionKey) { _, _ in
             Task { await model.loadAll(app) }
         }
@@ -85,7 +89,7 @@ struct ReportView: View {
 
     private var shareButton: some View {
         Button {
-            Task { await model.share(app) }
+            model.startShare(app)
         } label: {
             HStack(spacing: 6) {
                 if model.isSharing {

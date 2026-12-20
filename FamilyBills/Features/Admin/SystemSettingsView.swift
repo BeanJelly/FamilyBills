@@ -74,6 +74,13 @@ final class SystemSettingsModel {
 
     /// 首次进入与「重试」：设置 + 用量 + 自动化清单 + 功能使用度并发拉取（支持取消传播与竞态保护）
     @MainActor func loadAll(_ app: AppModel) async {
+        // 非管理员不再发任何管理请求：本地账号表就能判定，服务端反正也会拒
+        guard app.session.user?.admin == true else {
+            denied = true
+            loadError = ""
+            isLoading = false
+            return
+        }
         let request = gate.next()
         let settingsTask = Task { try await app.services.admin.settings() }
         let usageTask = Task { try await app.services.admin.overview() }
@@ -101,7 +108,9 @@ final class SystemSettingsModel {
             guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
             if (error as? APIError)?.code == "ADMIN_REQUIRED" {
+                // 无权限即止：defer 已取消其余三个在途请求，不再逐个撞 ADMIN_REQUIRED
                 denied = true
+                return
             }
             loadError = APIError.message(error)
         }
@@ -279,6 +288,9 @@ struct SystemSettingsView: View {
     @Environment(AppModel.self) private var app
     @State private var model = SystemSettingsModel()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// 邀请码动作的确认弹层（重新生成会作废旧码、清除会放开注册，都不该一触即发）
+    @State private var showGenerateConfirm = false
+    @State private var showClearConfirm = false
 
     var body: some View {
         List {
@@ -304,7 +316,35 @@ struct SystemSettingsView: View {
                 featureUsageSection
             } else if !model.loadError.isEmpty {
                 errorSection
+            } else {
+                // 兜底：加载被取消（切页 / 登出）后四个状态都不成立，白屏改可重试
+                Section {
+                    AsyncStateView(kind: .error, title: "加载被中断",
+                                   message: "页面还没加载完就中断了，点「重新加载」再试一次。",
+                                   actionTitle: "重新加载",
+                                   action: { Task { await model.loadAll(app) } })
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
+        }
+        .confirmationDialog("重新生成邀请码？", isPresented: $showGenerateConfirm,
+                            titleVisibility: .visible) {
+            Button("重新生成（旧码作废）") {
+                Task { await model.generateInviteCode(app) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前邀请码会立即作废，用旧码注册的人将无法再通过。")
+        }
+        .confirmationDialog("清除邀请码？", isPresented: $showClearConfirm,
+                            titleVisibility: .visible) {
+            Button("清除邀请码", role: .destructive) {
+                Task { await model.clearInviteCode(app) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清除后任何人都能注册，不再需要邀请码（成功后的注册配额仍然生效）。")
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
@@ -435,7 +475,7 @@ struct SystemSettingsView: View {
                 }
                 HStack(spacing: 12) {
                     Button {
-                        Task { await model.generateInviteCode(app) }
+                        showGenerateConfirm = true
                     } label: {
                         HStack(spacing: 8) {
                             if model.inviteBusy {
@@ -451,7 +491,7 @@ struct SystemSettingsView: View {
                     .disabled(model.inviteBusy)
                     if !model.inviteCode.isEmpty {
                         Button {
-                            Task { await model.clearInviteCode(app) }
+                            showClearConfirm = true
                         } label: {
                             Text("清除")
                                 .frame(minWidth: 44, minHeight: 44)

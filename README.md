@@ -41,7 +41,7 @@ FamilyBills/
                                 Receivables / Statements / Subscriptions / Chat / Security / Family / Admin / Import / Trash …）
   Resources/                    AppIcon（浅色 / 夜间 / 色调三态）、AccentColor
   Support/                      手写的 Info.plist（含主屏快捷动作与权限说明）与 FamilyBills.entitlements（HealthKit 能力）
-FamilyBillsTests/               单元测试（Swift Testing，16 个文件 / 117 个 @Test）：网络、金额、日期、周期、导入、缓存/队列、聊天、通知、快捷动作、健康同步、图表与性能等
+FamilyBillsTests/               单元测试（Swift Testing，20 个文件 / 174 个 @Test / 32 个 @Suite）：网络、金额、日期、周期、导入、缓存/队列、聊天、通知、快捷动作、健康同步、状态机、图表与性能等
 docs/                           方案、契约、设计系统、迁移映射、开发约定、逐任务规格、进度表
 tools/                          无 Xcode 环境下的静态自检脚本
 ```
@@ -125,12 +125,13 @@ CI 自动截图任务（`screenshots` → `ci-screens` 分支）已在提交 `e9
 
 ## 单元测试
 
-`FamilyBillsTests/` 是单元测试目标（Swift Testing），目前包含 **16 个单测文件 / 117 个 `@Test` 用例**（28 个 `@Suite`），覆盖网络契约、核心纯逻辑、存储与系统集成规则：
+`FamilyBillsTests/` 是单元测试目标（Swift Testing），目前包含 **20 个单测文件 / 174 个 `@Test` 用例**（32 个 `@Suite`），覆盖网络契约、核心纯逻辑、存储与系统集成规则：
 
-- **网络与数据模型**：`APIClientTests`（4）、`CoreBusinessModelsTests`（6）
-- **金额、日期与账单规则**：`MoneyTests`（6）、`LedgerDateTests`（15）、`RecurringMathTests`（5）、`CSVImportParserTests`（3）
-- **离线存储与同步队列**：`OfflineCacheTests`（4）、`OfflineQueueTests`（8）
-- **家庭聊天**：`ChatWindowTests`（13）、`ChatSSEParserTests`（3）
+- **网络与数据模型**：`APIClientTests`（7）、`CoreBusinessModelsTests`（7）、`AppConfigTests`（2）
+- **金额、日期与账单规则**：`MoneyTests`（11）、`LedgerDateTests`（15）、`RecurringMathTests`（9）、`CSVImportParserTests`（6）
+- **离线存储与同步队列**：`OfflineCacheTests`（7）、`OfflineQueueTests`（18）、`QuickEntryStoreTests`（6）
+- **状态机与系统集成**：`CoreStateMachineTests`（14）、`SessionStoreIntegrationTests`（3，Mock 网络集成）
+- **家庭聊天**：`ChatWindowTests`（13）、`ChatSSEParserTests`（6）
 - **原生系统能力**：`NotificationTests`（10，本地通知路由/隐私打码/排期阈值）、`WeightHealthSyncTests`（12，HealthKit 体重导入规划与错误分类）、`QuickActionTests`（3，主屏快捷动作与桥接器）
 - **图表与性能回归**：`ChartStyleTests`（4）、`PerfCoreUtilsTests`（14）、`PerfLedgerTests`（7）
 

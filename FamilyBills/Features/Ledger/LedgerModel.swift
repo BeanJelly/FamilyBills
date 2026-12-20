@@ -237,6 +237,7 @@ final class LedgerModel {
         if appliedRange != nil { count += 1 }
         if !appliedAmountMin.isEmpty || !appliedAmountMax.isEmpty { count += 1 }
         if !appliedKeyword.isEmpty { count += 1 }
+        if searchAllDates { count += 1 }
         return count
     }
 
@@ -276,6 +277,9 @@ final class LedgerModel {
         items = nextItems
         result = nextResult
         isApplyingPage = false
+        // 页面内容变化后修剪选择集：即使条件没变（同 key 重载），已不在当前页的 id
+        // （被删除 / 被并发改动）也不该继续参与批量操作
+        selectedIDs.formIntersection(Set(nextItems.map(\.id)))
         rebuildDayGroups()
     }
 
@@ -298,10 +302,12 @@ final class LedgerModel {
         }
         var totals: [String: DayTotal] = [:]
         for day in days { totals[day.date] = day }
+        // 今天只读一次时钟：dayLabel 每组内部各查一次「今天」在长列表里是无谓的重复开销
+        let today = LedgerDate.today()
         return order.map { date in
             let day = totals[date]
             return LedgerDayGroup(date: date,
-                                  dayLabel: LedgerDate.dayLabel(date),
+                                  dayLabel: LedgerDate.dayLabel(date, today: today),
                                   items: buckets[date] ?? [],
                                   income: day?.income, expense: day?.expense)
         }
@@ -350,6 +356,8 @@ final class LedgerModel {
         loadedKey = key
         offlineSince = nil
         loadError = nil
+        // 缓存是旧快照：清空「更新于 HH:mm」，避免把上次联网刷新的时间错标在缓存数据上
+        lastUpdatedAt = ""
     }
 
     /// 查询条件变化时同步预填缓存；未命中则同步置 isLoading = true，消除 Task 启动前的 1 帧空态闪烁
@@ -417,8 +425,11 @@ final class LedgerModel {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             let message = APIError.message(error)
-            // 断网降级：无筛选默认排序月视图存在缓存时替代错误态展示（仅首页）
-            if let familyId = app.session.family?.id, !isFiltered, sort == .dateDesc, !more,
+            // 断网降级：无筛选默认排序月视图存在缓存时替代错误态展示（仅首页）。
+            // 只认真正的网络故障（断网 / 超时）：在线时拿到 5xx / 403 等服务端错误
+            // 不能谎称「当前为离线数据」，照常显示错误提示
+            if (error as? APIError)?.isNetworkError == true,
+               let familyId = app.session.family?.id, !isFiltered, sort == .dateDesc, !more,
                let cached = app.offlineCache.load(EntriesPage.self, key: "ledger:\(String(familyId)):\(month)") {
                 applyPage(items: cached.data.items, result: cached.data)
                 loadedKey = key
@@ -620,18 +631,26 @@ final class LedgerModel {
         guard !isBatchBusy, !selectedIDs.isEmpty else { return }
         let list = items.filter { selectedIDs.contains($0.id) }
             .map { VersionedID(id: $0.id, version: $0.version) }
+        // 选择集可能残留已不在当前页的 id：空列表不发请求
+        guard !list.isEmpty else { return }
         isBatchBusy = true
         defer { isBatchBusy = false }
         do {
             let outcome = try await app.services.entries.batchChangeCategory(list, to: categoryID)
             isManageMode = false
             selectedIDs = []
-            if outcome.failed.isEmpty {
-                app.toast.success("已改 \(String(outcome.deleted)) 笔分类")
+            if outcome.deleted == 0, !outcome.failed.isEmpty {
+                // 一笔都没改成：这不是成功——按错误提示并暴露服务端给的第一条原因
+                app.toast.error(outcome.failed.first?.reason ?? "所选账目全部被跳过，未改分类")
+                errorTick += 1
             } else {
-                app.toast.success("已改 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因类型或变动跳过")
+                if outcome.failed.isEmpty {
+                    app.toast.success("已改 \(String(outcome.deleted)) 笔分类")
+                } else {
+                    app.toast.success("已改 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因类型或变动跳过")
+                }
+                successTick += 1
             }
-            successTick += 1
             // 由领域变更驱动列表刷新，避免再手工 load(app) 触发双重请求
             app.dataChanged(domains: .entriesAndAccounts)
         } catch {
@@ -646,18 +665,26 @@ final class LedgerModel {
         guard !isBatchBusy, !selectedIDs.isEmpty else { return }
         let list = items.filter { selectedIDs.contains($0.id) }
             .map { VersionedID(id: $0.id, version: $0.version) }
+        // 选择集可能残留已不在当前页的 id：空列表不发请求
+        guard !list.isEmpty else { return }
         isBatchBusy = true
         defer { isBatchBusy = false }
         do {
             let outcome = try await app.services.entries.batchDelete(list)
             isManageMode = false
             selectedIDs = []
-            if outcome.failed.isEmpty {
-                app.toast.success("已删除 \(String(outcome.deleted)) 笔")
+            if outcome.deleted == 0, !outcome.failed.isEmpty {
+                // 一笔都没删掉：这不是成功——按错误提示并暴露服务端给的第一条原因
+                app.toast.error(outcome.failed.first?.reason ?? "所选账目全部被跳过，未删除")
+                errorTick += 1
             } else {
-                app.toast.success("已删除 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因变动跳过")
+                if outcome.failed.isEmpty {
+                    app.toast.success("已删除 \(String(outcome.deleted)) 笔")
+                } else {
+                    app.toast.success("已删除 \(String(outcome.deleted)) 笔，\(String(outcome.failed.count)) 笔因变动跳过")
+                }
+                successTick += 1
             }
-            successTick += 1
             // 由领域变更驱动列表刷新，避免再手工 load(app) 触发双重请求
             app.dataChanged(domains: .entriesAndAccounts)
         } catch {
@@ -713,7 +740,7 @@ final class LedgerModel {
         exportedFile = nil
     }
 
-    /// 导出确认弹层里的条件摘要（类型 · 分类 · 成员 · 归属 · 账户）
+    /// 导出确认弹层里的条件摘要（类型 · 分类 · 成员 · 归属 · 账户 · 标签 · 金额区间 · 关键词）
     @MainActor func exportSummary(_ app: AppModel) -> String {
         var pieces: [String] = []
         if let type { pieces.append(type.label) }
@@ -729,23 +756,36 @@ final class LedgerModel {
         if let accountID, let account = accountOptions.first(where: { $0.id == accountID }) {
             pieces.append(account.name)
         }
+        if let tagID, let tag = tagOptions.first(where: { $0.id == tagID }) {
+            pieces.append("#" + tag.name)
+        }
+        if !appliedAmountMin.isEmpty || !appliedAmountMax.isEmpty {
+            pieces.append("¥" + (appliedAmountMin.isEmpty ? "0" : appliedAmountMin)
+                + "–¥" + (appliedAmountMax.isEmpty ? "∞" : appliedAmountMax))
+        }
+        if !appliedKeyword.isEmpty {
+            pieces.append("“" + appliedKeyword + "”")
+        }
         return pieces.joined(separator: " · ")
     }
 
     // MARK: - 待同步条
 
-    /// 「立即同步」：统一复用 AppModel.replayPending()（含 usage 埋点与领域广播），队列属他人时提示
+    /// 「立即同步」：统一复用 AppModel.replayPending()（含 usage 埋点与领域广播）。
+    /// 当前作用域没有待同步项而队列里还压着别的账号 / 家庭 / 服务器暂存的账目时，提示换回去同步
     @MainActor func syncNow(_ app: AppModel) async {
-        guard !isSyncing, app.offlineQueue.pendingCount(for: app.currentMemberID) > 0 else { return }
-        guard app.offlineQueue.belongsToCurrent(userId: app.currentMemberID) else {
-            app.toast.show("队列由另一账号暂存，请换回该账号后同步")
+        guard !isSyncing else { return }
+        guard app.offlineQueue.pendingCount > 0 else {
+            if !app.offlineQueue.items.isEmpty {
+                app.toast.show("队列由另一账号暂存，请换回该账号后同步")
+            }
             return
         }
         isSyncing = true
         defer { isSyncing = false }
-        let before = app.offlineQueue.pendingCount(for: app.currentMemberID)
+        let before = app.offlineQueue.pendingCount
         await app.replayPending()
-        let after = app.offlineQueue.pendingCount(for: app.currentMemberID)
+        let after = app.offlineQueue.pendingCount
         if after < before {
             successTick += 1
         }

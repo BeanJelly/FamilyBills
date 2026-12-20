@@ -77,7 +77,7 @@ struct SessionStoreIntegrationTests {
         config.protocolClasses = [MockSessionHTTPProtocol.self]
         let client = APIClient(baseURLString: "https://session.example.test", configuration: config)
         let cache = OfflineCache(directory: dir)
-        let store = SessionStore(api: client, cache: cache)
+        let store = SessionStore(api: client, cache: cache, directory: dir)
         store.clear()
         return (store, cache, dir)
     }
