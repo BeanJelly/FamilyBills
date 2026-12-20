@@ -128,7 +128,7 @@ struct APIClientTests {
     }
 
     @Test("encodePathSegment：拒绝空串 / 点段，编码 / ? # 防路径越权")
-    func pathSegmentValidationAndEncoding() {
+    func pathSegmentValidationAndEncoding() throws {
         #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment("") }
         #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment(" . ") }
         #expect(throws: APIPathSegmentError.self) { try APIClient.encodePathSegment("..") }

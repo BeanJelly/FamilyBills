@@ -251,6 +251,25 @@ eq("check_usage 识别 convenience init",
    )}).init_signatures("Foo"),
    [(["a"], set(), set()), (["b", "c"], {"c"}, set())])
 
+# ---- check_swift.check_expect_try（#expect(try …) 所在的测试函数必须 throws，2026-12-20 运行 #57）----
+
+
+def expect_try(src):
+    return sw.check_expect_try(sw.blank_code(src), "t.swift")
+
+
+eq("#expect(try …) 在没有 throws 的函数里 → 报错", len(expect_try(
+    '@Test("x")\nfunc f() {\n    #expect(try g() == 1)\n}\n')), 1)
+eq("函数声明了 throws → 不报", expect_try(
+    "func f() throws {\n    #expect(try g() == 1)\n    #require(try g())\n}\n"), [])
+eq("签名跨行且带 throws → 不报", expect_try(
+    "func f(\n    a: Int\n) async throws -> Void {\n    #expect(try g(a) == 1)\n}\n"), [])
+eq("#expect(throws:) { try … } 的闭包写法 → 不报", expect_try(
+    "func f() {\n    #expect(throws: E.self) { try g() }\n}\n"), [])
+eq("try? / try! → 不报", expect_try("func f() {\n    #expect((try? g()) == 1)\n}\n"), [])
+eq("同一函数里两处 → 只报一条", len(expect_try(
+    "func f() {\n    #expect(try g() == 1)\n    #expect(try g() == 2)\n}\n")), 1)
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

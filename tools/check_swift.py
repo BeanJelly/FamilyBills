@@ -632,6 +632,41 @@ def check_axis_ticks(code: str, rel: str) -> list[str]:
     return []
 
 
+# Swift Testing：#expect(try …) / #require(try …) 里的错误要由测试函数自己的 throws 接住；函数没标 throws 时
+# 宏展开处报「errors thrown from here are not handled」（2026-12-20 运行 #57，CI 的单测目标因此编译失败）。
+EXPECT_TRY = re.compile(r"#(?:expect|require)\(\s*try(?![?!])(?!\w)")
+
+
+def check_expect_try(code: str, rel: str) -> list[str]:
+    """#expect(try …) / #require(try …) 所在的 func 必须声明 throws（签名可以跨行）。"""
+    problems, lines, reported = [], code.split("\n"), set()
+    for i, line in enumerate(lines):
+        if not EXPECT_TRY.search(line):
+            continue
+        indent = len(line) - len(line.lstrip())
+        for j in range(i - 1, -1, -1):
+            prev = lines[j]
+            if not prev.strip():
+                continue
+            prev_indent = len(prev) - len(prev.lstrip())
+            if prev_indent < indent:
+                # 缩进回退了（属性行、外层函数）：以这一行的缩进为准继续往上找
+                indent = prev_indent
+            if prev_indent == indent and FUNC_DECL.match(prev):
+                signature, k = prev, j
+                while "{" not in signature and k + 1 < len(lines) and k - j < 8:
+                    k += 1
+                    signature += " " + lines[k].strip()
+                if not re.search(r"\bthrows\b", signature.split("{")[0]) and j not in reported:
+                    reported.add(j)
+                    problems.append(
+                        f"{rel}:{i + 1}: [ERROR] #expect(try …) / #require(try …) 里的错误要由测试函数自己接住："
+                        f"给第 {j + 1} 行的函数声明加 `throws`（否则宏展开处报 errors thrown from here are not handled）"
+                    )
+                break
+    return problems
+
+
 def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]:
     problems = []
     code = blank_code(raw)
@@ -654,6 +689,7 @@ def scan_file(rel: str, raw: str, isolated_types: dict) -> tuple[list[str], str]
     problems.extend(check_chart_content(code, rel))
     problems.extend(check_int_interp(rel, raw))
     problems.extend(check_axis_ticks(code, rel))
+    problems.extend(check_expect_try(code, rel))
     return problems, code
 
 
