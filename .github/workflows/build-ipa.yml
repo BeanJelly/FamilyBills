@@ -8,8 +8,10 @@
 #
 # 流程：
 #   build   job：检出 → XcodeGen → Release 编译 → 模拟器单测 → 打包 .ipa → 上传产物
+#                → 版本号递增（main 且非 PR、前面全部成功：补丁号 +1、构建号 +1，提交推回 main）
 #   ci-log  job：编译 / 单测失败且是 main（非 PR）时，把错误日志孤儿提交到 ci-log 分支
-#   release job：main（非 PR）构建成功后，把 .ipa 发布 / 原地更新到 GitHub Release（tag latest）
+#   release job：main（非 PR）构建成功后，把 .ipa 发布到两个 GitHub Release：
+#                latest（固定下载地址用，原地更新）和 v<版本号>（每个版本一个，内容固定）
 #
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
@@ -29,9 +31,9 @@ on:
   # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
-# 工作流整体只给读权限；只有 ci-log（推失败日志）与 release（发布 .ipa）两个 job
-# 按 main 非 PR 的条件各自提权到 contents: write。开发机（无 Xcode、无 API token）
-# 匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
+# 工作流整体只给读权限；build（打包成功后把版本号递增提交推回 main）、ci-log（推失败日志）、
+# release（发布 .ipa）三个 job 提权到 contents: write。build 里只有「版本号递增」这一步拿到令牌，
+# 编译 / 单测步骤的环境里没有它。开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
 permissions:
   contents: read
 
@@ -45,8 +47,9 @@ jobs:
     # xcode-27 = macOS 27 arm64 镜像，自带 Xcode 27.0 / 27.1（默认）/ 27.2。
     runs-on: xcode-27
     timeout-minutes: 45
+    # contents: write 只给「版本号递增」那一步用（把提交推回 main）；令牌不会传给编译 / 单测步骤
     permissions:
-      contents: read
+      contents: write
     # 同一分支上的新提交会取消尚未完成的旧构建（旧构建的产物已经过时）。
     # release job 单独用不取消的并发组，保证发布不会被新推送拦腰打断。
     concurrency:
@@ -223,6 +226,82 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # ---------- 8. 版本号递增（main 且非 PR、前面全部成功时才做）----------
+      # 每次打包成功后版本号 +1：补丁号加 1（1.0.1 → 1.0.2），构建号加 1。改的是 project.yml 的
+      # MARKETING_VERSION / CURRENT_PROJECT_VERSION 和 AppConfig.appVersion 的兜底值。
+      # 提交直接推回 main，不会再触发构建：GITHUB_TOKEN 推的提交不触发工作流，提交信息里再加 [skip ci] 双保险。
+      # 放在 build 任务（不是 release 任务）里：build 任务有并发组，同一时刻只有一个在跑，
+      # 下一次构建检出时一定看得到这次递增，不会有两个构建用同一个版本号。
+      # 第三道保险：即使递增提交真的触发了运行（提交信息带 [skip ci]），这一步也直接跳过，不会再推——不会递归构建。
+      - name: Bump version for the next build
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip ci]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          VERSION=$(sed -n -E 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' project.yml)
+          BUILD_NUMBER=$(sed -n -E 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"([^"]+)".*/\1/p' project.yml)
+          case "${VERSION}" in
+            ""|*[!0-9.]*) echo "::error::project.yml 的 MARKETING_VERSION 不是纯数字版本号：${VERSION}"; exit 1 ;;
+          esac
+          MAJOR=${VERSION%%.*}
+          REST=${VERSION#*.}
+          MINOR=${REST%%.*}
+          PATCH=${REST#*.}
+          if [ "${MAJOR}.${MINOR}.${PATCH}" != "${VERSION}" ]; then
+            echo "::error::MARKETING_VERSION 不是「主.次.补丁」三段：${VERSION}"
+            exit 1
+          fi
+          case "${BUILD_NUMBER}" in
+            ""|*[!0-9]*) echo "::error::CURRENT_PROJECT_VERSION 不是整数：${BUILD_NUMBER}"; exit 1 ;;
+          esac
+          # 10# ：按十进制运算，补丁号 / 构建号带前导零（如 "08"）也不会被当成八进制
+          NEXT_VERSION="${MAJOR}.${MINOR}.$((10#${PATCH} + 1))"
+          NEXT_BUILD=$((10#${BUILD_NUMBER} + 1))
+          python3 - "${NEXT_VERSION}" "${NEXT_BUILD}" <<'PY'
+          import re
+          import sys
+
+          next_version, next_build = sys.argv[1], sys.argv[2]
+
+
+          def rewrite(path, pattern, replacement):
+              with open(path, encoding="utf-8", newline="") as handle:
+                  text = handle.read()
+              new_text, count = re.subn(pattern, replacement, text, flags=re.M)
+              if count != 1:
+                  sys.exit(f"{path}: expected exactly one match, got {count}")
+              with open(path, "w", encoding="utf-8", newline="") as handle:
+                  handle.write(new_text)
+
+
+          rewrite("project.yml", r"^(\s*MARKETING_VERSION:)[^\r\n]*",
+                  lambda match: f'{match.group(1)} "{next_version}"')
+          rewrite("project.yml", r"^(\s*CURRENT_PROJECT_VERSION:)[^\r\n]*",
+                  lambda match: f'{match.group(1)} "{next_build}"')
+          rewrite("FamilyBills/App/AppSettings.swift",
+                  r'^(.*static let appVersion = .*\?\? )"[0-9]+\.[0-9]+\.[0-9]+"',
+                  lambda match: f'{match.group(1)}"{next_version}"')
+          PY
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add project.yml FamilyBills/App/AppSettings.swift
+          git commit -m "chore(release): ${VERSION} 已打包，版本号递增到 ${NEXT_VERSION}（构建号 ${NEXT_BUILD}）[skip ci]"
+          # persist-credentials: false 后仓库里没有凭据，显式用认证头推送（令牌不出现在 URL 和 git 配置里）
+          AUTHORIZATION="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          if PUSH_OUTPUT=$(git -c "http.https://github.com/.extraheader=${AUTHORIZATION}" push origin HEAD:main 2>&1); then
+            echo "${PUSH_OUTPUT}"
+            echo "版本递增提交已推送：${NEXT_VERSION}（构建号 ${NEXT_BUILD}）"
+          elif echo "${PUSH_OUTPUT}" | grep -Eq "non-fast-forward|fetch first|rejected"; then
+            echo "${PUSH_OUTPUT}"
+            echo "::warning::版本递增提交没有推上去：打包期间 main 有了新提交。下一次构建会沿用 ${VERSION}，发布后再递增。"
+          else
+            echo "${PUSH_OUTPUT}"
+            echo "::error::版本递增提交推送失败"
+            exit 1
+          fi
+
       # ---------- 失败日志汇总（编译或单元测试任一步骤失败时触发）----------
       # 在日志里输出 error / 单测失败行汇总（Actions 页面直接可读）。
       # 完整日志经 artifact 交给 ci-log job 提交到 ci-log 分支（见下方 ci-log job）。
@@ -341,9 +420,81 @@ jobs:
           name: FamilyBills-unsigned-${{ github.run_number }}-${{ github.sha }}
           path: dist
 
+      # ---------- 从打好的包里读版本号（以包内 Info.plist 为准，保证 Release 的标签和包一致）----------
+      - name: Read version from the built IPA
+        id: version
+        run: |
+          set -eu
+          IPA=$(find dist -name "*.ipa" -print -quit)
+          test -n "${IPA}"
+          cp "${IPA}" "${RUNNER_TEMP}/FamilyBills.ipa"
+          python3 - "${RUNNER_TEMP}/FamilyBills.ipa" <<'PY' > "${RUNNER_TEMP}/version.env"
+          import plistlib
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              plists = [name for name in archive.namelist()
+                        if name.startswith("Payload/") and name.endswith(".app/Info.plist") and name.count("/") == 2]
+              if len(plists) != 1:
+                  sys.exit(f"expected exactly one Payload/*.app/Info.plist, got {plists}")
+              info = plistlib.loads(archive.read(plists[0]))
+          print(f"VERSION={info['CFBundleShortVersionString']}")
+          print(f"BUILD_NUMBER={info['CFBundleVersion']}")
+          PY
+          cat "${RUNNER_TEMP}/version.env"
+          # shellcheck disable=SC1091
+          . "${RUNNER_TEMP}/version.env"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build=${BUILD_NUMBER}" >> "${GITHUB_OUTPUT}"
+
+      # ---------- 按版本号的 Release（v<版本号>）：每个版本一个，内容固定，不被之后的构建覆盖 ----------
+      # --latest=false：不让它抢占「Latest」，固定下载地址（releases/latest/download/…）始终指向 latest。
+      # 同一个版本号被重复构建（失败后重推、重跑）时 edit + upload --clobber，结果幂等。
+      - name: Create or update the versioned Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
+        run: |
+          set -e
+          TAG="v${VERSION}"
+          # 注意：变量一律写成 ${VAR}，后面紧跟全角字符也不会被吃掉
+          SUBJECT=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq '.commit.message' | head -n 1)
+          BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%SZ")
+          cat > "${RUNNER_TEMP}/version-notes.md" <<NOTES
+          小家账本 ${TAG}（构建号 ${BUILD_NUMBER}）
+
+          - 提交：${GITHUB_SHA}（${SUBJECT}）
+          - 构建时间：${BUILD_TIME}
+          - 构建记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone
+          - 版本号由 CI 自动递增：main 上每次打包成功后加 1，这个 Release 固定对应 ${TAG}
+
+          安装包 FamilyBills.ipa 是**无签名**的：要用 Sideloadly / AltStore 等工具重签后安装，或用 TrollStore 直接安装。
+          已嵌入 HealthKit 能力声明（TrollStore 直装可用；自签需使用支持 HealthKit 的付费开发者证书，免费 Apple ID 不支持健康能力）。
+          NOTES
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "小家账本 ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/version-notes.md" \
+              --latest=false
+          else
+            gh release create "${TAG}" "${RUNNER_TEMP}/FamilyBills.ipa" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "小家账本 ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/version-notes.md" \
+              --latest=false
+          fi
+          gh release upload "${TAG}" "${RUNNER_TEMP}/FamilyBills.ipa" --clobber --repo "${GITHUB_REPOSITORY}"
+
       - name: Create or update the latest Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
         run: |
           set -e
           IPA=$(find dist -name "*.ipa" -print -quit)
@@ -356,6 +507,7 @@ jobs:
           自动构建：每次 main 分支编译与单元测试均通过后更新这个 Release。
 
           - 提交：${GITHUB_SHA}（${SUBJECT}）
+          - 版本：v${VERSION}（构建号 ${BUILD_NUMBER}）；同版本的固定 Release 是 v${VERSION}
           - 构建时间：${BUILD_TIME}
           - 构建记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           - 工具链：Xcode 27 / iOS 27 SDK；部署目标 iOS 26.0；仅 iPhone

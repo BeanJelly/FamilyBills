@@ -85,8 +85,13 @@ xcodebuild -project FamilyBills.xcodeproj -scheme FamilyBills -configuration Deb
 3. 动态探测当前 `xcode-27` Runner 上可用的 iPhone 模拟器，实际执行 `xcodebuild test … -only-testing:FamilyBillsTests`（阻塞门禁，失败会阻断后续打包与 Release 发布）
 4. 把 `.app` 放进 `Payload/`，使用 `FamilyBills/Support/FamilyBills.entitlements` 做 ad-hoc 签名以嵌入并校验 HealthKit 能力，随后压成 `.ipa`
 5. 上传为构建产物（保留 14 天，在 Actions 页面该次运行底部的 Artifacts 里，需要登录才能下载）
-6. 发布到 GitHub Release：tag 为 `latest`，附件名固定 `FamilyBills.ipa`，每次 `main` 编译与单测均通过后自动更新
-   （用的是工作流自带的 `GITHUB_TOKEN`，不需要另外配置密钥）
+6. 发布到两个 GitHub Release（用的是工作流自带的 `GITHUB_TOKEN`，不需要另外配置密钥）：
+   - `latest`：附件名固定 `FamilyBills.ipa`，每次 `main` 编译与单测均通过后原地更新（固定下载地址指向它）；
+   - `v<版本号>`（如 `v1.0.1`）：每个版本一个，内容固定，不会被之后的构建覆盖。
+7. 版本号自动递增：`main` 上每次打包成功（编译、单测、打包都通过）后，CI 把 `project.yml` 里的
+   `MARKETING_VERSION` 补丁号加 1（`1.0.1` → `1.0.2`）、`CURRENT_PROJECT_VERSION` 加 1，并提交推回 `main`。
+   这个提交带 `[skip ci]`，不会再触发构建；发版后本地要先 `git pull` 才能继续推送。
+   要发大版本，把 `project.yml` 里的版本手动改成 `1.1.0` / `2.0.0` 再推送，之后的构建从那里继续递增。
 
 编译或单元测试失败时，工作流除了输出错误摘要并上传失败日志 Artifact，还会把错误清单和完整日志提交到仓库的 `ci-log` 分支
 （`ci-errors.txt` / `ci-build.log` / `ci-tests.log`）——下载运行日志需要登录 GitHub，读这个分支不需要。
@@ -107,8 +112,8 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 - **自签**：用 Sideloadly / AltStore 等工具用自己的 Apple ID 重签后安装（如需启用 Apple 健康体重同步，须使用支持 HealthKit 的付费开发者证书；免费 Apple ID 不支持健康能力）；
 - **TrollStore** 等支持安装未签名 / 自签 IPA 的环境（安装包已通过 ad-hoc 嵌入 HealthKit 能力声明，可直接使用）。
 
-版本号在 `project.yml` 的 `MARKETING_VERSION`（版本，如 `1.0.1`）和 `CURRENT_PROJECT_VERSION`（构建号）里改，
-「我的」页底部显示的版本读的就是它（`AppConfig.appVersion`）。改完推送到 `main`，编译和单测通过后固定地址上的包就是新版本。
+版本号在 `project.yml` 的 `MARKETING_VERSION`（版本，如 `1.0.1`）和 `CURRENT_PROJECT_VERSION`（构建号）里，
+`main` 上每次打包成功后 CI 会自动加 1（见上面「云端打包」第 7 条）；「我的」页底部显示的版本读的就是它（`AppConfig.appVersion`）。
 
 ### 改成正式签名
 
