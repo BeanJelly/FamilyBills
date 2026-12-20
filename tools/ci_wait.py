@@ -74,7 +74,9 @@ while True:
         run_id = match["id"]
         break
     if time.time() - started > LIMIT_SECONDS:
-        say(f"还没登记提交 {sha} 触发的运行（推送后通常几十秒内出现）")
+        say(f"还没登记提交 {sha} 触发的运行（推送后通常几十秒内出现）。")
+        say("推送已经过去十几分钟的话：多半是这次提交的信息里带了跳过构建的标记（正文里提到也算），"
+            "GitHub 就不会为这次推送触发构建。确认：git log -1 --format=%B <提交> | python -I -X utf8 tools/check_commit_msg.py -")
         sys.exit(3)
     time.sleep(INTERVAL)
 

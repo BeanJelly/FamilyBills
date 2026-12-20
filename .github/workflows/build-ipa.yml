@@ -233,6 +233,8 @@ jobs:
       # 放在 build 任务（不是 release 任务）里：build 任务有并发组，同一时刻只有一个在跑，
       # 下一次构建检出时一定看得到这次递增，不会有两个构建用同一个版本号。
       # 第三道保险：即使递增提交真的触发了运行（提交信息带 [skip ci]），这一步也直接跳过，不会再推——不会递归构建。
+      # 注意：自己推到 main 的提交，标题和正文里都不要出现跳过构建的标记——GitHub 看到就不为那次推送触发构建，
+      # 在正文里解释机制时原样写出来也算（提交 70a1f89 就是这样没跑起来的）。提交前用 tools/check_commit_msg.py 查一下提交信息。
       - name: Bump version for the next build
         if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip ci]')
         env:
