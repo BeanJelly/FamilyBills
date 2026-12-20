@@ -122,11 +122,15 @@ struct MoneyTests {
         // greatestFiniteMagnitude × 10^scale 会溢出 Decimal 的 96 位尾数：
         // 旧实现溢出成 NaN 输出 "N.aN"；新实现走字符串拆分兜底（或乘法自动进幂，两条路输出一致）
         let huge = Decimal.greatestFiniteMagnitude
+        // Foundation 里它是 (2^128 − 1) × 10^127：39 位尾数 + 127 个 0 的整数，描述串就是完整的十进制写法
+        //（不是 96 位尾数的 79,228,162…——断言跟着描述串走，不写死尾数）
+        let digits = String(describing: huge)
+        #expect(!digits.contains("E") && !digits.contains("."))
         let formatted = Money.format(huge)
         #expect(!formatted.contains("N"))
         #expect(formatted.hasSuffix(".00"))
-        #expect(formatted.hasPrefix("79,228,162"))
-        // plain 的整数部分要么是 29 位尾数本体，要么是 ×100 后补两个 0 的 31 位——前者是后者的前缀
-        #expect(Money.plain(huge).hasPrefix("79228162514264337593543950335"))
+        // format 只比 plain 多千分位：去掉逗号后与描述串逐位一致
+        #expect(Money.plain(huge) == digits + ".00")
+        #expect(formatted.replacingOccurrences(of: ",", with: "") == digits + ".00")
     }
 }

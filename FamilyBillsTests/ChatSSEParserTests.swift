@@ -36,12 +36,13 @@ struct ChatSSEParserTests {
     @Test("裸 \\r 也能作为行终止符（老服务端只发 CR）")
     func parsesBareCRLineTerminators() {
         var parser = ChatSSEParser()
-        let events = parser.feed(Data("event: chat.ready\reven: chat.changed\r\r".utf8))
+        // 帧边界是空行：\r 结束 event 行，紧跟的 \r 是空行，事件才触发
+        let events = parser.feed(Data("event: chat.ready\r\revent: chat.changed\r\r".utf8))
         #expect(events == ["chat.ready", "chat.changed"])
 
-        // CR / LF / CRLF 混用也按行切
+        // CR / LF / CRLF 混用也按行切：CRLF 结束首行、裸 \r 是空行；LF 结束第二行、裸 \r 是空行
         var mixed = ChatSSEParser()
-        let mixedEvents = mixed.feed(Data("event: chat.ready\r\nevent: chat.changed\n\revent: chat.third\r\r".utf8))
+        let mixedEvents = mixed.feed(Data("event: chat.ready\r\n\revent: chat.changed\n\revent: chat.third\r\r".utf8))
         #expect(mixedEvents == ["chat.ready", "chat.changed", "chat.third"])
     }
 

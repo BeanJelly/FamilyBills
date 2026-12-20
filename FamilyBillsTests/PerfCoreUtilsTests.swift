@@ -22,9 +22,10 @@ struct PerfCoreUtilsTests {
         #expect(Hashtags.segments("#装修") == [NoteSegment(kind: .tag, value: "装修")])
         #expect(Hashtags.tags("#装修") == ["装修"])
         #expect(Hashtags.tags("买菜 ＃旅行 记一笔") == ["旅行"])
+        // 段带序号（ForEach 身份）：比较整段时要把 index 一起写上
         #expect(Hashtags.segments("买菜 ＃旅行") == [
-            NoteSegment(kind: .text, value: "买菜 "),
-            NoteSegment(kind: .tag, value: "旅行"),
+            NoteSegment(kind: .text, value: "买菜 ", index: 0),
+            NoteSegment(kind: .tag, value: "旅行", index: 1),
         ])
     }
 
@@ -33,13 +34,13 @@ struct PerfCoreUtilsTests {
         let twenty = String(repeating: "好", count: 20)
         let segments = Hashtags.segments("#" + twenty + "后续文字")
         #expect(segments == [
-            NoteSegment(kind: .tag, value: twenty),
-            NoteSegment(kind: .text, value: "后续文字"),
+            NoteSegment(kind: .tag, value: twenty, index: 0),
+            NoteSegment(kind: .text, value: "后续文字", index: 1),
         ])
         // 21 个连续非空白字符只取前 20 个
         #expect(Hashtags.segments("#" + twenty + "多") == [
-            NoteSegment(kind: .tag, value: twenty),
-            NoteSegment(kind: .text, value: "多"),
+            NoteSegment(kind: .tag, value: twenty, index: 0),
+            NoteSegment(kind: .text, value: "多", index: 1),
         ])
         #expect(Hashtags.tags("#" + twenty + "多") == [twenty])
     }
@@ -53,8 +54,8 @@ struct PerfCoreUtilsTests {
     func adjacentTags() {
         #expect(Hashtags.tags("#装修#旅行") == ["装修", "旅行"])
         #expect(Hashtags.segments("#装修#旅行") == [
-            NoteSegment(kind: .tag, value: "装修"),
-            NoteSegment(kind: .tag, value: "旅行"),
+            NoteSegment(kind: .tag, value: "装修", index: 0),
+            NoteSegment(kind: .tag, value: "旅行", index: 1),
         ])
     }
 

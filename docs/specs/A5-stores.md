@@ -55,8 +55,11 @@ Web 源（只读参考，**逐行移植对象**）：`D:\workspace\idea\jizhang\
   写入原子（`.atomic`）；编解码用 `APIJSON`。`save` 的 `group` / `maxGroupEntries` 语义同 Web。
 * **`OfflineQueue`**（`offlineQueue.ts`）：两个文件（队列、失败卡）原子写入 Application Support；
   `QueuedWrite.body` 在 JSON 里用 `Data` 的 base64 自动编解码（`Codable` 对 `Data` 默认 base64 ✓）。
-  `replay()` 的分支完全照 Web：成功出队；`status == 0`（断网）/ 401 / 429 / ≥500 → 停止保队；其它 4xx → 进失败卡
-  （失败卡满 20 条即停止出队）；按 `requestId` 出队；`replaying` 期间重入直接返回空结果。
+  `replay()` 的分支照 Web：成功出队；`status == 0`（断网）/ 401 / 408 / 429 / ≥500 / `OPERATION_BUSY` → 停止保队；
+  其它 4xx → 进失败卡；按 `requestId` 出队；`replaying` 期间重入直接返回空结果。
+  **失败卡满 20 条时的处理与 Web 不同**（`90c0936` 起）：不停止出队，而是每进一张新卡就把最旧的一张轮换掉、继续重放——
+  停下会让队头一张永久失败的账目堵死后面的有效账目；代价是被轮换掉的旧失败卡不再出现在失败卡列表里
+  （`OfflineQueueTests.failureCapRotatesOldestAndKeepsDraining` / `failureRotationDoesNotBlockValidItems`）。
   `pendingTotal` 只累计 `entry` 类型的金额。`belongsToCurrent`：队列空或全部属于当前用户。
 * **`QuickEntryStore`**（`quickEntry.ts`）：键 `jz_cat_freq_v1:<scope>`、`jz_recent_entries_v1:<scope>`（`KeyValueStore`）；
   读取时做与 Web 相同的合法性清洗（类型 / 金额字符串 / 分类 id / 时间戳 / pinned）；排序（置顶优先 → 时间倒序）、

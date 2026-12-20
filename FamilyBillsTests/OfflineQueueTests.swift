@@ -302,8 +302,8 @@ struct OfflineQueueTests {
                 != OfflineQueueScope.normalizeServerOrigin("https://a.example.com"))
     }
 
-    @Test("失败卡攒满上限就停止出队：剩余队列保留，历史失败不被挤掉")
-    func failureCapStopsDrainingQueue() async throws {
+    @Test("失败卡攒满后继续出队：每进一张新卡就轮换掉最旧的一张，后面的账目照常处理")
+    func failureCapRotatesOldestAndKeepsDraining() async throws {
         let (queue, queueDir) = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }
         defer { removeTempDir(queueDir) }
         // 第一轮：攒 19 条历史失败（上限 20 还差 1 条，全部能出队进失败卡）
@@ -315,27 +315,29 @@ struct OfflineQueueTests {
         #expect(first.failures.count == 19)
         #expect(queue.pendingCount == 0)
 
-        // 第二轮：再入队 3 条。第 1 条出队进失败卡后达到上限，
-        // 后 2 条必须原样保留——继续出队会在合并时把历史失败挤掉（永久丢账）
+        // 第二轮：再入队 3 条，全部永久失败。new1 进卡后正好到上限；
+        // new2 / new3 进卡时各轮换掉一张最旧的（old18、old17），重放不停、队列清空。
+        // 这里不照 Web 的「满即停止」：停下会让队头一张永久失败的账目堵死后面的账目（代价是最旧的失败卡被挤掉）
         try queue.enqueue(write("new1"))
         try queue.enqueue(write("new2"))
         try queue.enqueue(write("new3"))
         let second = await queue.replay()
-        #expect(second.failures.count == 1)
-        #expect(second.failures.first?.item.requestId == "new1")
-        #expect(queue.pendingCount == 2)
+        #expect(second.synced == 0)
+        #expect(second.failures.map(\.item.requestId) == ["new1", "new2", "new3"])
+        #expect(queue.pendingCount == 0)
+        // 失败卡保持上限：3 张新卡在前，其后是最新的 17 张历史失败（old0 … old16）
         #expect(queue.failures.count == OfflineQueue.maxFailures)
-        #expect(queue.failures.first?.item.requestId == "new1")
-        // 19 条历史失败一条不少，且仍按原顺序排在队尾
-        let oldIDs = queue.failures.map(\.item.requestId).filter { $0.hasPrefix("old") }
-        #expect(oldIDs == (0..<19).map { "old" + String($0) })
+        #expect(queue.failures.map(\.item.requestId)
+            == ["new1", "new2", "new3"] + (0..<17).map { "old" + String($0) })
     }
 
     @Test("失败卡攒满轮换最旧的出去：排在永久失败后面的有效账目不被队头阻塞")
     func failureRotationDoesNotBlockValidItems() async throws {
         var sent: [String] = []
+        // 第一轮要让 20 条全部失败，第二轮只有「bad」失败
+        var failEverything = true
         let (queue, queueDir) = makeQueue { item in
-            if item.requestId == "bad" {
+            if failEverything || item.requestId == "bad" {
                 throw apiError(400, "CATEGORY_NOT_FOUND")
             }
             sent.append(item.requestId)
@@ -351,6 +353,7 @@ struct OfflineQueueTests {
         #expect(queue.failures.count == OfflineQueue.maxFailures)
         #expect(queue.pendingCount == 0)
 
+        failEverything = false
         // 第二轮：1 条永久失败 + 1 条正常账目。第 21 张失败卡触发轮换，
         // 重放继续推进，「good」不被队头阻塞、照常出账
         try queue.enqueue(write("bad"))
