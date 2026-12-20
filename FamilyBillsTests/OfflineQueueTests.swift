@@ -370,6 +370,24 @@ struct OfflineQueueTests {
         #expect(queue.failures.contains { $0.item.requestId == "bad" })
     }
 
+    @Test("没有历史失败卡时一次重放里 25 条全部永久失败：只留最新 20 张，轮换掉的是最旧的 5 张")
+    func rotationKeepsNewestWhenNoStoredFailures() async throws {
+        let (queue, queueDir) = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }
+        defer { removeTempDir(queueDir) }
+        // 离线队列单作用域上限 100 条，25 条可以一次入队
+        for index in 0..<25 {
+            try queue.enqueue(write("f" + String(index)))
+        }
+        let result = await queue.replay()
+        #expect(result.synced == 0)
+        // 重放结果里的失败卡也是轮换之后的：不会超过上限
+        #expect(result.failures.count == OfflineQueue.maxFailures)
+        #expect(queue.pendingCount == 0)
+        // 留下的是最新的 20 张（f5 … f24），按发生顺序排列；最旧的 f0 … f4 被轮换掉
+        #expect(queue.failures.count == OfflineQueue.maxFailures)
+        #expect(queue.failures.map(\.item.requestId) == (5..<25).map { "f" + String($0) })
+    }
+
     @Test("落盘文件损坏：先备份成 .corrupt 再按空队列重建，数据不静默丢失")
     func corruptQueueFileBackedUpAsCorrupt() throws {
         let directory = FileManager.default.temporaryDirectory

@@ -17,7 +17,8 @@ enum AppConfig {
     static let loginDevice = "MOBILE"
     /// 网页写入协议版本（请求头 X-Ledger-Client-Protocol）
     static let clientProtocol = "2"
-    static let appVersion = "1.0.0"
+    /// 应用版本：读构建注入的 CFBundleShortVersionString（project.yml 的 MARKETING_VERSION），拿不到时回退兜底值
+    static let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.1"
 }
 
 enum AppearanceSetting: String, Codable, Hashable, Sendable, CaseIterable {

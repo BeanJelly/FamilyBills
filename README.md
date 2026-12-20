@@ -107,6 +107,9 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 - **自签**：用 Sideloadly / AltStore 等工具用自己的 Apple ID 重签后安装（如需启用 Apple 健康体重同步，须使用支持 HealthKit 的付费开发者证书；免费 Apple ID 不支持健康能力）；
 - **TrollStore** 等支持安装未签名 / 自签 IPA 的环境（安装包已通过 ad-hoc 嵌入 HealthKit 能力声明，可直接使用）。
 
+版本号在 `project.yml` 的 `MARKETING_VERSION`（版本，如 `1.0.1`）和 `CURRENT_PROJECT_VERSION`（构建号）里改，
+「我的」页底部显示的版本读的就是它（`AppConfig.appVersion`）。改完推送到 `main`，编译和单测通过后固定地址上的包就是新版本。
+
 ### 改成正式签名
 
 工作流末尾的注释「附录：正式签名扩展位」给出了步骤：导入证书与描述文件 → `xcodebuild archive` →

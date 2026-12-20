@@ -308,11 +308,12 @@ final class OfflineQueue {
                 if status == 401 || status == 408 || status == 429 || status >= 500 || busy { break }
                 if failures.count + newFailures.count >= OfflineQueue.maxFailures {
                     // 失败卡片已满：把最旧的一张轮换出去继续重放，而不是停下——
-                    // 否则一张旧失败卡就能永久堵死整个离线队列（队头阻塞）
+                    // 否则一张旧失败卡就能永久堵死整个离线队列（队头阻塞）。
+                    // 两边都按发生顺序排（历史卡在新卡后面），最旧的一张：历史卡是 last，本轮新卡是 first
                     if !failures.isEmpty {
                         failures.removeLast()
                     } else {
-                        newFailures.removeLast()
+                        newFailures.removeFirst()
                     }
                 }
                 let message = (error as? APIError)?.message ?? "同步失败"
