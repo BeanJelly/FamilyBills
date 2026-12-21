@@ -132,6 +132,10 @@ CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb1
 - 开发机上一次取全：`python -I -X utf8 tools/ci_fetch_screens.py`（下载到 `.ci-screens/<提交号>`，不占匿名 API 额度）；
   `python -I tools/contact_sheet.py 输出.png 每行列数 图…` 把几张图拼成一张通览。
 - 没抢到 `xcode-27` runner 时这个任务会被取消（任务里没有任何步骤），分支上留的是上一批图，以 `SOURCE.txt` 为准。
+- 截图测试按类别分成 5 个测试方法，失败的方法由 `xcodebuild test -retry-tests-on-failure` 自动再跑一次
+  （模拟器偶发卡住时某个场景的 `launch()` 会等 180 秒后失败，所在的方法就地中止；分组之后只丢这一组）。
+  `SOURCE.txt` 的 `tests:` 一行记录最终结果，`success` 才是全部成功；`ci_fetch_screens.py` 遇到失败会提示。
+  这个任务不因为测试方法失败而标红（截图不影响发布），运行页上是一条警告。
 
 本地的 UI 测试与假数据配套，也可在有 Xcode 环境时手工运行：
 

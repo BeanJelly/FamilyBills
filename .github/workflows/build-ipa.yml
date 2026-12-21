@@ -596,10 +596,13 @@ jobs:
       # continue-on-error：截图是给人看的工具，不是门禁——某个场景崩了也把已经截到的发出去；
       # 一张都没截到时，由最后一步把任务标红。
       - name: Build and take screenshots
+        id: screenshots
         continue-on-error: true
         run: |
           mkdir -p "${RUNNER_TEMP}/shots"
           set -o pipefail
+          # -retry-tests-on-failure + -test-iterations 2：失败的测试方法（场景分组）自动再跑一次，只重跑失败的。
+          # 模拟器偶发卡住导致某个场景启动失败时（2026-12-21 运行 #63 的体重页），不至于整批截图缺一组
           TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
           TEST_RUNNER_SCREENSHOT_ONLY="${{ vars.SCREENSHOT_ONLY }}" \
           xcodebuild test \
@@ -608,6 +611,8 @@ jobs:
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -derivedDataPath "${RUNNER_TEMP}/UI" \
             -only-testing:FamilyBillsUITests \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
             -resultBundlePath "${RUNNER_TEMP}/shots.xcresult" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test.log"
 
@@ -665,12 +670,18 @@ jobs:
             echo "commit: ${GITHUB_SHA}"
             echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "count: ${SCREENSHOT_COUNT:-0}"
+            echo "tests: ${{ steps.screenshots.outcome }}"
           } > SOURCE.txt
           git add SOURCE.txt shots logs
           git commit -q -m "界面截图（run ${GITHUB_RUN_NUMBER}，${GITHUB_SHA}）" || echo "::warning::没有可提交的内容"
           # persist-credentials: false 后仓库里没有凭据，显式用认证头推送（令牌不出现在 URL 和 git 配置里）
           AUTHORIZATION="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
           git -c "http.https://github.com/.extraheader=${AUTHORIZATION}" push -f origin ci-screens
+
+      # 重试后仍有测试方法失败：任务不标红（截图不影响发布），但在运行页挂一条警告，SOURCE.txt 里也记了 tests: failure
+      - name: Warn if screenshot tests still failed
+        if: always() && steps.screenshots.outcome != 'success'
+        run: echo "::warning::截图测试重跑后仍有失败，发到 ci-screens 的截图可能不全；日志在 ci-screens 分支的 logs/ui-test.log"
 
       # 一张都没截到（多半是编译失败）才算失败：先让上面的步骤把日志发出去，再在这里标红
       - name: Fail if no screenshots were taken

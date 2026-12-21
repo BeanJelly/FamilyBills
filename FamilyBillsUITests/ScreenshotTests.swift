@@ -4,6 +4,11 @@ import XCTest
 /// 把每一屏截图写到 SCREENSHOT_DIR（CI 通过 TEST_RUNNER_SCREENSHOT_DIR 传入主机目录）。
 /// 同时把每张图挂成测试附件，万一文件没写出来还能从 xcresult 里导出。
 ///
+/// 场景按类别分成几个测试方法：XCUITest 的 `launch()` 一失败（模拟器偶发卡住，等 180 秒后报
+/// 「Application … does not have a process ID」），所在的测试方法就地中止。分组之后只丢这一组，
+/// CI 再用 `xcodebuild test -retry-tests-on-failure` 只重跑失败的这个方法。
+/// （2026-12-21：原来所有场景在一个方法里，体重页那一次启动失败，后面的 24 张全没了。）
+///
 /// 环境变量 SCREENSHOT_ONLY：只跑名字包含该子串的场景（CI 默认全跑）。
 final class ScreenshotTests: XCTestCase {
     struct Scene {
@@ -33,49 +38,64 @@ final class ScreenshotTests: XCTestCase {
         "system", "help", "accountFlow",
     ]
 
-    private static var scenes: [Scene] {
-        var list: [Scene] = [
-            Scene(name: "tab-ledger", tab: "ledger", swipes: 2),
-            Scene(name: "tab-statistics", tab: "statistics", swipes: 3),
-            Scene(name: "tab-statistics-structure", tab: "statistics",
-                  extraArgs: ["-uitest-stats-trend", "structure"]),
-            Scene(name: "tab-statistics-year", tab: "statistics", swipes: 3,
-                  extraArgs: ["-uitest-stats-mode", "year"]),
-            Scene(name: "sheet-category-trend", tab: "statistics",
-                  extraArgs: ["-uitest-stats-trend-sheet", "1"]),
-            Scene(name: "tab-settings", tab: "settings", swipes: 1),
-            Scene(name: "dark-tab-ledger", appearance: "dark", tab: "ledger"),
-            Scene(name: "dark-tab-statistics", appearance: "dark", tab: "statistics", swipes: 1),
-            Scene(name: "dark-tab-statistics-year", appearance: "dark", tab: "statistics", swipes: 2,
-                  extraArgs: ["-uitest-stats-mode", "year"]),
-            Scene(name: "dark-tab-settings", appearance: "dark", tab: "settings"),
-        ]
-        for route in routes {
-            list.append(Scene(name: "route-" + route, tab: "settings", route: route, swipes: 1))
-        }
-        for route in ["budget", "weight", "accounts", "family"] {
-            list.append(Scene(name: "dark-route-" + route, appearance: "dark", tab: "settings", route: route))
-        }
-        for sheet in ["editor", "editorTransfer", "entryDetail", "transfers", "statement", "chat"] {
-            list.append(Scene(name: "sheet-" + sheet, tab: "ledger", sheet: sheet))
-        }
-        list.append(Scene(name: "dark-sheet-editor", appearance: "dark", tab: "ledger", sheet: "editor"))
-        list.append(Scene(name: "dark-sheet-entryDetail", appearance: "dark", tab: "ledger", sheet: "entryDetail"))
-        return list
+    /// 三个 Tab、统计页的几种形态和分类走势抽屉
+    private static let tabScenes: [Scene] = [
+        Scene(name: "tab-ledger", tab: "ledger", swipes: 2),
+        Scene(name: "tab-statistics", tab: "statistics", swipes: 3),
+        Scene(name: "tab-statistics-structure", tab: "statistics",
+              extraArgs: ["-uitest-stats-trend", "structure"]),
+        Scene(name: "tab-statistics-year", tab: "statistics", swipes: 3,
+              extraArgs: ["-uitest-stats-mode", "year"]),
+        Scene(name: "sheet-category-trend", tab: "statistics",
+              extraArgs: ["-uitest-stats-trend-sheet", "1"]),
+        Scene(name: "tab-settings", tab: "settings", swipes: 1),
+    ]
+
+    /// 二级页（每个页面首屏 + 滑动一屏），按路由表对半分成两组
+    private static let routeScenesFirstHalf: [Scene] = routes[0 ..< 10].map {
+        Scene(name: "route-" + $0, tab: "settings", route: $0, swipes: 1)
+    }
+    private static let routeScenesSecondHalf: [Scene] = routes[10...].map {
+        Scene(name: "route-" + $0, tab: "settings", route: $0, swipes: 1)
     }
 
-    @MainActor
-    func testScreenshots() throws {
+    /// 弹层
+    private static let sheetScenes: [Scene] = ["editor", "editorTransfer", "entryDetail", "transfers", "statement", "chat"].map {
+        Scene(name: "sheet-" + $0, tab: "ledger", sheet: $0)
+    } + [
+        Scene(name: "dark-sheet-editor", appearance: "dark", tab: "ledger", sheet: "editor"),
+        Scene(name: "dark-sheet-entryDetail", appearance: "dark", tab: "ledger", sheet: "entryDetail"),
+    ]
+
+    /// 深色外观
+    private static let darkScenes: [Scene] = [
+        Scene(name: "dark-tab-ledger", appearance: "dark", tab: "ledger"),
+        Scene(name: "dark-tab-statistics", appearance: "dark", tab: "statistics", swipes: 1),
+        Scene(name: "dark-tab-statistics-year", appearance: "dark", tab: "statistics", swipes: 2,
+              extraArgs: ["-uitest-stats-mode", "year"]),
+        Scene(name: "dark-tab-settings", appearance: "dark", tab: "settings"),
+    ] + ["budget", "weight", "accounts", "family"].map {
+        Scene(name: "dark-route-" + $0, appearance: "dark", tab: "settings", route: $0)
+    }
+
+    @MainActor func testTabScreenshots() throws { try shootScenes(Self.tabScenes) }
+    @MainActor func testRouteScreenshotsFirstHalf() throws { try shootScenes(Self.routeScenesFirstHalf) }
+    @MainActor func testRouteScreenshotsSecondHalf() throws { try shootScenes(Self.routeScenesSecondHalf) }
+    @MainActor func testSheetScreenshots() throws { try shootScenes(Self.sheetScenes) }
+    @MainActor func testDarkScreenshots() throws { try shootScenes(Self.darkScenes) }
+
+    @MainActor private func shootScenes(_ scenes: [Scene]) throws {
         let environment = ProcessInfo.processInfo.environment
         let directory = environment["SCREENSHOT_DIR"] ?? NSTemporaryDirectory() + "/screenshots"
         let only = environment["SCREENSHOT_ONLY"] ?? ""
+        let selected = scenes.filter { only.isEmpty || $0.name.contains(only) }
+        guard !selected.isEmpty else { return }
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-        let scenes = Self.scenes.filter { only.isEmpty || $0.name.contains(only) }
         // 每个场景 1 张首屏 + swipes 张滑动截图：期望张数可以精确算出来，写少了一张就是失败
-        let expected = scenes.reduce(0) { $0 + 1 + $1.swipes }
+        let expected = selected.reduce(0) { $0 + 1 + $1.swipes }
         var written = 0
 
-        for scene in scenes {
+        for scene in selected {
             let app = XCUIApplication()
             app.launchArguments = scene.arguments
             app.launch()
@@ -91,6 +111,8 @@ final class ScreenshotTests: XCTestCase {
                 }
             }
             app.terminate()
+            // 让模拟器把上一个进程收干净再启动下一个，减少偶发的启动卡住
+            sleep(1)
         }
         XCTAssertGreaterThan(written, 0, "一张截图都没有写出来")
         XCTAssertEqual(written, expected, "应有 \(String(expected)) 张截图，实际写出 \(String(written)) 张")
