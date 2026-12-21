@@ -156,7 +156,7 @@ enum ChartStyle {
 
     // MARK: - 自适应 Y 轴（金额）
 
-    /// 金额类图表的 Y 轴刻度：步长在 1 / 2 / 5 × 10ⁿ 里选「上下界之间放得进 maxIntervals 格的最小一个」，
+    /// 金额类图表的 Y 轴刻度：步长在 1 / 2 / 3 / 4 / 5 × 10ⁿ 里选「上下界之间放得进 maxIntervals 格的最小一个」，
     /// 从几元到几百万元都适用，刻度最多 maxIntervals + 1 个。趋势柱图、堆叠结构图、分类走势折线共用。
     /// - baselineAtZero：true = 柱状图，区间一定含 0（数据没有负值时从 0 起）；
     ///   false = 折线图，贴着数据区间上下留白，数据没有负值时不低于 0。
@@ -180,7 +180,9 @@ enum ChartStyle {
             rangeHi = hi + pad
         }
 
-        // 步长从 1 元起按 1 → 2 → 5 → 10 → 20 → 50 … 逐级放大，直到上下界之间放得下
+        // 步长从 1 元起按 1 → 2 → 3 → 4 → 5 → 10 → 20 → 30 → 40 → 50 … 逐级放大，直到上下界之间放得下。
+        // 3 和 4 也算整洁步长（刻度文字 3千 / 9千 / 1.2万 都读得顺）：只有 1 / 2 / 5 时，峰值落在两档之间
+        // 会让图上方空出三分之一（2026-12-21 看截图后加的）
         var power = 1.0
         var factor = 1.0
         var step = 1.0
@@ -194,10 +196,8 @@ enum ChartStyle {
             intervals = ((upper - lower) / step).rounded()
             // 第二个条件只是保险：金额到不了 10¹⁵ 元，防的是异常数据
             if intervals <= Double(limit) || power >= 1_000_000_000_000_000 { break }
-            if factor < 2 {
-                factor = 2
-            } else if factor < 5 {
-                factor = 5
+            if factor < 5 {
+                factor += 1
             } else {
                 factor = 1
                 power *= 10
@@ -313,7 +313,7 @@ enum ChartStyle {
     }
 }
 
-/// 图表内嵌参考线注释小胶囊（轻底衬托，压在柱体上仍清晰）
+/// 图表内嵌参考线注释小胶囊（实底衬托：压在曲线 / 柱体上文字仍清楚，半透明底会让曲线从字后面透出来）
 @MainActor struct ChartReferenceTag: View {
     let text: String
 
@@ -326,7 +326,7 @@ enum ChartStyle {
             .padding(.vertical, 1)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Theme.panel.opacity(0.9))
+                    .fill(Theme.panel)
             )
             // 标签内容是金额（「月均 1.2万」）：仅统计图内使用，不走 ImageRenderer，可安全打码
             .privacyRedacted()

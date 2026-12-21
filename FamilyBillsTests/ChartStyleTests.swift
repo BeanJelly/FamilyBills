@@ -25,14 +25,14 @@ struct ChartStyleTests {
 
     @Test("金额 Y 轴自适应刻度：步长随量级放大，最多 maxIntervals + 1 个")
     func amountTicksAdaptToMagnitude() {
-        // 分类走势折线：峰值 ¥9,980 时 4 个刻度（以前误用体重的 niceRangeTicks，会算出 107 个）
-        #expect(ChartStyle.amountTicks(min: 80, max: 9_980, baselineAtZero: false) == [0, 5_000, 10_000, 15_000])
+        // 分类走势折线：峰值 ¥9,980 时 5 个刻度（以前误用体重的 niceRangeTicks，会算出 107 个）
+        #expect(ChartStyle.amountTicks(min: 80, max: 9_980, baselineAtZero: false) == [0, 3_000, 6_000, 9_000, 12_000])
         // 柱状图从 0 起
         #expect(ChartStyle.amountTicks(min: 0, max: 8_000, baselineAtZero: true) == [0, 2_000, 4_000, 6_000, 8_000])
-        #expect(ChartStyle.amountTicks(min: 0, max: 12_000, baselineAtZero: true) == [0, 5_000, 10_000, 15_000])
+        #expect(ChartStyle.amountTicks(min: 0, max: 12_000, baselineAtZero: true) == [0, 3_000, 6_000, 9_000, 12_000])
         #expect(ChartStyle.amountTicks(min: 0, max: 32_679.69, baselineAtZero: true) == [0, 10_000, 20_000, 30_000, 40_000])
-        #expect(ChartStyle.amountTicks(min: 0, max: 85, baselineAtZero: true) == [0, 50, 100])
-        #expect(ChartStyle.amountTicks(min: 0, max: 1_234_567, baselineAtZero: true) == [0, 500_000, 1_000_000, 1_500_000])
+        #expect(ChartStyle.amountTicks(min: 0, max: 85, baselineAtZero: true) == [0, 30, 60, 90])
+        #expect(ChartStyle.amountTicks(min: 0, max: 1_234_567, baselineAtZero: true) == [0, 400_000, 800_000, 1_200_000, 1_600_000])
         // 几乎不波动：贴着数据留白，不从 0 起
         #expect(ChartStyle.amountTicks(min: 3_000, max: 3_100, baselineAtZero: false) == [2_900, 3_000, 3_100, 3_200])
         // 有负值：下探到 0 以下
@@ -51,6 +51,10 @@ struct ChartStyleTests {
         #expect(ChartStyle.axisAmountLabel(1_100, step: 100) == "1.1千")
         #expect(ChartStyle.axisAmountLabel(-2_000, step: 2_000) == "−2千")
         #expect(ChartStyle.axisAmountLabel(0, step: 1) == "0")
+        // 3 / 4 倍的步长，刻度文字也是准的
+        #expect(ChartStyle.axisAmountLabel(9_000, step: 3_000) == "9千")
+        #expect(ChartStyle.axisAmountLabel(12_000, step: 3_000) == "1.2万")
+        #expect(ChartStyle.axisAmountLabel(16_000, step: 4_000) == "1.6万")
     }
 
     @Test("非零基线自适应刻度：紧贴体重波动区间、不从 0 起步")

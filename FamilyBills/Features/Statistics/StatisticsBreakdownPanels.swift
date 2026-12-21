@@ -264,34 +264,43 @@ import SwiftUI
         }
     }
 
+    /// 图例胶囊分两行：名称一行、金额与占比一行。排成一行时 160pt 宽的胶囊放不下「家庭公共 + 9,256.31 + 90%」，
+    /// 金额会在千分位后面折行、名称被截成「家庭…」（2026-12-21 看截图发现的）
     private func beneficiaryLegendItem(_ segment: BeneficiarySegment) -> some View {
         Button {
             model.beneficiarySelection = segment
         } label: {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(segment.tone.color)
-                    .frame(width: 9, height: 9)
-                Text(segment.label)
-                    .font(.caption)
-                    .foregroundColor(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 6)
-                MoneyText(segment.amount, font: .caption.weight(.semibold))
-                Text("\(String(Int(segment.pct.rounded())))%")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundColor(Theme.textMuted)
-                    .frame(minWidth: 30, alignment: .trailing)
-                    .privacyRedacted()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundColor(Theme.textMuted)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(segment.tone.color)
+                        .frame(width: 9, height: 9)
+                    Text(segment.label)
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    MoneyText(segment.amount, font: .caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    Text("\(String(Int(segment.pct.rounded())))%")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundColor(Theme.textMuted)
+                        .frame(minWidth: 30, alignment: .trailing)
+                        .privacyRedacted()
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
-            .frame(minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: Theme.chipRadius)
                     .fill(Theme.subtleBackground)

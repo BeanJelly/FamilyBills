@@ -356,6 +356,8 @@ private struct CategoryTrendSummary {
         }
         .chartXSelection(value: $selectedMonth)
         .chartLegend(.hidden)
+        // 最上面那个刻度紧贴标题小字，读起来像小字折了行（2026-12-21 看截图发现的）：和标题留出一段空隙
+        .padding(.top, 10)
         .frame(height: 196)
         .frame(maxWidth: .infinity)
     }
