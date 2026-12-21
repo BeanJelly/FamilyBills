@@ -594,7 +594,8 @@ private struct FinanceCalendar: View {
 
     private var legend: some View {
         HStack(alignment: .center, spacing: 12) {
-            ChartLegendDot(color: Theme.primary, label: "周期扣款")
+            // 周期扣款的圆点用规则所属分类的颜色（没有分类色才是主色），图例点明这一点，免得在日历上找不到绿色的点
+            ChartLegendDot(color: Theme.primary, label: "周期扣款（分类色）")
             ChartLegendDot(color: Theme.danger, label: "信用卡")
             ChartLegendDot(color: Theme.income, label: "储蓄目标")
             Spacer(minLength: 0)

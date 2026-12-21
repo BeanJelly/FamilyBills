@@ -138,7 +138,7 @@ struct WeightProfileCard: View {
 
     private var profileSummary: String {
         if let profile = myProfile {
-            return "\(String(profile.heightCm))cm · " + (profile.gender == "MALE" ? "男" : "女") + " · \(String(profile.age)) 岁"
+            return "\(String(profile.heightCm)) cm · " + (profile.gender == "MALE" ? "男" : "女") + " · \(String(profile.age)) 岁"
         }
         return "去设置，解锁体脂率"
     }

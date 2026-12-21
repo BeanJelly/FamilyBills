@@ -289,9 +289,9 @@ struct AccountsSettingsView: View {
         Button {
             app.router.open(.accountFlow(accountID: account.id))
         } label: {
-            HStack(spacing: 12) {
-                CategoryIconView(name: account.icon)
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 12) {
+                    CategoryIconView(name: account.icon)
                     HStack(spacing: 6) {
                         Text(account.name)
                             .font(.body.weight(.semibold))
@@ -304,19 +304,22 @@ struct AccountsSettingsView: View {
                             StatusChip("已归档")
                         }
                     }
-                    // 副标题（含对账时间短格式）已在模型加载时算好
-                    Text(model.subtitles[account.id] ?? "")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textMuted)
-                        .lineLimit(2)
-                        .privacyRedacted()
+                    Spacer(minLength: 8)
+                    accountBalance(account)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textFaint)
                 }
-                Spacer(minLength: 8)
-                accountBalance(account)
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textFaint)
+                // 副标题（含对账时间短格式）已在模型加载时算好。单独占一行、横跨整行：
+                // 夹在图标和余额之间时宽度不够，会把「对账 12-01 17:30」的尾巴折到下一行（2026-12-21 看截图发现的）。
+                // 左边缩进到名称的起点（图标 34pt + 间距 12pt）。
+                Text(model.subtitles[account.id] ?? "")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+                    .lineLimit(2)
+                    .privacyRedacted()
+                    .padding(.leading, 46)
             }
             .padding(.vertical, 2)
             .contentShape(Rectangle())

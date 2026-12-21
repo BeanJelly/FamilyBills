@@ -405,49 +405,53 @@ final class ReceivablesModel {
         let expectedText = Money.format(item.expectedAmount)
         let receivedText = Money.format(item.receivedAmount)
         let outstandingText = Money.format(item.outstandingAmount)
-        return HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(item.counterparty)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(Theme.textHeading)
-                        .lineLimit(1)
-                    if item.overdue && item.active {
-                        StatusChip("已逾期", background: Theme.dangerBackground, foreground: Theme.danger)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(item.counterparty)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Theme.textHeading)
+                            .lineLimit(1)
+                        if item.overdue && item.active {
+                            StatusChip("已逾期", background: Theme.dangerBackground, foreground: Theme.danger)
+                        }
+                    }
+                    Text(item.sourceCategoryName + " ¥" + sourceAmountText
+                            + " · " + item.sourceOccurredOn + " · 付款 " + item.sourceMemberNickname).privacyRedacted()
+                        .font(.caption)
+                        .foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 4) {
+                    progressChip(item)
+                    if let expectedOn = item.expectedOn {
+                        Text("约定 " + expectedOn)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(Theme.textMuted)
+                            .lineLimit(1)
                     }
                 }
-                Text(item.sourceCategoryName + " ¥" + sourceAmountText
-                        + " · " + item.sourceOccurredOn + " · 付款 " + item.sourceMemberNickname).privacyRedacted()
-                    .font(.caption)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）。
-                // 单行字符串字面量（含插值）不能跨行：先拆 let 局部变量再合成
-                let prefixText = "约定 ¥" + expectedText + " · 已收 ¥" + receivedText + " · 待收 "
-                let lead = Text(prefixText).foregroundColor(Theme.textMuted)
-                let tail = Text("¥" + outstandingText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(Theme.textHeading)
-                Text("\(lead)\(tail)")
-                    .privacyRedacted()
-                    .font(.caption)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textFaint)
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                progressChip(item)
-                if let expectedOn = item.expectedOn {
-                    Text("约定 " + expectedOn)
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundColor(Theme.textMuted)
-                        .lineLimit(1)
-                }
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption2)
-                .foregroundColor(Theme.textFaint)
+            // 「约定 · 已收 · 待收」合成一句：尾部待收金额加重；脱敏加在整句外（规则 13）。
+            // 这一句单独占一行、横跨整行：夹在左侧内容和右边的日期列之间时宽度不够，
+            // 「待收」和它的金额会被拆到两行（2026-12-21 看截图发现的）。
+            // 单行字符串字面量（含插值）不能跨行：先拆 let 局部变量再合成
+            let prefixText = "约定 ¥" + expectedText + " · 已收 ¥" + receivedText + " · 待收 "
+            let lead = Text(prefixText).foregroundColor(Theme.textMuted)
+            let tail = Text("¥" + outstandingText)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.textHeading)
+            Text("\(lead)\(tail)")
+                .privacyRedacted()
+                .font(.caption)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
