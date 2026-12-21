@@ -123,9 +123,17 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 
 ## UI 界面测试与假数据模式
 
-CI 自动截图任务（`screenshots` → `ci-screens` 分支）已在提交 `e9cb144`（2026-12-11）中从 `.github/workflows/build-ipa.yml` 移除，推送到 `main` 不再自动执行界面截图。
+CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb144`（2026-12-11）被移除，2026-12-21 起恢复：
+`main` 上每次构建成功，在模拟器里把主要页面、二级页和弹层逐个截图（60 张上下，含深色），孤儿提交到 `ci-screens` 分支，
+每次整体覆盖。这个任务和发布任务并行、互不依赖，失败不影响安装包和 Release；一张都没截到时任务才标红，日志同样发到那个分支。
 
-仓库仍保留以下本地 UI 测试与假数据配套，可供有 Xcode 环境时按需手工运行：
+- 取图不用登录：`https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/SOURCE.txt` 记着这批图对应的提交，
+  `shots/<场景名>.png` 是截图，`logs/ui-test.log` 是测试日志，`logs/uitest.log` 是 App 的诊断日志（缺了哪条假数据）。
+- 开发机上一次取全：`python -I -X utf8 tools/ci_fetch_screens.py`（下载到 `.ci-screens/<提交号>`，不占匿名 API 额度）；
+  `python -I tools/contact_sheet.py 输出.png 每行列数 图…` 把几张图拼成一张通览。
+- 没抢到 `xcode-27` runner 时这个任务会被取消（任务里没有任何步骤），分支上留的是上一批图，以 `SOURCE.txt` 为准。
+
+本地的 UI 测试与假数据配套，也可在有 Xcode 环境时手工运行：
 
 - App 带 `-uitest` 启动参数启动时（仅 DEBUG）不连服务器，全部接口由 `FamilyBills/App/UITestSupport.swift` 用假数据回答；
   假数据由 `python -I tools/gen_uitest_fixtures.py` 按 `Core/Models` 的字段类型生成，生成文件不要手改。

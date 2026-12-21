@@ -12,6 +12,8 @@
 #   ci-log  job：编译 / 单测失败且是 main（非 PR）时，把错误日志孤儿提交到 ci-log 分支
 #   release job：main（非 PR）构建成功后，把 .ipa 发布到两个 GitHub Release：
 #                latest（固定下载地址用，原地更新）和 v<版本号>（每个版本一个，内容固定）
+#   screenshots job：main（非 PR）构建成功后，在模拟器里把主要页面逐个截图，孤儿提交到 ci-screens 分支
+#                （开发机没有模拟器，界面效果靠它来看；这个任务失败不影响上面的发布）
 #
 # 正式签名扩展位：见本文件末尾「附录：正式签名」注释块。
 # =============================================================================
@@ -32,7 +34,8 @@ on:
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
 
 # 工作流整体只给读权限；build（打包成功后把版本号递增提交推回 main）、ci-log（推失败日志）、
-# release（发布 .ipa）三个 job 提权到 contents: write。build 里只有「版本号递增」这一步拿到令牌，
+# release（发布 .ipa）、screenshots（推截图到 ci-screens）四个 job 提权到 contents: write。
+# build 里只有「版本号递增」这一步拿到令牌，
 # 编译 / 单测步骤的环境里没有它。开发机（无 Xcode、无 API token）匿名从 raw.githubusercontent.com 读 ci-log 来定位失败原因。
 permissions:
   contents: read
@@ -532,6 +535,152 @@ jobs:
               --latest
           fi
           gh release upload latest "$RUNNER_TEMP/FamilyBills.ipa" --clobber --repo "${GITHUB_REPOSITORY}"
+
+  # ======================================================================
+  # 界面截图：在模拟器里把主要页面逐个截下来，孤儿提交到 ci-screens 分支
+  # ----------------------------------------------------------------------
+  # 开发机没有模拟器，界面效果只能靠这些截图来看（2026-12-11 被移除，2026-12-21 按用户要求恢复）。
+  # App 带 -uitest 参数启动（DEBUG 构建，用 tools/gen_uitest_fixtures.py 生成的假数据，不连网络），
+  # 由 FamilyBillsUITests 逐场景截图。这个任务和发布任务并行、互不依赖：失败不影响安装包和 Release。
+  # 查看：仓库的 ci-screens 分支（shots/*.png、logs/ui-test.log、logs/uitest.log、SOURCE.txt），或
+  #   https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/shots/<场景名>.png
+  #   开发机上取图：python -I -X utf8 tools/ci_fetch_screens.py
+  # ======================================================================
+  screenshots:
+    name: UI screenshots
+    needs: build
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    # ci-screens 分支每次整体覆盖，只有最新一批有意义：后来的构建取消还在跑的旧截图任务
+    concurrency:
+      group: screenshots-ci-screens
+      cancel-in-progress: true
+
+    steps:
+      # ---------- 1. 检出代码（不持久化 git 凭据，推送时显式带认证头）----------
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # ---------- 2. XcodeGen 生成工程 ----------
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      # 假数据按「今天」计算日期，每次都重新生成，截图永远落在当月
+      - name: Regenerate UI-test fixtures
+        run: python3 tools/gen_uitest_fixtures.py
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate --spec project.yml
+          ls -d "${PROJECT_NAME}.xcodeproj"
+
+      # 不写死机型名（镜像里有哪些模拟器会变）：在可用的 iPhone 里挑系统版本最高的一台
+      - name: Pick a simulator
+        run: |
+          xcodebuild -version
+          UDID=$(xcrun simctl list devices available -j | python3 tools/pick_simulator.py --any)
+          echo "SIM_UDID=${UDID}" >> "${GITHUB_ENV}"
+          echo "模拟器 UDID：${UDID}"
+
+      # ---------- 3. 截图 ----------
+      # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程。
+      # 编译和运行放在同一条 xcodebuild test 里：XcodeGen 生成的 scheme 没开「Build For Testing」，
+      # 分成 build-for-testing + test-without-building 两步会报 scheme 没配置 test-without-building。
+      # continue-on-error：截图是给人看的工具，不是门禁——某个场景崩了也把已经截到的发出去；
+      # 一张都没截到时，由最后一步把任务标红。
+      - name: Build and take screenshots
+        continue-on-error: true
+        run: |
+          mkdir -p "${RUNNER_TEMP}/shots"
+          set -o pipefail
+          TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
+          TEST_RUNNER_SCREENSHOT_ONLY="${{ vars.SCREENSHOT_ONLY }}" \
+          xcodebuild test \
+            -project "${PROJECT_NAME}.xcodeproj" \
+            -scheme "${SCHEME_NAME}" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath "${RUNNER_TEMP}/UI" \
+            -only-testing:FamilyBillsUITests \
+            -resultBundlePath "${RUNNER_TEMP}/shots.xcresult" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test.log"
+
+      - name: Collect screenshots and logs
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/publish/shots" "${RUNNER_TEMP}/publish/logs"
+          if ls "${RUNNER_TEMP}/shots/"*.png > /dev/null 2>&1; then
+            # 原图是 3 倍屏（约 1179×2556），缩到长边 1280 再发布
+            for file in "${RUNNER_TEMP}/shots/"*.png; do
+              sips -Z 1280 "${file}" --out "${RUNNER_TEMP}/publish/shots/$(basename "${file}")" > /dev/null
+            done
+          elif [ -d "${RUNNER_TEMP}/shots.xcresult" ]; then
+            echo "::warning::测试没有写出截图文件，改从 xcresult 导出附件"
+            xcrun xcresulttool export attachments \
+              --path "${RUNNER_TEMP}/shots.xcresult" \
+              --output-path "${RUNNER_TEMP}/publish/shots" || true
+          fi
+          # 完整日志一起发布：编译错误散落在整份日志里，不能只留结尾
+          if [ -f "${RUNNER_TEMP}/ui-test.log" ]; then
+            cp "${RUNNER_TEMP}/ui-test.log" "${RUNNER_TEMP}/publish/logs/ui-test.log"
+          fi
+          # App 在截图模式写下的诊断日志：哪个接口解码失败、缺了哪条假数据。
+          # Bundle ID 由 Config/Base.xcconfig 决定（可能被本地覆盖），不写死
+          BUNDLE_ID=$(sed -n -E 's/^[[:space:]]*APP_BUNDLE_IDENTIFIER[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' Config/Base.xcconfig)
+          APP_DATA=$(xcrun simctl get_app_container "${SIM_UDID}" "${BUNDLE_ID}" data 2> /dev/null || true)
+          if [ -n "${APP_DATA}" ] && [ -f "${APP_DATA}/Documents/uitest.log" ]; then
+            cp "${APP_DATA}/Documents/uitest.log" "${RUNNER_TEMP}/publish/logs/uitest.log"
+            echo "诊断日志："
+            cat "${RUNNER_TEMP}/publish/logs/uitest.log"
+          else
+            echo "没有诊断日志（没有接口解码失败，或 App 没写出来）"
+          fi
+          COUNT=$(ls "${RUNNER_TEMP}/publish/shots" 2> /dev/null | grep -c "\.png$")
+          echo "截图数量：${COUNT}"
+          echo "SCREENSHOT_COUNT=${COUNT}" >> "${GITHUB_ENV}"
+
+      # 孤儿分支每次整体覆盖：仓库体积不会随截图次数累积
+      - name: Publish to ci-screens branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "${GITHUB_WORKSPACE}"
+          git config user.name "ci-screens-bot"
+          git config user.email "actions@github.com"
+          # 同一个工作区里重跑时可能已经留有这个本地分支（CI 每次都是全新的工作区，这里是保险）
+          git branch -D ci-screens > /dev/null 2>&1 || true
+          git checkout --orphan ci-screens
+          git rm -rf --cached -q .
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          mv "${RUNNER_TEMP}/publish/shots" "${RUNNER_TEMP}/publish/logs" .
+          {
+            echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "commit: ${GITHUB_SHA}"
+            echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "count: ${SCREENSHOT_COUNT:-0}"
+          } > SOURCE.txt
+          git add SOURCE.txt shots logs
+          git commit -q -m "界面截图（run ${GITHUB_RUN_NUMBER}，${GITHUB_SHA}）" || echo "::warning::没有可提交的内容"
+          # persist-credentials: false 后仓库里没有凭据，显式用认证头推送（令牌不出现在 URL 和 git 配置里）
+          AUTHORIZATION="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=${AUTHORIZATION}" push -f origin ci-screens
+
+      # 一张都没截到（多半是编译失败）才算失败：先让上面的步骤把日志发出去，再在这里标红
+      - name: Fail if no screenshots were taken
+        if: always()
+        run: |
+          if [ "${SCREENSHOT_COUNT:-0}" -eq 0 ]; then
+            echo "::error::一张截图都没有。日志在 ci-screens 分支的 logs/ui-test.log 里"
+            exit 1
+          fi
+          echo "截图 ${SCREENSHOT_COUNT} 张，已发布到 ci-screens"
 
 # =============================================================================
 # 附录：正式签名扩展位（默认不启用）
