@@ -1,0 +1,88 @@
+# =============================================================================
+# FamilyBills（小家账本 iOS）— 截图任务没抢到 runner 时，自动重跑那个任务
+# -----------------------------------------------------------------------------
+# 「Build IPA」的截图任务（UI screenshots）跑在 xcode-27 托管 runner 上。这个池子紧张的时候，
+# 排队约 15 分钟的任务会被平台取消：结论 cancelled、一步都没执行，check-run 注释是
+# 「The job was not acquired by Runner of type hosted even after multiple attempts」
+# （2026-12-22 的运行 #69 / #73 / #75 都是这样）。这不是代码问题，但整轮运行被标成失败、
+# 这一轮没有截图；开发机没有登录权限，点不了 Actions 页面的重跑按钮，只能再推一个提交——
+# 白白多编译一次、多发一个版本。
+#
+# 做法：「Build IPA」每次结束之后跑一次。只有截图任务「被取消且一步都没执行」、并且带着上面那条
+# 注释时，才重跑那个任务（gh run rerun --job）：不重新编译、不发版、不递增版本号，
+# ci-screens 分支上的截图更新成这一次的。最多重试 2 次。
+# 其它任何情况——编译 / 单测失败、截图步骤里出的错、人为取消——都不管，照旧由人来看日志。
+#
+# 关掉的办法：删掉本文件。
+# =============================================================================
+name: Retry screenshots
+
+on:
+  workflow_run:
+    workflows: ["Build IPA"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Re-run screenshots if no runner was acquired
+    # 没抢到 runner 时整轮运行的结论是 failure（人为取消是 cancelled，不重跑）；PR 的运行没有截图任务。
+    # 重试次数在脚本里按 attempt 判断。
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 重跑要 actions: write；仓库内容只读
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Re-run the screenshots job only when it never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -eu
+          REPO="${GITHUB_REPOSITORY}"
+          ATTEMPT="$(gh run view "${RUN_ID}" --repo "${REPO}" --json attempt --jq '.attempt')"
+          ATTEMPT="${ATTEMPT:-1}"
+          JOB_ID="$(gh run view "${RUN_ID}" --repo "${REPO}" --json jobs --jq '.jobs[] | select(.name == "UI screenshots") | .databaseId')"
+          JOB_CONCLUSION="$(gh run view "${RUN_ID}" --repo "${REPO}" --json jobs --jq '.jobs[] | select(.name == "UI screenshots") | .conclusion')"
+          JOB_STEPS="$(gh run view "${RUN_ID}" --repo "${REPO}" --json jobs --jq '.jobs[] | select(.name == "UI screenshots") | .steps | length')"
+          echo "运行 ${RUN_ID} 第 ${ATTEMPT} 次尝试：截图任务 id=${JOB_ID:-无}，结论=${JOB_CONCLUSION:-无}，执行过的步骤=${JOB_STEPS:-无}"
+          if [ -z "${JOB_ID}" ]; then
+            echo "这次运行里没有「UI screenshots」任务，不用重跑。"
+            exit 0
+          fi
+          # 跑起来过（有步骤）= 是测试或发布步骤里出的错；结论不是 cancelled = 另有原因。都不自动重跑
+          if [ "${JOB_CONCLUSION}" != "cancelled" ] || [ "${JOB_STEPS}" != "0" ]; then
+            echo "截图任务不是「被取消且一步都没执行」，是步骤里出的错或别的原因：不自动重跑。"
+            exit 0
+          fi
+          # 再核对平台留下的注释，确认是没抢到 runner（注释可能比任务结论晚几秒出现，最多等 1 分钟）
+          NOTES=""
+          for _ in 1 2 3 4 5 6; do
+            NOTES="$(gh api "repos/${REPO}/check-runs/${JOB_ID}/annotations" --jq '.[].message' || true)"
+            if printf '%s\n' "${NOTES}" | grep -q "was not acquired by Runner"; then
+              break
+            fi
+            sleep 10
+          done
+          if ! printf '%s\n' "${NOTES}" | grep -q "was not acquired by Runner"; then
+            echo "没有「The job was not acquired by Runner」注释：不是没抢到 runner，不自动重跑。"
+            exit 0
+          fi
+          if [ "${ATTEMPT}" -ge 3 ]; then
+            echo "::warning::截图任务已经重试过 2 次，还是没抢到 runner。稍后在 Actions 页面点重跑，或者等下一次构建。"
+            exit 0
+          fi
+          echo "截图任务没抢到 runner：重跑这个任务（第 $((ATTEMPT + 1)) 次尝试；不重新编译、不发版）"
+          # 只重跑这一个任务。它依赖的 build 任务不重跑，沿用上一次的结果
+          if ! gh run rerun "${RUN_ID}" --repo "${REPO}" --job "${JOB_ID}"; then
+            echo "按任务重跑没有成功，改用「只重跑失败的任务」再试一次"
+            gh run rerun "${RUN_ID}" --repo "${REPO}" --failed
+          fi
