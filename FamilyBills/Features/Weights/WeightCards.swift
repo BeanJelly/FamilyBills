@@ -131,6 +131,8 @@ struct WeightProfileCard: View {
                         .font(.caption)
                         .foregroundStyle(myProfile == nil ? Theme.primary : Theme.textMuted)
                         .lineLimit(1)
+                        // 摘要含身高 / 性别 / 年龄：隐私模式下打码（未设档案的引导文案不打码）
+                        .redacted(reason: app.settings.privacyOn && myProfile != nil ? .placeholder : [])
                 }
             }
         }

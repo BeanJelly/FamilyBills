@@ -10,6 +10,11 @@ final class AccountFormModel {
     static let iconChoices = ["wallet", "message-circle", "smartphone", "credit-card",
                               "banknote", "piggy-bank", "landmark"]
 
+    /// 图标键 → 读屏中文名（与 iconChoices 一一对应）
+    static let iconLabels = ["wallet": "钱包", "message-circle": "聊天", "smartphone": "手机",
+                             "credit-card": "银行卡", "banknote": "纸币",
+                             "piggy-bank": "存钱罐", "landmark": "银行"]
+
     var name = ""
     var icon = "wallet"
     var initialBalanceText = ""
@@ -248,8 +253,12 @@ struct AccountFormSheet: View {
                                     .strokeBorder(selected ? Theme.primary : Theme.borderLight,
                                                   lineWidth: selected ? 1.5 : 1)
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 读屏念中文名（键是英文 slug）+ 选中态
+                    .accessibilityLabel("图标：" + (AccountFormModel.iconLabels[icon] ?? icon))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.vertical, 4)

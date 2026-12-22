@@ -43,13 +43,6 @@ final class BudgetYearlyModel {
         draft = ""
     }
 
-    /// YTD 进度百分比（total 未设 / ≤ 0 → nil；退款多的月份净支出为负，钳到 0 不显示负百分比）
-    var pct: Int? {
-        guard let total = data?.total, total > 0 else { return nil }
-        let spent = max(data?.spentYtd ?? 0, 0)
-        return Int((spent.doubleValue / total.doubleValue * 100).rounded())
-    }
-
     /// 迷你柱的最大刻度（至少 1，避免除零）
     var maxMonth: Decimal {
         let maxAbs = (data?.months ?? []).map { $0.netExpense.absolute }.max() ?? 0
@@ -105,7 +98,8 @@ struct BudgetYearlyCard: View {
                                   Button {
                                       model.startEdit()
                                   } label: {
-                                      Text(data.total != nil && data.total != 0 ? "编辑" : "设置")
+                                      // 与正文「total > 0 才显示进度」同一口径：负数 / 0 都算没设
+                                      Text((data.total ?? 0) > 0 ? "编辑" : "设置")
                                           .font(.footnote.weight(.semibold))
                                   }
                                   .buttonStyle(.plain)
@@ -186,8 +180,12 @@ struct BudgetYearlyCard: View {
     // MARK: - 展示态
 
     private func display(_ total: Decimal) -> some View {
-        let pct = model.pct
-        let over = (pct ?? 0) >= 100
+        let spent = max(model.data?.spentYtd ?? 0, 0)
+        // 危险红用精确比较 spent >= total：先把 99.5% 舍入成 100% 再判断，
+        // 会把没超支的月份误染红；预警线（80%）同样不经过 Int 舍入
+        let over = spent >= total
+        let warn = !over && spent * 10 >= total * 8
+        let pct = Self.displayPercent(spent: spent, total: total)
         let ratioText = pct.map { "（" + String($0) + "%）" } ?? ""
         // 插值段落先拆 let 局部变量再合成：单行字面量（含插值）不能跨行，
         // 也不给编译器留长表达式类型推断的坑
@@ -197,14 +195,15 @@ struct BudgetYearlyCard: View {
         // 净支出可能为负（退款大于消费）：带符号格式，别渲染成 "¥-123.45"
         let spentAmount = Text(Money.signed(model.data?.spentYtd ?? 0))
             .foregroundColor(over ? Theme.danger : Theme.textHeading)
-        let ratioLabel = Text(ratioText).foregroundColor(Theme.textSecondary)
+        let ratioLabel = Text(ratioText)
+            .foregroundColor(over ? Theme.danger : (warn ? Theme.warning : Theme.textSecondary))
         return VStack(alignment: .leading, spacing: 8) {
             Text("\(budgetLabel)\(budgetAmount)\(spentLabel)\(spentAmount)\(ratioLabel)")
                 .font(.footnote)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
             ProgressBar(progress: Double(min(pct ?? 0, 100)) / 100,
-                        tint: over ? Theme.danger : Theme.primary,
+                        tint: over ? Theme.danger : (warn ? Theme.warning : Theme.primary),
                         height: 8)
             if let months = model.data?.months, !months.isEmpty {
                 miniBars(months)
@@ -213,14 +212,26 @@ struct BudgetYearlyCard: View {
         .privacyRedacted()
     }
 
-    /// 近月实际迷你柱：高度按 |netExpense| / 峰值，底标月份数字；峰值一帧只算一次
+    /// 进度百分数（0–100）：达成（spent >= total）才显示 100，未达成封顶 99——
+    /// 99.5% 舍入成 100% 会与红绿判断矛盾；total ≤ 0 或 Double 溢出 / NaN / 无穷 → nil 不显示
+    nonisolated private static func displayPercent(spent: Decimal, total: Decimal) -> Int? {
+        guard total > 0 else { return nil }
+        let ratio = spent.doubleValue / total.doubleValue * 100
+        guard ratio.isFinite else { return nil }
+        if spent >= total { return 100 }
+        let rounded = Swift.min(Swift.max(ratio, 0), 100).rounded()
+        return Swift.min(Int(rounded), 99)
+    }
+
+    /// 近月实际迷你柱：高度按 |netExpense| / 峰值，底标月份数字；峰值一帧只算一次。
+    /// 负净支出（退款多于消费）用收入绿区分，不再和普通支出柱同色难辨
     private func miniBars(_ months: [BudgetYearlyMonth]) -> some View {
         let peak = model.maxMonth.doubleValue
         return HStack(alignment: .bottom, spacing: 3) {
             ForEach(months) { month in
                 VStack(spacing: 2) {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Theme.primary.opacity(0.45))
+                        .fill(month.netExpense < 0 ? Theme.income.opacity(0.45) : Theme.primary.opacity(0.45))
                         .frame(height: barHeight(month.netExpense, peak: peak))
                     Text(String(LedgerDate.monthNumber(of: month.month)))
                         .font(.caption2)
@@ -231,7 +242,18 @@ struct BudgetYearlyCard: View {
             }
         }
         .frame(height: 44)
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(miniBarsSummary(months))
+    }
+
+    /// 迷你柱的读屏摘要：只说结构（月数 / 净收入月数），不带具体金额（金额走隐私遮罩口径）
+    private func miniBarsSummary(_ months: [BudgetYearlyMonth]) -> String {
+        var text = "近 " + String(months.count) + " 个月净支出迷你柱状图"
+        let netIncomeMonths = months.filter { $0.netExpense < 0 }.count
+        if netIncomeMonths > 0 {
+            text += "，其中 " + String(netIncomeMonths) + " 个月收入大于支出（绿色柱）"
+        }
+        return text
     }
 
     private func barHeight(_ netExpense: Decimal, peak: Double) -> CGFloat {

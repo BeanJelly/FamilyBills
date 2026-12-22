@@ -20,7 +20,9 @@ struct RepaymentPlanSheet: View {
         self.plan = RecurringMath.plan(rule, today: today)
         self.progress = RecurringMath.progress(rule, today: today)
         self.formattedAmount = "¥" + Money.format(rule.amount)
-        self.planTitle = "还款计划 · " + (rule.noteText.isEmpty ? rule.categoryName : rule.noteText)
+        // 收入周期规则（房租收入这类）不是「还款」：标题与正文措辞随类型切换
+        let planKind = rule.type == .income ? "收款计划" : "还款计划"
+        self.planTitle = planKind + " · " + (rule.noteText.isEmpty ? rule.categoryName : rule.noteText)
     }
 
     var body: some View {

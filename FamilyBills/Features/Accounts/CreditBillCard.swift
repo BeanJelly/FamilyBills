@@ -58,11 +58,13 @@ struct CreditBillCard: View {
                     .monospacedDigit()
                     .foregroundStyle(isOverdue ? Theme.danger : Theme.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             LazyVGrid(columns: amountColumns, spacing: 8) {
                 amountCell("本期应还", Money.signed(max(bill.outstanding, 0)), emphasized: true)
+                // 已还 / 已出账单按口径不会为负，但为了避免任何 "¥-…" 写死格式：统一走 signed
+                amountCell("已还 / 账单", Money.signed(bill.repaid) + " / " + Money.signed(bill.billed), emphasized: false)
                 // 未出账单可能为负（退款 / 多还冲抵）：走 signed，负号在 ¥ 前
-                amountCell("已还 / 账单", "¥" + Money.format(bill.repaid) + " / ¥" + Money.format(bill.billed), emphasized: false)
                 amountCell("未出账单", Money.signed(bill.unbilled), emphasized: true)
                 amountCell(bill.balance < 0 ? "当前欠款" : "当前余额",
                            "¥" + Money.format(bill.balance.absolute), emphasized: true)

@@ -14,6 +14,9 @@ final class BudgetModel {
     var total = ""
     var categoryBudgets: [CategoryBudgetInput] = []
     private(set) var carryIn: Decimal = 0
+    /// 服务端返回的「本月可用」（预算 + 结转；单月未设预算时按默认预算算）：
+    /// carryBanner 在草稿不是合法正数时的兜底口径，不再把空白 total 误当 0
+    private(set) var serverAvailable: Decimal = 0
     private(set) var isLoading = false
     private(set) var loadError = ""
     var isSaving = false
@@ -76,6 +79,7 @@ final class BudgetModel {
                 total = ""
             }
             carryIn = scope.isEmpty ? 0 : max(data.carryIn ?? 0, 0)
+            serverAvailable = data.available ?? 0
             categoryBudgets = (data.categories ?? []).map {
                 CategoryBudgetInput(categoryId: $0.categoryId, amount: Money.plain($0.amount))
             }
@@ -99,6 +103,7 @@ final class BudgetModel {
         guard next != scope, !isSaving else { return }
         scope = next
         carryIn = 0
+        serverAvailable = 0
         await load(app)
     }
 
@@ -116,15 +121,17 @@ final class BudgetModel {
     /// 添加草稿行 → 正式行；已有同分类则覆盖金额。校验失败写 formError 并返回 false
     @discardableResult
     @MainActor func addCategoryBudget() -> Bool {
-        guard let id = newCategoryID, Money.isValidAmount(newCategoryAmount) else {
+        let trimmedAmount = newCategoryAmount.trimmingCharacters(in: .whitespaces)
+        guard let id = newCategoryID, Money.isValidAmount(trimmedAmount) else {
             formError = "请选择分类并填写大于 0、最多两位小数的预算"
             errorTick += 1
             return false
         }
+        // 草稿行存修剪后的金额：带空格的草稿直接进列表会让行内输入框显示成 " 12.5 "
         if let index = categoryBudgets.firstIndex(where: { $0.categoryId == id }) {
-            categoryBudgets[index].amount = newCategoryAmount
+            categoryBudgets[index].amount = trimmedAmount
         } else {
-            categoryBudgets.append(CategoryBudgetInput(categoryId: id, amount: newCategoryAmount))
+            categoryBudgets.append(CategoryBudgetInput(categoryId: id, amount: trimmedAmount))
         }
         newCategoryID = nil
         newCategoryAmount = ""
@@ -263,9 +270,10 @@ struct BudgetSettingsView: View {
         .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(Route.budget.title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(dirty)
+        // 保存中也挡住返回：半截保存被返回键打断会产生「保存了又不一致」的困惑
+        .navigationBarBackButtonHidden(dirty || model.isSaving)
         .toolbar {
-            if dirty {
+            if dirty && !model.isSaving {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         showLeaveConfirm = true
@@ -397,7 +405,8 @@ struct BudgetSettingsView: View {
                     Image(systemName: "chevron.left")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(monthPrevDisabled ? Theme.textFaint : Theme.text)
-                        .frame(width: 30, height: 36)
+                        // 命中区加宽到 44：30pt 宽的箭头在手机上容易点空
+                        .frame(minWidth: 44, minHeight: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -440,7 +449,7 @@ struct BudgetSettingsView: View {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(monthNextDisabled ? Theme.textFaint : Theme.text)
-                        .frame(width: 30, height: 36)
+                        .frame(minWidth: 44, minHeight: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -502,13 +511,19 @@ struct BudgetSettingsView: View {
         // 内层显式 .font 的段落不受外层 .font(.footnote) 影响。
         // 插值段落先拆 let 局部变量再合成：单行字面量（含插值）不能跨行，
         // 也不给编译器留长表达式类型推断的坑
-        let available = model.carryIn + (Money.parse(model.total) ?? 0)
+        // 草稿只在接受的正数金额时参与计算（负数 / 科学计数法不当金额展示）；
+        // 否则回落服务端返回的「本月可用」——单月未设预算时服务端按默认预算算，
+        // 不再把空白草稿误当 0
+        let totalText = model.total.trimmingCharacters(in: .whitespaces)
+        let draftTotal = Money.isValidAmount(totalText) ? (Money.parse(totalText) ?? 0) : nil
+        let available = draftTotal.map { model.carryIn + $0 } ?? model.serverAvailable
         let carryLabel = Text("上月结转 ").foregroundColor(Theme.textSecondary)
         let carryAmount = Text("+¥" + Money.format(model.carryIn))
             .font(.footnote.weight(.semibold))
             .foregroundColor(Theme.primary)
         let availableLabel = Text("，本月可用 ").foregroundColor(Theme.textSecondary)
-        let availableAmount = Text("¥" + Money.format(available))
+        // available 可能服务端算出负数（已超支）：signed 让负号落在 ¥ 前
+        let availableAmount = Text(Money.signed(available))
             .font(.footnote.weight(.semibold))
             .foregroundColor(Theme.primary)
         let note = Text("（预算 + 结转，超支不产生负结转）").foregroundColor(Theme.textSecondary)

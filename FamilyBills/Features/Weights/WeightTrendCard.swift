@@ -86,6 +86,10 @@ struct WeightTrendCard: View {
                     }
                 }
                 .sensoryFeedback(.selection, trigger: activeIndex)
+            } else if dates.count > 1 {
+                // 日期多于一天却没有任何可绘制的成员序列（理论上已被模型兜底拦下）：
+                // 不再误报「已记录 1 天」
+                singleDayHint(text: "记录还没同步到家庭成员，下拉刷新后再试试。")
             } else {
                 singleDayHint(text: "已记录 1 天——再记一天，或把之前的体重补记进来，就能看到体重趋势线。")
             }
@@ -237,7 +241,8 @@ struct WeightTrendCard: View {
                 if cache.visibleSeries.count == 1, let item = readouts.first {
                     singlePointHero(item)
                 } else {
-                    multiPointReadout(readouts)
+                    // 点选态下所有成员读的是同一天，无需再标日期
+                    multiPointReadout(readouts, showsDate: false)
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -255,14 +260,16 @@ struct WeightTrendCard: View {
                 if cache.visibleSeries.count == 1, let item = cache.latestReadouts.first {
                     singlePointHero(item, suffix: "最新 · \(String(item.point.date.suffix(5)))")
                 } else {
-                    multiPointReadout(cache.latestReadouts)
+                    // 未点选时各成员最新记录日期不同：逐个标上日期，避免「谁是谁的数」对不上
+                    multiPointReadout(cache.latestReadouts, showsDate: true)
                 }
             }
         }
     }
 
     private func singlePointHero(_ item: WeightPointReadout, suffix: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let privacyOn = app.settings.privacyOn
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(Money.compact(item.point.weightKg) + " kg")
                     .privacyRedacted()
@@ -281,8 +288,10 @@ struct WeightTrendCard: View {
             HStack(spacing: 8) {
                 if let delta = item.point.deltaFromPrevious {
                     if delta == 0 {
+                        // 「持平」也暴露了「和上次一样」：隐私模式下随数值一起打码
                         Text("较前次持平")
                             .foregroundStyle(Theme.textSecondary)
+                            .redacted(reason: privacyOn ? .placeholder : [])
                     } else {
                         let sign = delta < 0 ? "−" : "+"
                         Text("较前次 " + sign + Money.compact(delta.absolute) + " kg")
@@ -304,7 +313,8 @@ struct WeightTrendCard: View {
         }
     }
 
-    private func multiPointReadout(_ readouts: [WeightPointReadout]) -> some View {
+    /// 多成员读数行；showsDate = 逐个标注记录日期（各成员最新日期不同时用）
+    private func multiPointReadout(_ readouts: [WeightPointReadout], showsDate: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 ForEach(readouts) { item in
@@ -323,6 +333,12 @@ struct WeightTrendCard: View {
                         if let fat = item.point.bodyFatPct {
                             Text(Money.compact(fat) + "%")
                                 .privacyRedacted()
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                        if showsDate {
+                            Text("· " + String(item.point.date.suffix(5)))
                                 .font(.caption2)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.textMuted)
@@ -440,6 +456,22 @@ struct WeightTrendCard: View {
         .padding(.top, 18)
         .frame(height: 236)
         .frame(maxWidth: .infinity)
+        // 读屏摘要：一句话说清成员数 / 记录天数 / 最新值；隐私模式下整图隐藏，数值不被读出
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(chartAccessibilitySummary(dates: dates))
+        .accessibilityHidden(privacyOn)
+    }
+
+    /// 图表的读屏摘要（隐私模式已隐藏整图，此处才敢带最新数值）
+    private func chartAccessibilitySummary(dates: [String]) -> String {
+        var text = "体重趋势折线图，" + String(cache.visibleSeries.count) + " 位成员、"
+            + String(cache.recordedIndices.count) + " 个记录日"
+        if cache.visibleSeries.count == 1, let latest = cache.visibleSeries.first?.points.last,
+           dates.indices.contains(latest.index) {
+            text += "，最新 " + String(dates[latest.index].suffix(5))
+                + " " + Money.compact(latest.weightKg) + " kg"
+        }
+        return text
     }
 
     // MARK: - 趋势交互辅助（只读缓存，O(1)）

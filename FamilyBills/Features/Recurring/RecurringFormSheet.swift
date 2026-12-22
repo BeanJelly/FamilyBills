@@ -369,7 +369,9 @@ struct RecurringFormSheet: View {
     }
 
     /// 「起始日期 / 截止日期」行：未设置时是「设置…」文字按钮；设置后是日期选择器 + 「清除」。
-    /// defaultText 给出点「设置」时写入的默认日期
+    /// defaultText 给出点「设置」时写入的默认日期。
+    /// DatePicker 必须注入上海日历 / 时区：默认跟随设备时区，UTC 以西的设备会把
+    /// yyyy-MM-dd 解析出的日期回退一天，选「12-31」存成「12-30」
     private func optionalDateRow(_ title: String, value: Binding<String?>,
                                  range: ClosedRange<Date>,
                                  defaultText: @escaping () -> String) -> some View {
@@ -383,6 +385,8 @@ struct RecurringFormSheet: View {
                     set: { value.wrappedValue = LedgerDate.string(from: $0) }
                 ), in: range, displayedComponents: .date)
                     .labelsHidden()
+                    .environment(\.calendar, LedgerDate.shanghaiCalendar)
+                    .environment(\.timeZone, LedgerDate.shanghai)
                 linkButton("清除") { value.wrappedValue = nil }
             } else {
                 linkButton("设置" + title) { value.wrappedValue = defaultText() }
@@ -434,8 +438,11 @@ struct RecurringFormSheet: View {
                             .strokeBorder(selected ? Theme.primary : Theme.borderLight,
                                           lineWidth: selected ? 1.5 : 1)
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(category.name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(.vertical, 4)

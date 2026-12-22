@@ -31,6 +31,7 @@ final class CategoryFormModel {
     var icon = "shapes"
     var color = "#80a17e"
     var isSaving = false
+    var isDeleting = false
     var formError = ""
     /// 触感反馈计数（选中 / 成功 / 失败）
     var selectionTick = 0
@@ -86,6 +87,30 @@ final class CategoryFormModel {
             return false
         }
     }
+
+    /// 删除自定义分类（仅编辑态暴露）；CATEGORY_IN_USE → 专用提示。成功 → true（调用方据此关闭弹层）
+    @MainActor func remove(_ app: AppModel) async -> Bool {
+        guard let editing, !isDeleting else { return false }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            try await app.services.entries.deleteCategory(id: editing.id)
+            await app.session.loadCategories(force: true)
+            app.dataChanged(domains: .categories)
+            app.toast.success("已删除")
+            successTick += 1
+            return true
+        } catch {
+            if (error as? APIError)?.isCancelled == true { return false }
+            errorTick += 1
+            if (error as? APIError)?.code == "CATEGORY_IN_USE" {
+                app.toast.show("该分类已被账目使用，无法删除", style: .warning)
+            } else {
+                app.toast.error(APIError.message(error))
+            }
+            return false
+        }
+    }
 }
 
 @MainActor
@@ -94,6 +119,8 @@ struct CategoryFormSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: CategoryFormModel
+    /// 删除确认弹层（仅编辑态）
+    @State private var showDeleteConfirm = false
 
     init(editing: Category?, type: EntryType) {
         _model = State(initialValue: CategoryFormModel(editing: editing, type: type))
@@ -120,6 +147,9 @@ struct CategoryFormSheet: View {
                             .font(.footnote)
                             .foregroundStyle(Theme.danger)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if model.editing != nil {
+                        deleteRow
                     }
                 }
                 .padding(16)
@@ -151,6 +181,20 @@ struct CategoryFormSheet: View {
                     }
                 )
             }
+            .confirmationDialog("删除自定义分类？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    Task {
+                        if await model.remove(app) {
+                            dismiss()
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                if let editing = model.editing {
+                    Text("「" + editing.name + "」将被移除。已被账目使用的分类无法删除。")
+                }
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -167,11 +211,29 @@ struct CategoryFormSheet: View {
             Image(systemName: "xmark")
                 .font(.subheadline)
                 .foregroundStyle(Theme.textSecondary)
+                // 命中区放 label 内部：点空白处也能触发
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 44, minHeight: 44)
         .disabled(model.isSaving)
         .accessibilityLabel("关闭")
+    }
+
+    /// 编辑态底部的「删除分类」入口：之前删除只能靠 chip 长按菜单，太隐蔽
+    private var deleteRow: some View {
+        Button(role: .destructive) {
+            showDeleteConfirm = true
+        } label: {
+            Label("删除分类", systemImage: "trash")
+                .font(.footnote.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.danger)
+        .disabled(model.isDeleting || model.isSaving)
+        .padding(.top, 6)
     }
 
     private var nameField: some View {

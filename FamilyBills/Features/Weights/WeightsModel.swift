@@ -208,8 +208,10 @@ final class WeightsModel {
             applyMutation(data, app: app)
             weightDraft = Money.compact(value)
             recordDate = LedgerDate.parse(today) ?? Date()
-            // 每次记录后立即反馈体脂率（有档案才有）
-            let mine = WeightsModel.sortedAscending(data.items).last(where: { $0.memberId == userID })
+            // 每次记录后立即反馈体脂率（有档案才有）——按刚存的这条记录取：
+            // 补记历史日期时「最新一条」可能是别的日期，体脂率会张冠李戴
+            let mine = WeightsModel.sortedAscending(data.items)
+                .last(where: { $0.memberId == userID && $0.recordedOn == dateText })
             if let fat = mine?.bodyFatPct {
                 app.toast.success("已记录 · 体脂 " + Money.compact(fat) + "%")
             } else {
@@ -388,24 +390,30 @@ final class WeightsModel {
     }
 
     /// 「从健康同步近 30 天」：读取 → 规划 → 逐日上传（只补空缺日）→ 末尾一次性应用最新响应并写缓存。
-    /// 先强制刷新到在线数据再规划：拿离线旧缓存判断「空缺日」会把服务端已有记录再传一遍
+    /// 先强制刷新到在线数据再规划：拿离线旧缓存判断「空缺日」会把服务端已有记录再传一遍。
+    /// isHealthSyncing 在刷新前就置位（含 defer 复位）：刷新期间 record / saveProfile 等互斥操作
+    /// 也能被拦下，且刷新失败（无缓存 + 报错）同样要走出错提示而不是继续导入
     @MainActor func importFromHealth(_ app: AppModel) async {
         guard !isHealthSyncing, !isSaving, !isProfileSaving else { return }
-        if offlineSince != nil || isLoading {
-            await load(app)
-            if offlineSince != nil {
-                // 强刷后仍在离线降级：不导入，避免按旧缓存误判空缺日覆盖服务端记录
-                healthError = "当前展示的是离线数据，联网后再从健康导入"
-                healthErrorKind = .other
-                errorTick += 1
-                return
-            }
-        }
         isHealthSyncing = true
         importProgress = nil
         defer {
             isHealthSyncing = false
             importProgress = nil
+        }
+        if offlineSince != nil || isLoading || !loadError.isEmpty {
+            await load(app)
+        }
+        guard offlineSince == nil, loadError.isEmpty else {
+            // 强刷后仍在离线降级 / 无缓存失败：不导入，避免按旧缓存误判空缺日覆盖服务端记录
+            if !loadError.isEmpty {
+                healthError = "账本数据还没加载出来（" + loadError + "），联网后再从健康导入"
+            } else {
+                healthError = "当前展示的是离线数据，联网后再从健康导入"
+            }
+            healthErrorKind = .other
+            errorTick += 1
+            return
         }
         let request = gate.next()
         do {
@@ -549,8 +557,20 @@ final class WeightsModel {
         }
         dedupedDates = dates
 
+        // 成员名单兜底：记录里的 memberId 不在 session.members（成员接口滞后 / 已被移出家庭）
+        // 时，用记录自带的 (memberId, nickname) 补一条占位成员——否则这条记录的曲线与摘要直接消失，
+        // 明细也只剩一条「查无此人」的孤行
+        var effectiveMembers = members
+        var knownIDs = Set(members.map(\.id))
+        for (memberId, records) in recordsByMember where !knownIDs.contains(memberId) {
+            let nickname = records.first(where: { !$0.nickname.isEmpty })?.nickname
+                ?? "成员 " + String(memberId)
+            effectiveMembers.append(Member(id: memberId, username: "", nickname: nickname))
+            knownIDs.insert(memberId)
+        }
+
         // 关键指标摘要：每位有记录的成员 → 起始 / 当前 / 变化 / 最新体脂率
-        memberSummaries = members.compactMap { member -> WeightMemberSummary? in
+        memberSummaries = effectiveMembers.compactMap { member -> WeightMemberSummary? in
             guard let records = recordsByMember[member.id],
                   let first = records.first, let last = records.last else { return nil }
             let change = (last.weightKg - first.weightKg).rounded(toPlaces: 1)
@@ -567,7 +587,7 @@ final class WeightsModel {
         // 图表系列：每位成员一条折线；颜色按下标（0 → 品牌绿，其余 → 青蓝）。
         // 成员头像用的金 / 玫色面积填充发灰，折线图里不用
         let lineColors: [Color] = [Theme.primary, Theme.income, Theme.beneficiaryChild, Theme.memberPartner]
-        chartSeries = members.enumerated().compactMap { index, member -> WeightSeries? in
+        chartSeries = effectiveMembers.enumerated().compactMap { index, member -> WeightSeries? in
             guard let records = recordsByMember[member.id], !records.isEmpty else { return nil }
             let byDate = Dictionary(records.map { ($0.recordedOn, $0) },
                                     uniquingKeysWith: { first, _ in first })
@@ -592,8 +612,13 @@ final class WeightsModel {
         }
         chartDataRevision += 1
 
-        // 明细：按日期降序
-        descendingHistory = items.sorted { $0.recordedOn > $1.recordedOn }
+        // 明细：按日期降序；同一天内按 id 降序（后写入的 id 更大、排前面），排序稳定可复现
+        descendingHistory = items.sorted { lhs, rhs in
+            if lhs.recordedOn != rhs.recordedOn {
+                return lhs.recordedOn > rhs.recordedOn
+            }
+            return lhs.id > rhs.id
+        }
     }
 
     private func syncProfileForm(userID: Int) {

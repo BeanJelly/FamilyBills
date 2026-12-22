@@ -15,6 +15,18 @@ struct FinanceCalendarEvent: Hashable {
     let label: String
     let amountText: String
     let colorHex: String?
+    /// 周期收入规则：事件行带「收入」徽标（房租 / 工资这类入账不再混在扣款里靠猜）
+    let isIncome: Bool
+
+    init(date: String, kind: String, label: String, amountText: String,
+         colorHex: String?, isIncome: Bool = false) {
+        self.date = date
+        self.kind = kind
+        self.label = label
+        self.amountText = amountText
+        self.colorHex = colorHex
+        self.isIncome = isIncome
+    }
 }
 
 /// 财务日历快照：数据或月份变化时重建一次，渲染只读、零重算
@@ -187,7 +199,8 @@ final class SubscriptionsModel {
                 }
                 events.append(FinanceCalendarEvent(
                     date: due, kind: "recurring", label: label,
-                    amountText: Money.format(rule.amount), colorHex: rule.categoryColor))
+                    amountText: Money.format(rule.amount), colorHex: rule.categoryColor,
+                    isIncome: rule.type == .income))
             }
         }
         let days = LedgerDate.daysInMonth(month)
@@ -372,6 +385,12 @@ final class SubscriptionsModel {
                     Text(item.categoryName)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(Theme.textHeading)
+                    // 收入规则标「收入」（Theme.income），与管理页一致：入账不再混在扣款里
+                    if item.type == EntryType.income.rawValue {
+                        Text(" 收入")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(Theme.income)
+                    }
                     if let note = item.note, !note.isEmpty {
                         Text(" · " + note)
                             .font(.caption)
@@ -460,7 +479,7 @@ private struct FinanceCalendar: View {
     }
 
     /// ‹ [yyyy-MM ▾] ›：点中间胶囊弹出年月浮层（快速选年 / 选月 / 一键回到本月）。
-    /// 箭头收紧为 28×36，不再用两个 44×44 挤爆 PanelCard 标题栏；
+    /// 箭头命中区 44×44（之前收窄到 28pt 宽容易点空，卡片标题栏内仍放得下）；
     /// 禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
     private var switcher: some View {
         HStack(alignment: .center, spacing: 2) {
@@ -483,7 +502,7 @@ private struct FinanceCalendar: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .padding(.horizontal, 4)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -505,14 +524,15 @@ private struct FinanceCalendar: View {
         .layoutPriority(1)
     }
 
-    /// 紧凑箭头钮：禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
+    /// 紧凑箭头钮：命中区加到 44×44（28pt 宽的箭头在手机上容易点空）；
+    /// 禁用态显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化）
     private func stepButton(_ systemImage: String, label: String, disabled: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(disabled ? Theme.textFaint : Theme.textSecondary)
-                .frame(width: 28, height: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -578,7 +598,27 @@ private struct FinanceCalendar: View {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(date == today ? Theme.primary : Color.clear, lineWidth: 1.5)
             )
+            // 读屏：格子念成「x月x日（今天）」，当日事件名放 value，不再只念出孤立数字
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(cellA11yLabel(month: month, day: day, isToday: date == today))
+            .accessibilityValue(cellA11yValue(dayEvents))
         }
+    }
+
+    /// 日历格的读屏主文本：「12月5日（今天）」
+    private func cellA11yLabel(month: String, day: Int, isToday: Bool) -> String {
+        let monthNumber = Int(month.suffix(2)) ?? 0
+        var text = String(monthNumber) + "月" + String(day) + "日"
+        if isToday {
+            text += "（今天）"
+        }
+        return text
+    }
+
+    /// 日历格的读屏补充：当日事件名（无事项给「无事项」，读起来不突兀）
+    private func cellA11yValue(_ events: [FinanceCalendarEvent]) -> String {
+        if events.isEmpty { return "无事项" }
+        return events.map(\.label).joined(separator: "，")
     }
 
     /// 周期扣款 = 分类色（缺省主色）；目标日 = 收入色；账单日 / 还款日 = 危险色
@@ -618,11 +658,18 @@ private struct FinanceCalendar: View {
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundColor(Theme.textMuted)
-                                .frame(width: 36, alignment: .leading)
+                                // minWidth 而非固定宽：大字号下「29 日」不被裁掉，短内容仍左对齐
+                                .frame(minWidth: 36, alignment: .leading)
                             Text(event.label)
                                 .font(.caption)
                                 .foregroundColor(Theme.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if event.isIncome {
+                                // 周期收入规则：「收入」徽标与固定成本总览 / 管理页一致
+                                Text("收入")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(Theme.income)
+                            }
                             Spacer(minLength: 8)
                             // 金额独立渲染：隐私遮罩只作用于数字，事件名保持可读
                             if !event.amountText.isEmpty {
