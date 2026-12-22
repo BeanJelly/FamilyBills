@@ -140,12 +140,15 @@ struct CSVImportParserTests {
         var reference: ImportParseResult?
         for separator in ["\r\n", "\r", "\n"] {
             let result = CSVImportParser.parse(header + separator + line1 + separator + line2)
-            #expect(result.format == .generic, separator)
-            #expect(result.rows.count == 2, separator)
-            #expect(result.skipped == 0, separator)
-            #expect(result.rows.map(\.occurredOn) == ["2026-06-01", "2026-06-02"], separator)
+            // Comment 参数要显式构造：裸 String 变量不能隐式转成 Comment?（Xcode 27 编译错误）；
+            // debugDescription 让失败日志打印 "\r\n" / "\r" / "\n" 而不是不可见的控制字符
+            #expect(result.format == .generic, Comment(rawValue: separator.debugDescription))
+            #expect(result.rows.count == 2, Comment(rawValue: separator.debugDescription))
+            #expect(result.skipped == 0, Comment(rawValue: separator.debugDescription))
+            #expect(result.rows.map(\.occurredOn) == ["2026-06-01", "2026-06-02"],
+                    Comment(rawValue: separator.debugDescription))
             if let reference {
-                #expect(result == reference, separator)
+                #expect(result == reference, Comment(rawValue: separator.debugDescription))
             } else {
                 reference = result
             }
@@ -217,11 +220,11 @@ struct CSVImportParserTests {
         """
         let result = CSVImportParser.parse(csv)
         #expect(result.format == .generic)
-        // 完整行正常入列；",," 恰好 3 个空单元格，走类型未知跳过（进 rows 但标 skipped）
-        #expect(result.rows.count == 2)
+        // 完整行正常入列；「2026-06-02,支出」只有 2 列，找不出三要素，计一次 skipped
+        #expect(result.rows.count == 1)
         #expect(result.rows[0].occurredOn == "2026-06-01")
-        #expect(result.rows[1].isSkipped)
-        // 短行（2 列）不进 rows，只计一次 skipped
-        #expect(result.skipped == 2)
+        // 「,,」三个单元格全空，splitCsvRecords 按「全空白记录」丢弃（文档注释明确此意图）：
+        // 不进 rows 也不计 skipped——原断言 rows.count == 2 / skipped == 2 会让 rows[1] 越界崩溃
+        #expect(result.skipped == 1)
     }
 }
