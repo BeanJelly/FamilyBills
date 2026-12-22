@@ -246,6 +246,7 @@ struct BudgetSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = BudgetModel()
+    @State private var yearlyModel = BudgetYearlyModel()
     @State private var pendingScope: String?
     @State private var showScopeConfirm = false
     @State private var showLeaveConfirm = false
@@ -258,7 +259,11 @@ struct BudgetSettingsView: View {
         let dirty = model.isDirty
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
-                BudgetYearlyCard()
+                // 还没拉到数据时不渲染年度预算卡（BudgetYearlyCard 内部只在有数据时出视图），
+                // 避免 LazyVStack 里出现空占位
+                if yearlyModel.data != nil {
+                    BudgetYearlyCard(model: yearlyModel)
+                }
                 monthlyCard
             }
             .padding(.horizontal, 16)
@@ -288,6 +293,14 @@ struct BudgetSettingsView: View {
             if app.session.categories.isEmpty {
                 await app.session.loadCategories()
             }
+        }
+        // 年度预算卡的加载挂在始终存在的 ScrollView 上（挂在卡片自己身上，
+        // data == nil 时不挂载、永远不触发）；save 已带着最新 data 返回，
+        // 这轮因 dataChanged 的重触发用 loadedRevisionKey 跳过
+        .task(id: String(app.revisions.budget) + ":" + String(app.revisions.entries)) {
+            let key = String(app.revisions.budget) + ":" + String(app.revisions.entries)
+            guard yearlyModel.loadedRevisionKey != key, !yearlyModel.isBusy else { return }
+            await yearlyModel.load(app)
         }
         .onChange(of: app.revisions.budget) { _, _ in
             // save 已带着最新数据返回（loadedBudgetRevision 已同步）：跳过这轮重复重载

@@ -536,7 +536,7 @@ jobs:
     needs: build
     if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     # ci-screens 分支每次整体覆盖，只有最新一批有意义：后来的构建取消还在跑的旧截图任务

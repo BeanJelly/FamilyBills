@@ -289,16 +289,6 @@ private struct CategoryTrendSummary {
                     .lineStyle(ChartStyle.referenceLineStyle)
             }
 
-            // 有账月均参考虚线
-            ForEach(avgMarks, id: \.self) { avg in
-                RuleMark(y: .value("月均", avg))
-                    .foregroundStyle(Theme.textSecondary.opacity(0.6))
-                    .lineStyle(ChartStyle.referenceLineStyle)
-                    .annotation(position: .top, alignment: .trailing, spacing: 2) {
-                        ChartReferenceTag(text: "月均 " + ChartStyle.compactAxisAmount(avg))
-                    }
-            }
-
             ForEach(chartPoints) { point in
                 AreaMark(
                     x: .value("月", Double(point.month)),
@@ -323,12 +313,25 @@ private struct CategoryTrendSummary {
                 .foregroundStyle(isFocused ? accent : accent.opacity(0.85))
                 .symbolSize(isFocused ? 64 : 24)
             }
+
+            // 有账月均参考虚线放在曲线之后：实底 ChartReferenceTag 盖在曲线上方，
+            // 注释标签不被曲线从中间穿过（与 TrendChartView 同序）
+            ForEach(avgMarks, id: \.self) { avg in
+                RuleMark(y: .value("月均", avg))
+                    .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                    .lineStyle(ChartStyle.referenceLineStyle)
+                    .annotation(position: .top, alignment: .trailing, spacing: 2) {
+                        ChartReferenceTag(text: "月均 " + ChartStyle.compactAxisAmount(avg))
+                    }
+            }
         }
         .chartXScale(domain: 0.45...12.55)
         .chartYScale(domain: yLow...yHigh)
         .chartXAxis {
             AxisMarks(values: Self.xAxisMonths) { value in
-                AxisValueLabel {
+                // anchor: .top = 标签顶边中点对齐刻度：连续数值 X 轴默认左对齐会把标签
+                // 推到数据点右侧，12 月的标签还会被域右边界裁掉
+                AxisValueLabel(anchor: .top) {
                     if let raw = value.as(Double.self) {
                         let month = Int(raw)
                         if activeMonth == month {

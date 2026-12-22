@@ -422,7 +422,8 @@ struct WeightTrendCard: View {
         .chartXScale(domain: cache.xLower...cache.xUpper)
         .chartXAxis {
             AxisMarks(values: cache.xTicks.map { Double($0) }) { value in
-                AxisValueLabel {
+                // anchor: .top = 标签顶边中点对齐刻度：连续数值 X 轴默认左对齐会把标签推到数据点右侧
+                AxisValueLabel(anchor: .top) {
                     if let raw = value.as(Double.self) {
                         let i = Int(raw)
                         if dates.indices.contains(i) {

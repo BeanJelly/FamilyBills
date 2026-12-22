@@ -145,10 +145,9 @@ struct OfflineQueueTests {
     @Test("别的作用域的项不阻塞当前作用域重放：原地跳过不删除，切回去后恢复并继续同步")
     func foreignScopeItemsSkippedInPlace() async throws {
         let scopes = makeScopes()
-        var currentScope = scopes.userB
         let (queue, queueDir) = makeQueue { _ in }
         defer { removeTempDir(queueDir) }
-        queue.scopeProvider = { currentScope }
+        queue.scopeProvider = { scopes.userB }
         try queue.enqueue(write("a1", scope: scopes.userA)) // 别的账号的账，排在队首
         try queue.enqueue(write("b1", scope: scopes.userB))
         try queue.enqueue(write("a2", scope: scopes.userA))
@@ -158,7 +157,8 @@ struct OfflineQueueTests {
         #expect(outcome.synced == 2)
         #expect(queue.items.map(\.requestId) == ["a1", "a2"])
         #expect(queue.pendingCount == 0)
-        currentScope = scopes.userA
+        // 切回 A：换成 A 的作用域（直接换闭包，闭包不再捕获可变变量）
+        queue.scopeProvider = { scopes.userA }
         let again = await queue.replay()
         // 切回 A：之前保留的项恢复并同步
         #expect(again.synced == 2)
@@ -168,18 +168,17 @@ struct OfflineQueueTests {
     @Test("换家庭 / 换服务器同样隔离：familyId 或服务器源不同就不重放、不可见")
     func familyAndServerIsolation() async throws {
         let scopes = makeScopes()
-        var currentScope = scopes.familyB
         let (queue, queueDir) = makeQueue { _ in }
         defer { removeTempDir(queueDir) }
-        queue.scopeProvider = { currentScope }
+        queue.scopeProvider = { scopes.familyB }
         try queue.enqueue(write("family-a", scope: scopes.userA))
         try queue.enqueue(write("family-b", scope: scopes.familyB))
         let outcome = await queue.replay()
         #expect(outcome.synced == 1)
         #expect(queue.items.map(\.requestId) == ["family-a"])
-        // 换服务器（同账号同家庭）：旧服务器的项不重放
+        // 换服务器（同账号同家庭）：旧服务器的项不重放（直接换闭包，不捕获可变变量）
         let serverB = OfflineQueueScope(serverOrigin: "https://b.example.com", familyId: 1, userId: 7)
-        currentScope = serverB
+        queue.scopeProvider = { serverB }
         let again = await queue.replay()
         #expect(again.synced == 0)
         #expect(queue.items.map(\.requestId) == ["family-a"])
@@ -334,10 +333,10 @@ struct OfflineQueueTests {
     @Test("失败卡攒满轮换最旧的出去：排在永久失败后面的有效账目不被队头阻塞")
     func failureRotationDoesNotBlockValidItems() async throws {
         var sent: [String] = []
-        // 第一轮要让 20 条全部失败，第二轮只有「bad」失败
-        var failEverything = true
+        // 第一轮全是 old*（全部失败），第二轮只有「bad」失败、「good」成功：
+        // 闭包直接按 requestId 判定，不捕获可变变量（避开 sendable 捕获后再改写的警告）
         let (queue, queueDir) = makeQueue { item in
-            if failEverything || item.requestId == "bad" {
+            if item.requestId.hasPrefix("old") || item.requestId == "bad" {
                 throw apiError(400, "CATEGORY_NOT_FOUND")
             }
             sent.append(item.requestId)
@@ -353,7 +352,6 @@ struct OfflineQueueTests {
         #expect(queue.failures.count == OfflineQueue.maxFailures)
         #expect(queue.pendingCount == 0)
 
-        failEverything = false
         // 第二轮：1 条永久失败 + 1 条正常账目。第 21 张失败卡触发轮换，
         // 重放继续推进，「good」不被队头阻塞、照常出账
         try queue.enqueue(write("bad"))
@@ -373,10 +371,9 @@ struct OfflineQueueTests {
     @Test("失败卡按作用域各自轮换：B 攒卡挤掉的是 B 自己的，不碰 A 的历史卡")
     func perScopeFailureRotation() async throws {
         let scopes = makeScopes()
-        var currentScope = scopes.userA
         let (queue, queueDir) = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }
         defer { removeTempDir(queueDir) }
-        queue.scopeProvider = { currentScope }
+        queue.scopeProvider = { scopes.userA }
 
         // 第一轮（A）：攒 19 张 A 的失败卡（离上限 20 还差 1 张）
         for index in 0..<19 {
@@ -387,8 +384,9 @@ struct OfflineQueueTests {
         #expect(queue.failures.count == 19)
 
         // 第二轮（B）：B 的 3 条全部永久失败。B 作用域里没有历史卡，3 张远不到上限——
-        // 不触发轮换，A 的 19 张原样保留（B 的失败不能挤占 A 的失败卡）
-        currentScope = scopes.userB
+        // 不触发轮换，A 的 19 张原样保留（B 的失败不能挤占 A 的失败卡）；
+        // 切作用域直接换闭包（不捕获可变变量）
+        queue.scopeProvider = { scopes.userB }
         for index in 0..<3 {
             try queue.enqueue(write("b" + String(index), scope: scopes.userB))
         }
@@ -402,7 +400,7 @@ struct OfflineQueueTests {
 
         // 第三轮（回到 A）：再失败 2 条触发 A 的轮换。挤掉的必须是 A 自己的卡（a18），
         // B 的 3 张一张不动
-        currentScope = scopes.userA
+        queue.scopeProvider = { scopes.userA }
         try queue.enqueue(write("a19", scope: scopes.userA))
         try queue.enqueue(write("a20", scope: scopes.userA))
         let again = await queue.replay()

@@ -313,7 +313,8 @@ private struct NetWorthTrendInteractiveChart: View {
         .chartYScale(domain: yLow...yHigh)
         .chartXAxis {
             AxisMarks(values: xTicks) { value in
-                AxisValueLabel {
+                // anchor: .top = 标签顶边中点对齐刻度：连续数值 X 轴默认左对齐会把标签推到数据点右侧
+                AxisValueLabel(anchor: .top) {
                     if let index = value.as(Double.self), points.indices.contains(Int(index)) {
                         Text(points[Int(index)].label)
                             .font(.caption2)

@@ -84,56 +84,50 @@ final class BudgetYearlyModel {
 @MainActor
 struct BudgetYearlyCard: View {
     @Environment(AppModel.self) private var app
-    @State private var model = BudgetYearlyModel()
+    /// 加载由调用方驱动（BudgetSettingsView 的 task(id:)）：
+    /// 组件里原来把 .task(id:) 挂在 Group { if let data … } 上，data == nil 时 Group
+    /// 求值为 EmptyView、节点不挂载，task 永远不触发，年度预算卡因此在预算页消失
+    var model: BudgetYearlyModel
 
     var body: some View {
-        // .task 挂在最外层：data 为 nil 时也要发起首次加载（挂在内层会永远不触发）
-        Group {
-            if let data = model.data {
-                PanelCard(title: String(model.yearValue) + " 年度预算",
-                          caption: "全年口径 · 与逐月预算独立生效",
-                          systemImage: "calendar",
-                          action: Group {
-                              if !model.isEditing {
-                                  Button {
-                                      model.startEdit()
-                                  } label: {
-                                      // 与正文「total > 0 才显示进度」同一口径：负数 / 0 都算没设
-                                      Text((data.total ?? 0) > 0 ? "编辑" : "设置")
-                                          .font(.footnote.weight(.semibold))
-                                  }
-                                  .buttonStyle(.plain)
-                                  .foregroundStyle(Theme.primary)
-                                  .frame(minHeight: 44)
-                                  .contentShape(Rectangle())
+        // 调用方只在 data != nil 时挂载本卡；这里的 if let 只是防御，
+        // nil 时不出视图、零占位间距
+        if let data = model.data {
+            PanelCard(title: String(model.yearValue) + " 年度预算",
+                      caption: "全年口径 · 与逐月预算独立生效",
+                      systemImage: "calendar",
+                      action: Group {
+                          if !model.isEditing {
+                              Button {
+                                  model.startEdit()
+                              } label: {
+                                  // 与正文「total > 0 才显示进度」同一口径：负数 / 0 都算没设
+                                  Text((data.total ?? 0) > 0 ? "编辑" : "设置")
+                                      .font(.footnote.weight(.semibold))
                               }
-                          },
-                          content: {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if model.isEditing {
-                            editRow
-                        } else if let total = data.total, total > 0 {
-                            display(total)
-                        } else {
-                            Text("还没设年度预算——设一个全年总盘子，配合逐月预算双层把控。点右上「设置」。")
-                                .font(.caption)
-                                .foregroundStyle(Theme.textMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                              .buttonStyle(.plain)
+                              .foregroundStyle(Theme.primary)
+                              .frame(minHeight: 44)
+                              .contentShape(Rectangle())
+                          }
+                      },
+                      content: {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.isEditing {
+                        editRow
+                    } else if let total = data.total, total > 0 {
+                        display(total)
+                    } else {
+                        Text("还没设年度预算——设一个全年总盘子，配合逐月预算双层把控。点右上「设置」。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                })
-            }
+                }
+            })
+            .sensoryFeedback(.success, trigger: model.successTick)
+            .sensoryFeedback(.error, trigger: model.errorTick)
         }
-        .task(id: String(app.revisions.budget) + ":" + String(app.revisions.entries)) {
-            // save 已带着最新 data 返回：这轮因 dataChanged 的重触发直接跳过
-            if model.loadedRevisionKey == String(app.revisions.budget) + ":" + String(app.revisions.entries) {
-                return
-            }
-            guard !model.isBusy else { return }
-            await model.load(app)
-        }
-        .sensoryFeedback(.success, trigger: model.successTick)
-        .sensoryFeedback(.error, trigger: model.errorTick)
     }
 
     // MARK: - 编辑行（留空清除）

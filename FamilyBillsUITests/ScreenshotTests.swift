@@ -103,14 +103,13 @@ final class ScreenshotTests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments = scene.arguments
             app.launch()
-            // 等首屏渲染到位（假数据是同步回答的，主要是等动画和自动弹出的 Sheet）：
-            // 等待有 30 秒上限，超时再给一次 10 秒的短机会，不再盲睡固定秒数
+            // 等启动进入前台（假数据是同步回答的，主要是等动画和自动弹出的 Sheet）：
+            // wait(for:timeout:) 只盯进程状态，不去反复抓整棵无障碍树；
+            // 等待有 30 秒上限，超时再给一次 10 秒的短机会
             let hasSheet = scene.sheet != nil || scene.extraArgs.contains("-uitest-stats-trend-sheet")
-            let anyElement = app.descendants(matching: .any).firstMatch
-            if !anyElement.waitForExistence(timeout: 30) {
-                _ = anyElement.waitForExistence(timeout: 10)
-            }
-            guard app.state == .runningForeground else {
+            let inForeground = app.wait(for: .runningForeground, timeout: 30)
+                || app.wait(for: .runningForeground, timeout: 10)
+            guard inForeground && app.state == .runningForeground else {
                 foregroundFailures.append(scene.name)
                 XCTFail("场景 " + scene.name + " 启动后没有进入前台（state=\(String(describing: app.state))，"
                     + "多半是模拟器偶发卡住；其它场景继续）")
@@ -118,15 +117,17 @@ final class ScreenshotTests: XCTestCase {
                 sleep(1)
                 continue
             }
+            // 先等转场 / 弹层动画彻底稳定，再做一次存在性快查：
+            // waitForExistence 在元素不存在时会抓整棵无障碍树（日志里的 Capturing element
+            // debug description），每个场景都白等几秒，sheet 场景还会卡死超时
+            sleep(hasSheet ? 4 : 2)
             // 假数据缺这条路由时接口回 404，App 把「截图假数据没有这个接口：…」渲染成错误文案：
             // 截图照样截（人要看坏在哪），但场景名记进失败汇总，任务不再静默带病通过
             let missingFixture = app.staticTexts.containing(
                 NSPredicate(format: "label CONTAINS %@", "截图假数据没有这个接口")).firstMatch
-            if missingFixture.waitForExistence(timeout: hasSheet ? 3 : 1) {
+            if missingFixture.exists {
                 fixtureMisses.append(scene.name)
             }
-            // 渲染完成后的动画缓冲：固定短等待，给转场 / 弹层动画留时间
-            sleep(hasSheet ? 4 : 2)
             if shoot(scene.name, to: directoryURL) { written += 1 }
             if scene.swipes > 0 {
                 for index in 1...scene.swipes {

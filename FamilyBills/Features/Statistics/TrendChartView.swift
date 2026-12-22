@@ -223,7 +223,8 @@ private struct TrendMonthsSummary {
         .chartXAxis {
             // 全 12 个月纯数字刻度：紧凑不折行，12 月绝不裁切；选中月用高对比胶囊
             AxisMarks(values: Self.xAxisMonths) { value in
-                AxisValueLabel {
+                // anchor: .top = 标签顶边中点对齐刻度：连续数值 X 轴默认左对齐会把标签推到数据点右侧
+                AxisValueLabel(anchor: .top) {
                     if let raw = value.as(Double.self) {
                         let month = Int(raw)
                         if activeMonth == month {

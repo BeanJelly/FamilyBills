@@ -624,7 +624,6 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         var totalBytes = 0
         var sawOversize = false
         var sawBudgetExceeded = false
-        var sawReadFailure = false
         for item in items {
             let type = item.supportedContentTypes.first
             let mime = type?.preferredMIMEType ?? "image/jpeg"
@@ -632,7 +631,6 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else {
                     failures += 1
-                    sawReadFailure = true
                     continue
                 }
                 if data.isEmpty || data.count > ChatStore.maxAttachmentBytes {
@@ -651,7 +649,6 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
                 files.append((data: data, fileName: name, mimeType: mime))
             } catch {
                 failures += 1
-                sawReadFailure = true
             }
         }
         // 原因提示按「最具体的一条」给：尺寸 > 总量 > 读取失败

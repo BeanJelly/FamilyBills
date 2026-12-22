@@ -67,7 +67,8 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
 
     var body: some View {
         Group {
-            if let displayed {
+            // 布尔判断代替 if let：本地绑定不使用（文本走 displayText 读属性）会报 unused 警告
+            if displayed != nil {
                 // 负值用 U+2212「−」（与 Money.signed 同口径），不再出现 ASCII 连字符 "-1,234.56"；
                 // 正负以舍入到分为准：-0.004 舍成 0.00 后不带负号
                 Text(displayText)

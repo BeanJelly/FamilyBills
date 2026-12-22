@@ -81,6 +81,10 @@ import SwiftUI
             Picker(title, selection: sentinelSelection) {
                 if allowNone {
                     Text("不指定").tag(0)
+                } else if selection.wrappedValue == nil {
+                    // 未选账户时的占位项（哨兵 -1）：不然菜单只剩绿色箭头没有文字；
+                    // 选定后占位项消失，不可再选回空
+                    Text("请选择账户").tag(-1)
                 }
                 ForEach(visibleAccounts) { option in
                     Text(displayName(option)).tag(option.id)
