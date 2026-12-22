@@ -146,11 +146,13 @@ final class EntryService {
         return try await api.request(.get, "entries/link-candidates", query: params)
     }
 
-    /// 把历史收入关联为某笔代垫的还款（幂等键由服务端按请求体判重）
-    func linkIncome(incomeID: Int, sourceID: Int, sourceVersion: Int, incomeVersion: Int) async throws -> CommandResult {
+    /// 把历史收入关联为某笔代垫的还款（幂等键由服务端按请求体判重）。
+    /// requestId 缺省自动生成；默认参数保持既有调用点不变
+    func linkIncome(incomeID: Int, sourceID: Int, sourceVersion: Int, incomeVersion: Int,
+                    requestId: String = UUID().uuidString.lowercased()) async throws -> CommandResult {
         let request = LinkIncomeRequest(sourceId: sourceID, sourceVersion: sourceVersion,
                                         incomeVersion: incomeVersion,
-                                        requestId: UUID().uuidString.lowercased())
+                                        requestId: requestId)
         return try await api.request(.post, "entries/\(incomeID)/link-recovery", body: try api.encode(request))
     }
 

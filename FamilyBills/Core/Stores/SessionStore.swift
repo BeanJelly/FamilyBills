@@ -3,9 +3,12 @@ import Foundation
 /// 会话阶段：booting = 未初始化；signedIn = 有会话；unreachable = 无会话且连不上；其余 signedOut
 enum SessionPhase: Hashable, Sendable { case booting, signedOut, signedIn, unreachable }
 
-/// 会话落盘用的 Codable 包装（私有于文件内）
+/// 会话落盘用的 Codable 包装（私有于文件内）。
+/// serverOrigin 是写入时的服务器源（归一化）；旧版本文件没有这个字段（解码为 nil，不校验），
+/// 换服务器后残留的旧会话文件与新服务器不匹配，启动时直接作废并清掉关联缓存
 private struct SessionFile: Codable {
     let session: Session
+    var serverOrigin: String?
 }
 
 private struct CategoriesFile: Codable {
@@ -95,12 +98,13 @@ final class SessionStore {
     // MARK: - 初始化
 
     /// 读缓存会话（立即可渲染）→ GET /auth/me。有缓存会话时不等待网络。
+    /// force 撞上在途的普通初始化：先等它结束，再补一轮强制刷新（force 请求不能被吞掉）
     func initialize(force: Bool = false) async {
         let shouldRefreshLaunch = needsLaunchRefresh && !force
         if initialized && !force && !shouldRefreshLaunch { return }
         if let pending = initInFlight {
             await pending.value
-            return
+            if !force { return }
         }
         needsLaunchRefresh = false
         if current == nil && !force {
@@ -134,13 +138,15 @@ final class SessionStore {
 
     func refresh() async throws {
         // 并发刷新合并：只有令牌最新的那次能把 /auth/me 响应写进状态，
-        // 旧请求晚到时（例如刚换完账号）不得覆盖新状态
+        // 旧请求晚到时（例如刚换完账号）不得覆盖新状态。
+        // defer 只看令牌不看 revision：useIdentity 在家庭变化时会递增 revision，
+        // 若 defer 也看 revision，这次刷新自己的 checking 标志就没人复位了
         refreshToken += 1
         let token = refreshToken
         let requestRevision = revision
         checking = true
         defer {
-            if requestRevision == revision, token == refreshToken {
+            if token == refreshToken {
                 checking = false
             }
         }
@@ -260,10 +266,11 @@ final class SessionStore {
 
     // MARK: - 会话写入 / 清除
 
-    /// 登录 / 注册 / 改昵称 / 加入新家庭后写入并持久化
+    /// 登录 / 注册 / 改昵称 / 加入新家庭后写入并持久化。
+    /// 旧身份的在途网络请求随认证代数递增一并取消：陈旧的 401 / 迟到响应不再影响新会话
     func setSession(_ next: Session) {
-        let oldFamilyID = current?.family.id
         revision += 1
+        api.advanceAuthEpoch()
         resetBudgetMemory()
         // 旧身份的在途请求全部取消置空：响应回来也会因 revision 变化作废
         initToken += 1
@@ -280,27 +287,13 @@ final class SessionStore {
         needsLaunchRefresh = false
         checking = false
         connectionError = ""
-        if let oldFamilyID, oldFamilyID != next.family.id {
-            // 换家庭：旧家庭的分类 / 预算磁盘缓存与离线快照立即清除，防止跨家庭串账
-            try? FileManager.default.removeItem(at: categoriesFileURL(familyId: oldFamilyID))
-            try? FileManager.default.removeItem(at: budgetFileURL(familyId: oldFamilyID))
-            let oldFid = String(oldFamilyID)
-            cache.clearGroup("ledger:" + oldFid + ":")
-            cache.clearGroup("stats:" + oldFid + ":")
-            cache.clearGroup("stats-trends:" + oldFid + ":")
-            cache.clearGroup("stats-year-extras:" + oldFid + ":")
-            cache.clearGroup("stats-year-visuals:" + oldFid + ":")
-            cache.clear(key: "accounts:" + oldFid)
-            cache.clear(key: "networth:" + oldFid)
-            cache.clear(key: "weights:" + oldFid)
-            cache.clear(key: "settings-counts:" + oldFid)
-        }
         persistSession()
     }
 
     /// 登出 / 401：清会话、分类、预算、离线缓存与搜索历史
     func clear() {
         revision += 1
+        api.advanceAuthEpoch()
         let clearedScope = scope
         let familyId = current?.family.id
         resetBudgetMemory()
@@ -378,9 +371,15 @@ final class SessionStore {
         budgetHydratedFamilyID = nil
     }
 
-    /// 家庭变化 → 清分类与预算、取消在途请求；分类 / 预算为空时读该家庭的磁盘缓存
+    /// 家庭变化 → 清分类与预算、取消在途请求，并清理旧家庭的磁盘缓存（与 setSession 同口径）；
+    /// 分类 / 预算为空时读该家庭的磁盘缓存。
+    /// refresh() 拉回不同家庭（服务器端被切换 / 移出）也走这里：旧家庭的在途响应靠 revision
+    /// 递增作废，旧家庭的分类 / 预算文件与离线快照立即清除，防止跨家庭串账
     private func useIdentity(_ next: Session) {
-        if current?.family.id != next.family.id {
+        let oldFamilyID = current?.family.id
+        if let oldFamilyID, oldFamilyID != next.family.id {
+            revision += 1
+            purgeFamilyCaches(oldFamilyID: oldFamilyID)
             categories = []
             categoriesAt = nil
             // 旧家庭的分类请求在途时取消：响应回来也会因 revision / familyId 校验作废
@@ -402,14 +401,43 @@ final class SessionStore {
         }
     }
 
-    private func persistSession() {
-        guard let current else { return }
-        write(SessionFile(session: current), to: sessionFileURL)
+    /// 旧家庭的磁盘清理（setSession 与 useIdentity 的家庭变化分支共用）：
+    /// 分类 / 预算文件、离线快照分组与账户 / 净资产 / 体重 / 设置计数快照
+    private func purgeFamilyCaches(oldFamilyID: Int) {
+        try? FileManager.default.removeItem(at: categoriesFileURL(familyId: oldFamilyID))
+        try? FileManager.default.removeItem(at: budgetFileURL(familyId: oldFamilyID))
+        let oldFid = String(oldFamilyID)
+        cache.clearGroup("ledger:" + oldFid + ":")
+        cache.clearGroup("stats:" + oldFid + ":")
+        cache.clearGroup("stats-trends:" + oldFid + ":")
+        cache.clearGroup("stats-year-extras:" + oldFid + ":")
+        cache.clearGroup("stats-year-visuals:" + oldFid + ":")
+        cache.clear(key: "accounts:" + oldFid)
+        cache.clear(key: "networth:" + oldFid)
+        cache.clear(key: "weights:" + oldFid)
+        cache.clear(key: "settings-counts:" + oldFid)
     }
 
-    /// 磁盘缓存会话校验形状：members 必须含本人（id 类型由 Codable 保证）
+    private func persistSession() {
+        guard let current else { return }
+        let origin = OfflineQueueScope.normalizeServerOrigin(api.baseURL.absoluteString)
+        write(SessionFile(session: current, serverOrigin: origin), to: sessionFileURL)
+    }
+
+    /// 磁盘缓存会话校验形状：members 必须含本人（id 类型由 Codable 保证）；
+    /// 文件带 serverOrigin 时还要求与当前服务器一致——换服务器后残留的旧会话直接作废
     private func loadCachedSession() -> Session? {
         guard let file = read(SessionFile.self, from: sessionFileURL) else { return nil }
+        if let storedOrigin = file.serverOrigin {
+            let currentOrigin = OfflineQueueScope.normalizeServerOrigin(api.baseURL.absoluteString)
+            guard storedOrigin == currentOrigin else {
+                // 旧会话属于另一台服务器：会话文件与它名下的分类 / 预算缓存一并清掉，
+                // 防止旧服务器的家庭 id 撞上新服务器的同号家庭时读到串台数据
+                try? FileManager.default.removeItem(at: sessionFileURL)
+                removeAllScopedSupportFiles()
+                return nil
+            }
+        }
         let stored = file.session
         guard stored.family.members.contains(where: { $0.id == stored.user.id }) else { return nil }
         return stored

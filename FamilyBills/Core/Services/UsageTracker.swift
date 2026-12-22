@@ -33,6 +33,8 @@ final class UsageTracker {
     @ObservationIgnored private var reported: [String: String]
     /// 在途上报键：请求进行中不重复发起（同一功能连点多次只发一次）
     @ObservationIgnored private var inFlightKeys: Set<String> = []
+    /// reset() 代数：换号 / 换服务器清空后，reset 之前发出的在途上报不得再写回状态或占住 inFlight
+    @ObservationIgnored private var generation = 0
 
     init(api: APIClient) {
         self.api = api
@@ -46,10 +48,18 @@ final class UsageTracker {
         // 编码失败提前退出：不占在途名额，也不写任何标记
         guard let body = try? api.encode(UsageBody(feature: key)) else { return }
         inFlightKeys.insert(key)
+        let myGeneration = generation
         Task {
-            defer { inFlightKeys.remove(key) }
+            defer {
+                // reset() 已经清过盘（代数变了）：不再动 inFlightKeys，避免旧上报覆盖新会话的标记
+                if myGeneration == generation {
+                    inFlightKeys.remove(key)
+                }
+            }
             do {
                 try await api.requestEmpty(.post, "usage", body: body)
+                // 请求期间发生过 reset：上报结果属于旧作用域，不再写回
+                guard myGeneration == generation else { return }
                 reported[key] = today
                 KeyValueStore.save(reported, key: UsageTracker.storageKey)
             } catch {
@@ -60,6 +70,7 @@ final class UsageTracker {
 
     /// 登出 / 换服务器时清空上报记录：不同账号与站点的埋点互不混用，当天还能重新上报
     func reset() {
+        generation += 1
         reported = [:]
         inFlightKeys = []
         KeyValueStore.remove(key: UsageTracker.storageKey)

@@ -15,22 +15,26 @@ final class SettlementService {
         try await api.request(.post, "entries/\(sourceEntryID)/refunds", body: try api.encode(request))
     }
 
-    /// 撤销 / 恢复 / 解除关联：Web 端在这三个封装内生成幂等键（调用方签名不传）
-    func cancelRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int) async throws -> CommandResult {
+    /// 撤销 / 恢复 / 解除关联：Web 端在这三个封装内生成幂等键（调用方签名不传）。
+    /// requestId 缺省自动生成；默认参数保持既有调用点不变
+    func cancelRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int,
+                        requestId: String = UUID().uuidString.lowercased()) async throws -> CommandResult {
         let request = RecoveryActionRequest(recoveryVersion: recoveryVersion, sourceVersion: sourceVersion,
-                                            requestId: UUID().uuidString.lowercased())
+                                            requestId: requestId)
         return try await api.request(.post, "recoveries/\(recoveryID)/cancel", body: try api.encode(request))
     }
 
-    func restoreRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int) async throws -> CommandResult {
+    func restoreRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int,
+                         requestId: String = UUID().uuidString.lowercased()) async throws -> CommandResult {
         let request = RecoveryActionRequest(recoveryVersion: recoveryVersion, sourceVersion: sourceVersion,
-                                            requestId: UUID().uuidString.lowercased())
+                                            requestId: requestId)
         return try await api.request(.post, "recoveries/\(recoveryID)/restore", body: try api.encode(request))
     }
 
-    func unlinkRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int) async throws -> CommandResult {
+    func unlinkRecovery(recoveryID: Int, recoveryVersion: Int, sourceVersion: Int,
+                        requestId: String = UUID().uuidString.lowercased()) async throws -> CommandResult {
         let request = RecoveryActionRequest(recoveryVersion: recoveryVersion, sourceVersion: sourceVersion,
-                                            requestId: UUID().uuidString.lowercased())
+                                            requestId: requestId)
         return try await api.request(.post, "recoveries/\(recoveryID)/unlink", body: try api.encode(request))
     }
 
@@ -64,15 +68,17 @@ final class SettlementService {
         try await api.request(.post, "receivables/\(receivableID)/receipts", body: try api.encode(request))
     }
 
-    func cancelReceivable(id: Int, receivableVersion: Int, sourceVersion: Int) async throws -> ReceivableCommandResult {
+    func cancelReceivable(id: Int, receivableVersion: Int, sourceVersion: Int,
+                          requestId: String = UUID().uuidString.lowercased()) async throws -> ReceivableCommandResult {
         let request = ReceivableActionRequest(receivableVersion: receivableVersion, sourceVersion: sourceVersion,
-                                              requestId: UUID().uuidString.lowercased())
+                                              requestId: requestId)
         return try await api.request(.post, "receivables/\(id)/cancel", body: try api.encode(request))
     }
 
-    func restoreReceivable(id: Int, receivableVersion: Int, sourceVersion: Int) async throws -> ReceivableCommandResult {
+    func restoreReceivable(id: Int, receivableVersion: Int, sourceVersion: Int,
+                           requestId: String = UUID().uuidString.lowercased()) async throws -> ReceivableCommandResult {
         let request = ReceivableActionRequest(receivableVersion: receivableVersion, sourceVersion: sourceVersion,
-                                              requestId: UUID().uuidString.lowercased())
+                                              requestId: requestId)
         return try await api.request(.post, "receivables/\(id)/restore", body: try api.encode(request))
     }
 

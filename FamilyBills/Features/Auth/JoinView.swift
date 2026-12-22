@@ -24,6 +24,8 @@ import SwiftUI
     @State private var confirm = ""
     @State private var showPassword = false
     @State private var showConfirm = false
+    /// 以当前账号加入前的确认弹层（会解散当前的单人空账本，不该一触即发）
+    @State private var showJoinExistingConfirm = false
     @State private var successTick = 0
     @State private var errorTick = 0
 
@@ -62,16 +64,23 @@ import SwiftUI
                 username = String(newValue.prefix(32))
             }
         }
-        .onChange(of: password) { _, newValue in
-            if newValue.count > 64 {
-                password = String(newValue.prefix(64))
+        // 密码不在输入时静默截断：超长由 join() 的校验给出明确报错（静默切片会让用户
+        // 以为保存的是粘贴的原文，登录时却对不上）
+        .confirmationDialog("以当前账号加入？", isPresented: $showJoinExistingConfirm,
+                            titleVisibility: .visible) {
+            Button("加入并解散当前账本", role: .destructive) {
+                Task { await joinWithCurrentAccount() }
             }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(joinExistingConfirmMessage)
         }
-        .onChange(of: confirm) { _, newValue in
-            if newValue.count > 64 {
-                confirm = String(newValue.prefix(64))
-            }
-        }
+    }
+
+    /// 确认弹层正文：说明当前空壳单人账本会被解散
+    private var joinExistingConfirmMessage: String {
+        let familyName = preview?.familyName ?? "目标家庭"
+        return "你当前的单人账本是空壳，加入「" + familyName + "」后它会被解散，账目以新家庭为准。"
     }
 
     // MARK: - 页面骨架
@@ -160,7 +169,8 @@ import SwiftUI
                     .fill(Theme.subtleBackground)
             )
         Button {
-            Task { await joinWithCurrentAccount() }
+            // 先确认再执行：加入会解散当前的单人空账本，不该一触即发
+            showJoinExistingConfirm = true
         } label: {
             HStack(spacing: 8) {
                 if joiningExisting {
@@ -331,8 +341,8 @@ import SwiftUI
             errorTick += 1
             return
         }
-        if password.count < 8 {
-            error = "密码至少 8 位"
+        if password.count < 8 || password.count > 64 {
+            error = "密码需 8–64 位"
             errorTick += 1
             return
         }

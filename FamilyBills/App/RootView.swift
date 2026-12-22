@@ -78,10 +78,14 @@ import SwiftUI
             Task { await app.syncNotifications(forceBills: true) }
         }
         .onChange(of: app.session.scope, initial: false) { oldScope, newScope in
+            // 换账号 / 换家庭是新一轮未读水合：重新按「首次变化不横幅」处理，
+            // 旧账号的缓存未读数不再当成新消息弹横幅
+            chatUnreadHydrated = false
             app.identityChanged(from: oldScope, to: newScope)
         }
         .onChange(of: app.connectivity.isOnline) { _, online in
-            if online {
+            // 应用锁期间不重放（replayPending 内部也有守卫）：等解锁后的 didSignIn 统一补跑
+            if online, !app.isLocked {
                 Task { await app.replayPending() }
             }
         }
@@ -131,9 +135,11 @@ import SwiftUI
             }
         }
         .onChange(of: app.chat.unread) { oldValue, newValue in
+            // 角标同步无副作用，锁定时也更新；本地横幅是「打扰」类副作用，锁定期间不发，
+            // 等解锁后若有新消息会因下次 unread 增量再触发
             Task { await app.notifications.updateBadge(count: newValue) }
             if chatUnreadHydrated, newValue > oldValue,
-               app.session.phase == .signedIn, !app.demo {
+               app.session.phase == .signedIn, !app.demo, !app.isLocked {
                 Task {
                     await app.notifications.notifyIncomingChat(
                         unreadCount: newValue,

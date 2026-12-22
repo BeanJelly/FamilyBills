@@ -32,7 +32,7 @@ struct OfflineQueueScope: Hashable, Sendable {
             origin += ":" + String(port)
         }
         var path = url.path
-        if path.hasSuffix("/") {
+        while path.hasSuffix("/") {
             path = String(path.dropLast())
         }
         if !path.isEmpty && path != "/" {
@@ -183,6 +183,13 @@ final class OfflineQueue {
         return items.filter { scope.contains($0) }
     }
 
+    /// 升级前入队的遗留项数量（serverOrigin / familyId 快照缺失，无法可靠归属作用域）。
+    /// 这些项绝不静默重放（scopeProvider 存在时 visibleItems / replay 都会跳过它们），
+    /// 也不会被丢弃；界面可据此计数提示用户：换回原作用域账号 / 家庭后它们会自动恢复同步
+    var legacyItemCount: Int {
+        items.filter { $0.serverOrigin.isEmpty && $0.familyId == 0 }.count
+    }
+
     /// 当前作用域可见的失败卡（换号后不能查看或误删别的账号的失败记录）
     var visibleFailures: [QueuedFailure] {
         guard let provider = scopeProvider else { return failures }
@@ -208,8 +215,13 @@ final class OfflineQueue {
 
     /// 入队：requestId 必须非空且同作用域内唯一（幂等键；重复会在失败回滚时误删别人的账）；
     /// 配额按作用域各 100 条（一个账号的滞留项不挤占别的账号）；落盘失败回滚内存并抛
-    /// QueueError.storageFailed，杜绝静默丢账
+    /// QueueError.storageFailed，杜绝静默丢账。
+    /// 已配置作用域提供者时拒绝缺作用域快照的项：这类遗留项永远无法重放，入队只会白占配额
     func enqueue(_ item: QueuedWrite) throws {
+        if scopeProvider != nil,
+           item.serverOrigin.isEmpty || item.familyId == 0 || item.enqueuerId == 0 {
+            throw QueueError.invalidRequest
+        }
         guard !item.requestId.isEmpty else { throw QueueError.invalidRequest }
         guard !items.contains(where: { isSameScope($0, item) && $0.requestId == item.requestId }) else {
             throw QueueError.invalidRequest
@@ -266,7 +278,8 @@ final class OfflineQueue {
     }
 
     /// 串行重放核心（FIFO）：scope 为 nil 时不区分作用域（未配置提供者的旧语义）。
-    /// 成功/幂等命中 → 出队；4xx 校验类 → 出队进失败卡片；断网（status 0）/ 401 / 429 / 5xx → 停止保队；
+    /// 成功/幂等命中 → 出队；4xx 校验类（400/409/422 等带服务端 code 的响应）→ 出队进失败卡片；
+    /// 断网（status 0）/ 401 / 408 / 429 / 5xx / 403 / 404 / 405 / HTML 错误页 → 停止保队；
     /// 其它作用域的项原地跳过（不重放不删除，换回去再同步）；重放途中当前作用域被切换立即中止，
     /// 在途的项留在队列（requestId 幂等保证下次重放安全）。
     private func replayCore(scope: OfflineQueueScope?) async -> ReplayResult {
@@ -306,13 +319,32 @@ final class OfflineQueue {
                 let busy = (error as? APIError)?.code == "OPERATION_BUSY"
                 // 408 请求超时与断网 / 401 / 429 / 5xx 同属瞬时故障：停止保队，下次联网再重放
                 if status == 401 || status == 408 || status == 429 || status >= 500 || busy { break }
-                if failures.count + newFailures.count >= OfflineQueue.maxFailures {
-                    // 失败卡片已满：把最旧的一张轮换出去继续重放，而不是停下——
-                    // 否则一张旧失败卡就能永久堵死整个离线队列（队头阻塞）。
-                    // 两边都按发生顺序排（历史卡在新卡后面），最旧的一张：历史卡是 last，本轮新卡是 first
-                    if !failures.isEmpty {
-                        failures.removeLast()
-                    } else {
+                // 403 / 404 / 405：权限或接口路径问题，重放必然再失败，且不是数据校验问题——
+                // 保留在队列停止重放（升级客户端 / 换回有权限的账号后再同步），不进失败卡
+                if status == 403 || status == 404 || status == 405 { break }
+                // 非 JSON 的 4xx（REQUEST_FAILED 兜底码 = 网关错误页 / HTML 响应）：多半是网关在挡，
+                // 保留在队列，等服务端真正给出校验结论再决定去留
+                if let apiError = error as? APIError, (400..<500).contains(apiError.status),
+                   apiError.code == "REQUEST_FAILED" { break }
+                // 失败卡按作用域各自 maxFailures 张：满了只轮换当前作用域最旧的一张继续重放，
+                // 而不是停下（否则一张旧失败卡就能堵死整个离线队列），别的账号 / 家庭的卡不受挤占。
+                // 最旧的一张：历史卡排在前（发生更早）取匹配项的 last；本轮新卡按发生顺序取 first
+                let historyInScope: Int
+                if let scope {
+                    historyInScope = failures.filter { scope.contains($0.item) }.count
+                } else {
+                    historyInScope = failures.count
+                }
+                if historyInScope + newFailures.count >= OfflineQueue.maxFailures {
+                    if historyInScope > 0 {
+                        if let scope {
+                            if let oldest = failures.lastIndex(where: { scope.contains($0.item) }) {
+                                failures.remove(at: oldest)
+                            }
+                        } else if !failures.isEmpty {
+                            failures.removeLast()
+                        }
+                    } else if !newFailures.isEmpty {
                         newFailures.removeFirst()
                     }
                 }
@@ -323,21 +355,43 @@ final class OfflineQueue {
                 dirtySincePersist += 1
             }
         }
+        if !newFailures.isEmpty {
+            // 失败卡先落盘、队列后落盘：中途被杀最多多重放一次（幂等），绝不丢卡
+            mergeFailures(newFailures, scope: scope)
+            try? persistFailures()
+        }
         if dirtySincePersist > 0 {
             try? persistItems()
         }
-        if !newFailures.isEmpty {
-            failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
-            try? persistFailures()
-        }
         return ReplayResult(synced: synced, failures: newFailures)
+    }
+
+    /// 本轮新失败卡并入 failures（新卡在前、历史卡在后，同 Web 端顺序），按作用域各自截到上限：
+    /// 只截当前作用域的卡，别的账号 / 家庭的历史卡原样保留。scope 为 nil（旧语义）维持全局截断
+    private func mergeFailures(_ newFailures: [QueuedFailure], scope: OfflineQueueScope?) {
+        if let scope {
+            let others = failures.filter { !scope.contains($0.item) }
+            let scopedMerged = Array((newFailures + failures.filter { scope.contains($0.item) })
+                .prefix(OfflineQueue.maxFailures))
+            failures = scopedMerged + others
+        } else {
+            failures = Array((newFailures + failures).prefix(OfflineQueue.maxFailures))
+        }
     }
 
     /// 按 requestId 出队（仅改内存，调用方按检查点统一落盘）；空 requestId 兜底移除队首。
     /// 有作用域时只移除「同 requestId 且同作用域」的项，绝不会碰别的作用域的账
     private func removeMatched(_ item: QueuedWrite, scope: OfflineQueueScope?) {
         if item.requestId.isEmpty {
-            if !items.isEmpty { items.removeFirst() }
+            // 兜底：requestId 为空时移除「当前作用域」的队首，不再盲目移除全局队首
+            //（全局队首可能是别的作用域的账）；未配置作用域时保持旧的移除全局队首
+            if let scope {
+                if let scopeFirst = items.firstIndex(where: { scope.contains($0) }) {
+                    items.remove(at: scopeFirst)
+                }
+            } else if !items.isEmpty {
+                items.removeFirst()
+            }
             return
         }
         if let scope {
@@ -370,14 +424,17 @@ final class OfflineQueue {
     }
 
     /// 读盘 + 解码；文件存在但解码失败（非空数据）时先把原文件备份成 .corrupt 再返回 nil，
-    /// 下一次持久化才不会悄悄覆盖掉还没同步出去的数据
+    /// 下一次持久化才不会悄悄覆盖掉还没同步出去的数据。
+    /// 已有 .corrupt 备份时不覆盖（不再先删旧的）：换毫秒时间戳名字另存，反复损坏也保留现场
     private static func readDecodable<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let loaded = try? APIJSON.decoder.decode(T.self, from: data) else {
             guard !data.isEmpty else { return nil }
             let backup = url.appendingPathExtension("corrupt")
-            try? FileManager.default.removeItem(at: backup)
-            try? FileManager.default.copyItem(at: url, to: backup)
+            if (try? FileManager.default.copyItem(at: url, to: backup)) == nil {
+                let stamped = url.appendingPathExtension("corrupt-" + String(Int(Date().timeIntervalSince1970 * 1000)))
+                try? FileManager.default.copyItem(at: url, to: stamped)
+            }
             return nil
         }
         return loaded

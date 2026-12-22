@@ -31,6 +31,10 @@ final class SystemSettingsModel {
     var denied = false
     var isSaving = false
     var inviteBusy = false
+    /// 用量总览重试进行中（与整页加载互斥）
+    var usageBusy = false
+    /// 自动化清单重试进行中（与整页加载互斥）
+    var autoTasksBusy = false
     /// 保存运行时开关失败的错误（switchesSection 内展示）
     var settingsError = ""
     /// 邀请码生成 / 清除失败的错误（inviteSection 内展示）
@@ -112,7 +116,10 @@ final class SystemSettingsModel {
                 denied = true
                 return
             }
+            // 设置是整页的基础（开关 / 邀请码都在它之下）：加载失败直接停在错误态给重试，
+            // 不再往下展示只有用量 / 自动化的半页
             loadError = APIError.message(error)
+            return
         }
 
         usageError = false
@@ -143,24 +150,60 @@ final class SystemSettingsModel {
         }
     }
 
-    /// 失败只置 usageError，不影响其它面板
+    /// 用量总览失败只置 usageError，不影响其它面板。
+    /// 代数守卫 + 忙标记：快速连点重试只保留最新一次的结果；期间丢了管理员权限（ADMIN_REQUIRED）
+    /// 时整页切到无权限态
     @MainActor func loadUsage(_ app: AppModel) async {
+        guard !usageBusy else { return }
+        let request = gate.next()
+        let task = Task { try await app.services.admin.overview() }
+        usageBusy = true
+        defer {
+            task.cancel()
+            if gate.isCurrent(request) {
+                usageBusy = false
+            }
+        }
         usageError = false
         do {
-            usage = try await app.services.admin.overview()
+            let loadedUsage = try await task.value
+            guard gate.isCurrent(request) else { return }
+            usage = loadedUsage
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
+            if (error as? APIError)?.code == "ADMIN_REQUIRED" {
+                denied = true
+                return
+            }
             usageError = true
         }
     }
 
-    /// 自动化清单失败置 autoTasksError（页内可重试）
+    /// 自动化清单失败置 autoTasksError（页内可重试）；代数守卫与 ADMIN_REQUIRED 处理同 loadUsage
     @MainActor func loadAutoTasks(_ app: AppModel) async {
+        guard !autoTasksBusy else { return }
+        let request = gate.next()
+        let task = Task { try await app.services.admin.automationTasks() }
+        autoTasksBusy = true
+        defer {
+            task.cancel()
+            if gate.isCurrent(request) {
+                autoTasksBusy = false
+            }
+        }
         do {
-            autoTasks = try await app.services.admin.automationTasks()
+            let loadedAuto = try await task.value
+            guard gate.isCurrent(request) else { return }
+            autoTasks = loadedAuto
             autoTasksError = false
         } catch {
+            guard gate.isCurrent(request) else { return }
             if (error as? APIError)?.isCancelled == true { return }
+            if (error as? APIError)?.code == "ADMIN_REQUIRED" {
+                denied = true
+                return
+            }
             autoTasksError = true
         }
     }
@@ -291,6 +334,8 @@ struct SystemSettingsView: View {
     /// 邀请码动作的确认弹层（重新生成会作废旧码、清除会放开注册，都不该一触即发）
     @State private var showGenerateConfirm = false
     @State private var showClearConfirm = false
+    /// 待确认立即运行的自动化任务（会真实执行一次，不该一触即发）
+    @State private var automationTarget: AutomationTask?
 
     var body: some View {
         List {
@@ -346,6 +391,20 @@ struct SystemSettingsView: View {
         } message: {
             Text("清除后任何人都能注册，不再需要邀请码（成功后的注册配额仍然生效）。")
         }
+        .confirmationDialog("立即运行这个任务？", isPresented: runAutomationPresented,
+                            titleVisibility: .visible) {
+            Button("立即运行", role: .destructive) {
+                if let target = automationTarget {
+                    Task { await model.runAutomation(target.task, app) }
+                }
+                automationTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                automationTarget = nil
+            }
+        } message: {
+            Text(automationConfirmMessage)
+        }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.system.title)
@@ -361,6 +420,18 @@ struct SystemSettingsView: View {
     }
 
     // MARK: - 加载失败 + 重试
+
+    private var runAutomationPresented: Binding<Bool> {
+        Binding(
+            get: { automationTarget != nil },
+            set: { if !$0 { automationTarget = nil } }
+        )
+    }
+
+    private var automationConfirmMessage: String {
+        let label = automationTarget?.label ?? "该任务"
+        return "「" + label + "」会立即在服务器上执行一次（幂等锚点兜底，重复触发安全），结果请看服务日志 / 推送。"
+    }
 
     private var errorSection: some View {
         Section {
@@ -440,7 +511,8 @@ struct SystemSettingsView: View {
         AsyncActionButton(
             title: model.isSaving ? "保存中…" : "保存设置",
             style: .primary,
-            busy: model.isSaving
+            busy: model.isSaving,
+            disabled: model.inviteBusy
         ) {
             KeyboardHelper.dismiss()
             Task { await model.save(app) }
@@ -488,7 +560,7 @@ struct SystemSettingsView: View {
                         }
                     }
                     .buttonStyle(.glass)
-                    .disabled(model.inviteBusy)
+                    .disabled(model.inviteBusy || model.isSaving)
                     if !model.inviteCode.isEmpty {
                         Button {
                             showClearConfirm = true
@@ -499,7 +571,8 @@ struct SystemSettingsView: View {
                         }
                         .buttonStyle(.glass)
                         .foregroundStyle(Theme.danger)
-                        .disabled(model.inviteBusy)
+                        .disabled(model.inviteBusy || model.isSaving)
+                        .accessibilityLabel("清除邀请码")
                     }
                 }
             }
@@ -637,7 +710,7 @@ struct SystemSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Button {
-                            Task { await model.runAutomation(item.task, app) }
+                            automationTarget = item
                         } label: {
                             HStack(spacing: 6) {
                                 if model.autoRunning == item.task {
@@ -651,7 +724,8 @@ struct SystemSettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.primary)
-                        .disabled(model.autoRunning != "")
+                        .disabled(model.autoRunning != "" || model.autoTasksBusy)
+                        .accessibilityLabel("立即运行 " + item.label)
                     }
                     .padding(.vertical, 2)
                 }

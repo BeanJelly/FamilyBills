@@ -134,11 +134,8 @@ import UIKit
                 username = String(newValue.prefix(32))
             }
         }
-        .onChange(of: password) { _, newValue in
-            if newValue.count > 64 {
-                password = String(newValue.prefix(64))
-            }
-        }
+        // 密码不在输入时静默截断：粘贴超长密码时保持原文，由 submit() 的校验给出明确报错
+        //（静默切片会让用户以为粘贴的密码被完整保存，登录时却对不上）
     }
 
     private var registrationOpen: Bool {
@@ -208,7 +205,7 @@ import UIKit
             title: busy ? "正在登录…" : "进入小家账本",
             busy: busy,
             // 与 submit 同口径：去空白后判空（纯空格账号不该放行）
-            disabled: username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty
+            disabled: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
         ) {
             Task { await submit() }
         }
@@ -306,8 +303,14 @@ import UIKit
     }
 
     private func submit() async {
-        let trimmedUsername = username.trimmingCharacters(in: .whitespaces)
+        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !trimmedUsername.isEmpty, !password.isEmpty else { return }
+        // 服务端密码上限 64 位：超长在这里明确报错，而不是登录必然失败还看不出原因
+        guard password.count <= 64 else {
+            formError = "密码需 8–64 位"
+            errorTick += 1
+            return
+        }
         busy = true
         formError = ""
         defer { busy = false }
@@ -373,27 +376,52 @@ import UIKit
     }
 
     private func save() {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 去掉尾斜杠后再做严格校验（URLComponents 比 URL 更严，能拦下带空格等畸形输入）
-        var candidate = trimmed
-        while candidate.hasSuffix("/") {
-            candidate = String(candidate.dropLast())
-        }
-        guard let components = URLComponents(string: candidate),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host, !host.isEmpty,
-              // 拒绝带账号密码 / 查询串 / 锚点的地址（它们不属于服务器基地址，且可能被用来注入参数）
-              components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil,
-              // 端口必须在 1…65535（0 与负数、超大值都拒绝）
-              components.port.map({ (1...65535).contains($0) }) ?? true else {
+        // 严格校验与 AppSettings.baseURL / AppModel.updateServerURL 共用同一把尺子
+        guard let validated = AppConfig.validatedServerURLString(text) else {
             error = "服务器地址格式不正确"
             return
         }
-        app.updateServerURL(candidate)
-        // 换了服务器：公开 features（注册入口 / 上限等）立即按新地址重取
-        Task { _ = try? await app.features.get() }
+        // 明文 HTTP 只有本机 / 局域网测试服务器能用（ATS 只放行本地网络）：
+        // 非本地地址先提醒一句，用户仍可保存（自签证书 / 内网穿透场景自己承担）
+        if validated.lowercased().hasPrefix("http://"),
+           let host = URL(string: validated)?.host?.lowercased(),
+           !Self.isLocalHost(host) {
+            app.toast.show("明文 HTTP 仅适合本机 / 局域网测试，正式使用请改用 HTTPS", style: .warning, duration: 3.5)
+        }
+        app.updateServerURL(validated)
+        // 换了服务器：公开 features（注册入口 / 上限等）立即按新地址重取；拉不到要让用户知道
+        //（先关弹层再拉，错误提示走全局 Toast 层，不会被正在关闭的 Sheet 挡住）
         dismiss()
+        Task {
+            do {
+                _ = try await app.features.get()
+            } catch {
+                if (error as? APIError)?.isCancelled == true { return }
+                app.toast.show("新服务器的功能配置拉取失败：" + APIError.message(error), style: .warning, duration: 3.5)
+            }
+        }
+    }
+
+    /// 是否本机 / 私有网段主机（回环、localhost、.local、10/172.16–31/192.168 私有 IPv4）
+    private static func isLocalHost(_ host: String) -> Bool {
+        let lowered = host.lowercased()
+        if lowered == "localhost" || lowered.hasSuffix(".local") {
+            return true
+        }
+        let parts = lowered.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        guard parts.count == 4, parts.count == lowered.split(separator: ".", omittingEmptySubsequences: false).count,
+              parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) else {
+            return false
+        }
+        if parts[0] == 127 || parts[0] == 10 {
+            return true
+        }
+        if parts[0] == 192, parts[1] == 168 {
+            return true
+        }
+        if parts[0] == 172, parts[1] >= 16, parts[1] <= 31 {
+            return true
+        }
+        return false
     }
 }

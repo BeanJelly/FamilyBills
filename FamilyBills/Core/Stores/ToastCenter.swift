@@ -17,7 +17,9 @@ final class ToastCenter {
     private(set) var current: Toast?
 
     func show(_ message: String, style: ToastStyle = .info, duration: TimeInterval = 2.2) {
-        current = Toast(id: UUID(), message: message, style: style, duration: duration)
+        // 非法时长（NaN / 无穷 / 0 / 负数）收敛到默认值：避免 Toast 永不消失或一闪而过
+        let safeDuration = duration.isFinite && duration > 0 ? duration : 2.2
+        current = Toast(id: UUID(), message: message, style: style, duration: safeDuration)
     }
 
     func success(_ message: String) {

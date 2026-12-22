@@ -145,7 +145,9 @@ enum HealthWeightService {
     // MARK: - 读取 / 写入 / 删除
 
     /// 读取近 N 天（按上海时区自然日，含今天）的体重样本，按时间升序返回。
-    /// 窗口含今天全天、不含未来样本（strictStartDate + 有界 end），并限制返回条数防全表扫描
+    /// 窗口含今天全天、不含未来样本（strictStartDate + 有界 end），并限制返回条数防全表扫描。
+    /// 倒序取「最近的 limit 条」再翻回升序：正序 + limit 在样本数超过上限时（如 7 天 >70 条）
+    /// 保留的是最旧的样本，最新的体重反而会被丢掉
     @MainActor static func fetchRecentWeights(days: Int = 30) async throws -> [HealthWeightSample] {
         guard let store = sharedStore() else { throw HealthWeightAuthError.unavailable }
         guard let bodyMass = makeBodyMassType() else {
@@ -155,17 +157,19 @@ enum HealthWeightService {
         let calendar = LedgerDate.shanghaiCalendar
         let startOfToday = calendar.startOfDay(for: Date())
         let startDate = calendar.date(byAdding: .day, value: -(windowDays - 1), to: startOfToday) ?? startOfToday
-        // 结束边界 = 明天 00:00（上海时区）：今天全天都进窗口，未来误录的样本不进
-        let endDate = startOfToday.addingTimeInterval(86_400)
+        // 结束边界 = 明天 00:00（上海时区，走 Calendar 加一天而非固定 86400 秒）：今天全天都进窗口，未来误录的样本不进
+        let endDate = calendar.date(byAdding: .day, value: 1, to: startOfToday)
+            ?? startOfToday.addingTimeInterval(86_400)
         let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: .strictStartDate)
         let descriptor = HKSampleQueryDescriptor<HKQuantitySample>(
             predicates: [.quantitySample(type: bodyMass, predicate: predicate)],
-            sortDescriptors: [SortDescriptor(\HKQuantitySample.startDate, order: .forward)],
+            sortDescriptors: [SortDescriptor(\HKQuantitySample.startDate, order: .reverse)],
             limit: max(windowDays * 10, 50))
         let raw = try await descriptor.result(for: store)
+        let ordered = raw.reversed()
         var samples: [HealthWeightSample] = []
         samples.reserveCapacity(raw.count)
-        for sample in raw {
+        for sample in ordered {
             let rawKg = sample.quantity.doubleValue(for: .gramUnit(with: .kilo))
             // 走字符串中转构造 Decimal（不要 Decimal(Double)），再收敛到 20–500 kg
             guard let kg = Decimal(string: String(format: "%.2f", rawKg), locale: nil),
@@ -181,8 +185,11 @@ enum HealthWeightService {
 
     /// 写入一条体重样本（20–500 kg；须先获得写入授权）。
     /// 使用 HKMetadataKeySyncIdentifier + HKMetadataKeySyncVersion 实现同日原生覆盖去重；
-    /// recordedOn 非法日期直接抛错（绝不悄悄落到今天，把体重记到错误的日子）
+    /// recordedOn 非法日期（不存在的日历日 / 格式不对）直接抛错（绝不悄悄落到今天，把体重记到错误的日子）
     @MainActor static func saveWeight(kg: Decimal, recordedOn: String) async throws {
+        guard LedgerDate.isValidDate(recordedOn) else {
+            throw HealthWeightAuthError.failed("体重记录日期无效（" + recordedOn + "），请重新选择日期。")
+        }
         guard let store = sharedStore() else { throw HealthWeightAuthError.unavailable }
         guard kg >= 20, kg <= 500 else {
             throw HealthWeightAuthError.failed("体重需在 20–500 kg 之间才能写入 Apple 健康。")
@@ -199,10 +206,9 @@ enum HealthWeightService {
         let date: Date
         if recordedOn == LedgerDate.today() {
             date = now
-        } else if let parsed = LedgerDate.parse(recordedOn) {
-            date = parsed.addingTimeInterval(12 * 3_600)
         } else {
-            throw HealthWeightAuthError.failed("体重记录日期无效（" + recordedOn + "），请重新选择日期。")
+            // isValidDate 已确保可解析（含「日历上不存在」的日期，如 2 月 30 日）；?? now 只是防御性兜底
+            date = LedgerDate.parse(recordedOn)?.addingTimeInterval(12 * 3_600) ?? now
         }
         // 同步版本号严格单调：上次版本 +1 与当前毫秒取大者，同毫秒连写也不会版本回退导致覆盖去重失效
         let lastVersion = UserDefaults.standard.integer(forKey: syncVersionDefaultsKey)
@@ -226,7 +232,8 @@ enum HealthWeightService {
     /// 删除本 App 在指定日期写入 Apple 健康的体重样本（不触碰其它来源样本；无权限或失败静默忽略）。
     /// 按 syncIdentifier 匹配：只删本 App 打过标记的样本，同日其它来源（手环 / 健康App手动）记录不受影响
     @MainActor static func deleteWeight(recordedOn: String) async {
-        guard let store = sharedStore(),
+        guard LedgerDate.isValidDate(recordedOn),
+              let store = sharedStore(),
               let bodyMass = makeBodyMassType(),
               let dayStart = LedgerDate.parse(recordedOn) else { return }
         guard store.authorizationStatus(for: bodyMass) == .sharingAuthorized else { return }
@@ -245,9 +252,13 @@ enum HealthWeightService {
         try? await store.delete(matches)
     }
 
-    /// 供同日覆盖去重使用的稳定同步标识（纯函数，便于测试）
-    nonisolated static func syncIdentifier(for recordedOn: String) -> String {
-        "familybills.weight." + recordedOn
+    /// 供同日覆盖去重使用的稳定同步标识（纯函数，便于测试）。
+    /// scopeTag 可选（多账号 / 多家庭区分用；缺省与旧数据完全一致，已有样本不受影响）
+    nonisolated static func syncIdentifier(for recordedOn: String, scopeTag: String? = nil) -> String {
+        if let scopeTag, !scopeTag.isEmpty {
+            return "familybills.weight." + scopeTag + "." + recordedOn
+        }
+        return "familybills.weight." + recordedOn
     }
 
     // MARK: - 导入规划（纯函数，便于单元测试）

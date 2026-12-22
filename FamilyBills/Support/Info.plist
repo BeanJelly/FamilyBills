@@ -45,6 +45,9 @@
 	<!-- 记账时拍照识别小票 / 账单截图 -->
 	<key>NSCameraUsageDescription</key>
 	<string>用于拍摄账单或小票截图，识别后帮你填好记账表单。</string>
+	<!-- 分享年度账单图片时保存到相册（只写不读） -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于在分享年度账单图片时将图片保存到相册。</string>
 	<!-- 可选的「面容 ID 解锁」应用锁 -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于以面容 ID 快速解锁账本，保护家庭财务隐私。</string>
