@@ -10,9 +10,10 @@
 注意：编译失败时，被跳过的发布任务也会打印「没有任何步骤执行」——那不是没抢到 runner。
 没抢到 runner 的表现是某个任务（build 或 UI screenshots，运行 #69 / #73 / #75 各遇到过一次）自己
 cancelled、排队约 15 分钟、没有任何步骤，其余任务照常完成，代码没问题。
-UI screenshots 遇到这种情况时，「Retry screenshots」工作流会在整轮运行结束后自动重跑它（最多 2 次）——
-所以本脚本打印 failure 之后，运行可能过一两分钟又回到 in_progress，再跑一次本脚本确认；
-build 任务自己没抢到 runner 时仍要手动处理（Actions 页面点 Re-run，或推一个改到非忽略文件的提交）。
+遇到这种情况时，「Retry when no runner」工作流会在整轮运行结束后自动重跑那个任务（编译任务、截图任务
+都管，最多 2 次）——所以本脚本打印 failure 之后，运行可能过一两分钟又回到 in_progress，再跑一次本脚本确认。
+只认「Build IPA」这一个工作流的运行：同一个提交还会触发「Retry when no runner」，别把它自己的 success
+当成了构建成功。
 空提交（--allow-empty）不会触发带 paths-ignore 的 push 工作流，重触发请改任意非忽略文件。"""
 import json
 import sys
@@ -20,6 +21,7 @@ import time
 import urllib.request
 
 REPO = "BeanJelly/FamilyBills"
+WORKFLOW = "Build IPA"  # 同一个提交还会触发别的工作流（Retry when no runner），只盯这一个
 LIMIT_SECONDS = int(float(sys.argv[2]) * 60) if len(sys.argv) > 2 else 9 * 60
 INTERVAL = 180
 if hasattr(sys.stdout, "buffer"):
@@ -50,7 +52,10 @@ def summary(run_id):
                 if step.get("conclusion") not in ("skipped", None) or step.get("status") == "in_progress":
                     say(f"  {step['name']}：{step.get('status')} / {step.get('conclusion')}")
             if not job.get("steps"):
-                say("  （没有任何步骤执行——多半是没抢到 runner，重新触发即可）")
+                if job.get("conclusion") == "skipped":
+                    say("  （被跳过：它依赖的任务失败或被取消了）")
+                else:
+                    say("  （没有任何步骤执行——没抢到 runner；自动重试工作流会在一两分钟后重跑它，最多 2 次）")
             if job.get("conclusion") not in ("success", "skipped", None):
                 failed_jobs.append(job)
         # 失败任务的注释逐个取（不只取排在最前面的那个）：真正的报错往往在编译任务里，
@@ -82,7 +87,8 @@ query_failures = 0
 while True:
     try:
         runs = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=8")
-        match = next((r for r in runs.get("workflow_runs") or [] if (r.get("head_sha") or "").startswith(sha)), None)
+        match = next((r for r in runs.get("workflow_runs") or []
+                      if (r.get("head_sha") or "").startswith(sha) and r.get("name") == WORKFLOW), None)
         query_failures = 0
     except Exception as exc:  # noqa: BLE001
         # 匿名 API 偶发的限流 / 网络抖动：短暂重试两次再放弃，别一击就退
@@ -115,6 +121,6 @@ while match.get("status") != "completed":
         say(f"查询失败：{exc}；等几分钟再查")
         nap(300)
 
-say(f"最终结果：{match.get('status')} / {match.get('conclusion')}")
+say(f"最终结果：{match.get('status')} / {match.get('conclusion')}（{match.get('name')}，第 {match.get('run_attempt')} 次尝试）")
 summary(run_id)
 sys.exit(0 if match.get("conclusion") == "success" else 1)

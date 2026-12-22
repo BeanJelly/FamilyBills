@@ -33,8 +33,8 @@ on:
   # 排错提示：如果某次运行的 job「cancelled、steps 全空、持续约 15 分钟」，不是编译问题——
   # 是 xcode-27 托管 runner 池抢不到机器（check-run 注释：The job was not acquired by Runner
   # of type hosted even after multiple attempts）。在 Actions 页面点 Re-run 或手动 Run workflow 即可。
-  #   截图任务（UI screenshots）遇到这种情况时不用手动处理：retry-screenshots.yml 会在整轮运行
-  #   结束后自动重跑它（最多 2 次）；build 任务自己没抢到机器时仍然要手动点。
+  #   遇到这种情况不用手动处理：retry-no-runner.yml 会在整轮运行结束后自动重跑那个任务
+  #   （编译任务、截图任务都管，最多 2 次），已经成功的任务不会重跑，也不会多发版本。
 
 # 工作流整体只给读权限；bump-version（把版本号递增提交推回 main）、ci-log（推失败日志）、
 # release（发布 .ipa）、screenshots（推截图到 ci-screens）四个 job 各自提权到 contents: write。
