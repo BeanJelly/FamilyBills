@@ -116,7 +116,7 @@ extension EntryEditorModel {
             if (error as? APIError)?.isCancelled == true { return }
             // 离线写队列：新增转账遇网络失败 → 暂存重放（requestId 幂等；编辑不进队列）。
             // 作用域快照（服务器 + 家庭）随项落盘：换号 / 换服务器后不重放别的作用域的账
-            if editing == nil, (error as? APIError)?.isNetworkError == true, let bodyData {
+            if editing == nil, (error as? APIError)?.isNetworkError == true {
                 let scope = app.offlineQueueScope
                 do {
                     try app.offlineQueue.enqueue(QueuedWrite(

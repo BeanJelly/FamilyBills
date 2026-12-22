@@ -412,7 +412,7 @@ enum RecurringMath {
     /// 不再出现「下期扣款日顺延到下月 1/2 号、财务日历却整月不显示」的打架行为
     private static func clampedDay(_ day: Int, year: Int, month: Int) -> Int {
         let normalized = normalizedMonth(year: year, month: month)
-        return min(max(day, 1), daysInMonth(year: normalized.year, month: normalized.month))
+        return min(max(day, 1), LedgerDate.daysInMonth(year: normalized.year, month: normalized.month))
     }
 
     /// 年月归一化：month 越出 1…12 时进退位到相邻年份（shiftPeriod 的 month + periods 会越界）

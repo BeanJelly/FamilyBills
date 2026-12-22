@@ -122,9 +122,9 @@ enum ImageCompression {
 
     /// 透明图转 JPEG 前铺白底：JPEG 不带 alpha，透明区域默认编码成黑色
     private static func flattenedOnWhite(_ image: CGImage) -> CGImage? {
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpace(name: CGColorSpace.genericRGB) else {
-            return nil
-        }
+        // sRGB 拿不到时退到设备 RGB（CGColorSpaceCreateDeviceRGB 恒成功，返回非可选）；
+        // genericRGB 在 iOS 的 Swift 里不可用
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,
             width: image.width,

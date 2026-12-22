@@ -189,10 +189,10 @@ struct ChatBubbleShape: InsettableShape {
 @MainActor private struct ChatTimeRevealLabel: View {
     let item: ChatMessageRowItem
     let state: ChatTimeRevealState
-    let liveOffset: Binding<CGFloat>
+    let liveOffset: CGFloat
 
     private var offset: CGFloat {
-        max(0, max(liveOffset.wrappedValue, state.offset))
+        max(0, max(liveOffset, state.offset))
     }
 
     var body: some View {
@@ -220,8 +220,8 @@ struct ChatBubbleShape: InsettableShape {
     let isFirstUnread: Bool
     /// 左滑露出时刻的共享状态（读写都只在最小子视图内）
     let timeReveal: ChatTimeRevealState
-    /// 左滑拖动中的实时宽度（列表层 @GestureState 经 Binding 传入；拖动取消自动归零）
-    let liveRevealOffset: Binding<CGFloat>
+    /// 左滑拖动中的实时宽度（列表层 @GestureState 的当前值传入；拖动取消自动归零）
+    let liveRevealOffset: CGFloat
     let groupedWithNext: Bool
     /// 当前用户 id（附件缓存 key；列表层传入标量，行内不读全局）
     let userId: Int

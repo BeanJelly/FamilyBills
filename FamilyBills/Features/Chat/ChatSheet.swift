@@ -233,7 +233,7 @@ private struct ChatScrollCloseness: Equatable {
                             isDelivered: mine && item.message.seq == receipts.delivered,
                             isFirstUnread: chat.firstUnread == item.message.seq,
                             timeReveal: timeReveal,
-                            liveRevealOffset: $revealDrag,
+                            liveRevealOffset: revealDrag,
                             groupedWithNext: item.isGroupedWithNext && !breaksNext,
                             userId: chat.userId ?? 0,
                             loadContent: loadAttachmentContent,

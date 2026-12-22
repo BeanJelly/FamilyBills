@@ -32,9 +32,12 @@ enum LedgerDate {
 
     /// "2026/11/16 09:12:33" 样式（zh_CN 公历），静态持有避免每次调用重建 FormatStyle；
     /// 日历同样钉死公历：设备地区是佛历 / 伊斯兰历时 zh_CN locale 的默认日历也会跟着走
-    private static let timestampStyle = Date.FormatStyle(date: .abbreviated, time: .standard,
-                                                         locale: Locale(identifier: "zh_CN"))
-        .calendar(localCalendar)
+    private static let timestampStyle: Date.FormatStyle = {
+        var style = Date.FormatStyle(date: .abbreviated, time: .standard,
+                                     locale: Locale(identifier: "zh_CN"))
+        style.calendar = localCalendar
+        return style
+    }()
 
     private static func two(_ number: Int) -> String {
         number >= 10 ? String(number) : "0" + String(number)
@@ -361,8 +364,9 @@ enum LedgerDate {
         return (year, month, day)
     }
 
-    /// 公历该月天数（month 须在 1…12；纯整数运算，不走 Calendar）
-    private static func daysInMonth(year: Int, month: Int) -> Int {
+    /// 公历该月天数（month 须在 1…12；纯整数运算，不走 Calendar）。
+    /// internal：RecurringMath.clampedDay 跨文件复用同一口径
+    static func daysInMonth(year: Int, month: Int) -> Int {
         switch month {
         case 1, 3, 5, 7, 8, 10, 12: return 31
         case 4, 6, 9, 11: return 30
