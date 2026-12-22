@@ -189,6 +189,48 @@ def main() -> int:
     for r in reports:
         if not any(want in r for want in EXPECTED):
             fails.append(f"多报了：{r}")
+
+    # ---- ct_index：可失败构造器（init?( / init!(）与跨文件 private 同名类型（2026-12-22 整改）----
+    def mini_index(*files):
+        srcs = {}
+        for path, text in files:
+            toks = lex(text)
+            srcs[path] = (toks, match_brackets(toks))
+        return Index(srcs)
+
+    box_idx = mini_index(("A/Box.swift", "struct Box {\n    init?(id: Int) {}\n    init!(raw: String) {}\n"
+                                  "    init(a: Int, b: Int = 1) {}\n}\n"))
+    got = sorted(tuple(f.labels) for f in box_idx.types["Box"].inits)
+    if got != [("a", "b"), ("id",), ("raw",)]:
+        fails.append(f"init?( / init!( 没有被索引进构造器列表：{got}")
+
+    priv_idx = mini_index(("PRIV/A.swift", "private struct Mock { let a: Int }\n"),
+                          ("PRIV/B.swift", "private struct Mock { let b: String }\n"))
+    for path, member in (("PRIV/A.swift", "a"), ("PRIV/B.swift", "b")):
+        info = priv_idx.privates.get(path, {}).get("Mock")
+        if info is None or member not in info.props:
+            fails.append(f"{path} 的 private Mock 没有进 per-file 私有索引")
+
+    # 端到端：B 文件里的 Mock(b:) 必须对到 B 自己的 Mock（修复前会撞到 A 文件的同名 private 桩）
+    for path, probe_src, good_label, bad_member in (
+            ("PRIV/A.swift", "private struct Mock { let a: Int }\n"
+                             "func useA() {\n    let m = Mock(a: 1)\n    let x = m.a\n    let y = m.b\n    _ = [x, y]\n}\n",
+             "a", "b"),
+            ("PRIV/B.swift", 'private struct Mock { let b: String }\n'
+                             'func useB() {\n    let m = Mock(b: "s")\n    let y = m.b\n    let x = m.a\n    _ = [x, y]\n}\n',
+             "b", "a")):
+        toks = lex(probe_src)
+        mtch = match_brackets(toks)
+        probe_index = Index({path: (toks, mtch)})
+        probe_walker = Walker(probe_index)
+        probe_walker.run_file(path, toks, mtch, probe_index.consts)
+        found = [r for r in probe_walker.reports if r.startswith("[TYPES]")]
+        want = [f"没有成员 '{bad_member}'"]
+        if not any(w in r for r in found for w in want):
+            fails.append(f"{path}：没报出 {want}（实际：{found}）")
+        if any(good_label in r for r in found):
+            fails.append(f"{path}：本文件自己的 Mock 成员 '{good_label}' 被误报（实际：{found}）")
+
     for f in fails:
         print("FAIL", f)
     print(f"check_types 自测：探针 {len(EXPECTED)} 个预期问题，实际报出 {len(reports)} 条，失败 {len(fails)} 项")

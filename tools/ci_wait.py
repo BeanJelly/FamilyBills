@@ -33,11 +33,12 @@ def say(text):
 
 def summary(run_id):
     try:
-        jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=20")
+        jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
         job_list = jobs.get("jobs") or []
         if not job_list:
             say("（没有查到任何任务）")
             return
+        failed_jobs = []
         for job in job_list:
             say(f"任务 {job['name']}：{job.get('conclusion')}（{job.get('started_at')} → {job.get('completed_at')}）")
             for step in job.get("steps") or []:
@@ -45,9 +46,18 @@ def summary(run_id):
                     say(f"  {step['name']}：{step.get('status')} / {step.get('conclusion')}")
             if not job.get("steps"):
                 say("  （没有任何步骤执行——多半是没抢到 runner，重新触发即可）")
-        annotations = get(f"https://api.github.com/repos/{REPO}/check-runs/{job_list[0]['id']}/annotations")
-        for item in annotations:
-            say(f"注释 [{item['annotation_level']}] {item['message'][:200]}")
+            if job.get("conclusion") not in ("success", "skipped", None):
+                failed_jobs.append(job)
+        # 失败任务的注释逐个取（不只取排在最前面的那个）：真正的报错往往在编译任务里，
+        # 截图 / 发布任务排在它后面却各自有自己的注释
+        for job in failed_jobs:
+            try:
+                annotations = get(f"https://api.github.com/repos/{REPO}/check-runs/{job['id']}/annotations")
+            except Exception as exc:  # noqa: BLE001
+                say(f"（读取任务 {job['name']} 的注释失败：{exc}）")
+                continue
+            for item in annotations:
+                say(f"注释 [{item['annotation_level']}] {item['message'][:200]}")
     except Exception as exc:  # noqa: BLE001
         say(f"（读取明细失败：{exc}）")
 
@@ -63,13 +73,21 @@ if len(sys.argv) < 2:
 sha = sys.argv[1]
 started = time.time()
 run_id = None
+query_failures = 0
 while True:
     try:
         runs = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=8")
         match = next((r for r in runs.get("workflow_runs") or [] if (r.get("head_sha") or "").startswith(sha)), None)
+        query_failures = 0
     except Exception as exc:  # noqa: BLE001
-        say(f"查询失败：{exc}")
-        sys.exit(1)
+        # 匿名 API 偶发的限流 / 网络抖动：短暂重试两次再放弃，别一击就退
+        query_failures += 1
+        if query_failures >= 3 or time.time() - started > LIMIT_SECONDS:
+            say(f"查询失败（第 {query_failures} 次）：{exc}")
+            sys.exit(1)
+        say(f"查询失败（第 {query_failures} 次，稍后重试）：{exc}")
+        nap(30)
+        continue
     if match is not None:
         run_id = match["id"]
         break

@@ -66,19 +66,24 @@ with zipfile.ZipFile(io.BytesIO(blob)) as zf:
     magic = head[:4]
     fat = magic == b"\xCA\xFE\xBA\xBE"
     if fat:
-        # Fat（通用）二进制：文件头后是 NArch 条目，第一个 slice 的 cputype 在偏移 16
-        cputype = struct.unpack("<I", head[16:20])[0]
-        cpusubtype = struct.unpack("<I", head[20:24])[0]
+        # Fat（通用）二进制是大端（0xCAFEBABE 按大端读）：magic + nfat_arch 各 4 字节，
+        # 第一个 arch 条目从偏移 8 开始（cputype 8:12、cpusubtype 12:16）
+        cputype = struct.unpack(">I", head[8:12])[0]
+        cpusubtype = struct.unpack(">I", head[12:16])[0]
     else:
         cputype = struct.unpack("<I", head[4:8])[0]
         cpusubtype = struct.unpack("<I", head[8:12])[0]
     arch = {0x0100000C: "arm64", 0x01000007: "x86_64", 0x0200000C: "arm64_32"}.get(cputype, hex(cputype))
     out(f"  可执行文件：{exe} | 架构 {arch}（fat={fat}）| {exe_size} bytes")
-    # 真机签名目录与开发期塞进去的描述文件要分开看：正式发布包应只有 _CodeSignature，没有 mobileprovision
+    # 真机签名目录与开发期塞进去的描述文件要分开看：CI 是 ad-hoc 签名（带 HealthKit entitlement 打包），
+    # _CodeSignature 应为 True；embedded.mobileprovision 是开发期描述文件，正式包应为 False
     codesig = any("_CodeSignature/" in n for n in names)
     provision = any(n.endswith("embedded.mobileprovision") for n in names)
-    out(f"  含 _CodeSignature = {codesig} | 含 embedded.mobileprovision = {provision}（无签名包两者都应为 False）")
+    out(f"  含 _CodeSignature = {codesig}（ad-hoc 签名应为 True）| "
+        f"含 embedded.mobileprovision = {provision}（应为 False）")
 bundles = sorted({n.split('.bundle/')[0].split('.appex/')[0].split('/')[-1] for n in names if n.endswith(('.bundle/', '.appex/', '.framework/'))})
 out(f"  内含 bundle / framework：{bundles if bundles else '无'}")
-assets = sorted({n.split('/')[2] for n in names if n.startswith('Payload/FamilyBills.app/') and len(n.split('/')) > 3})
+# .app 顶层条目：Info.plist / 可执行文件这些恰好 3 段（>3 会把整个顶层漏掉，只剩二级目录）
+assets = sorted({n.split('/')[2] for n in names
+                 if n.startswith('Payload/FamilyBills.app/') and len(n.split('/')) >= 3})
 out(f"  .app 内顶层条目：{assets}")

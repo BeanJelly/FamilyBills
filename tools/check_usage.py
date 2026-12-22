@@ -125,7 +125,8 @@ class TypeIndex:
                 brace = code.find("{", m.end() - 1)
                 t = self.types.get(name)
                 if t is None:
-                    t = {"kind": m.group(1).split()[-1], "blocks": [], "main": None, "indent": ""}
+                    t = {"kind": m.group(1).split()[-1], "blocks": [], "ext_blocks": [],
+                         "main": None, "indent": ""}
                     self.types[name] = t
                 block = block_at(code, brace)
                 t["blocks"].append(block)
@@ -137,16 +138,18 @@ class TypeIndex:
                 brace = code.find("{", m.end() - 1)
                 t = self.types.get(name)
                 if t is None:
-                    t = {"kind": "extension", "blocks": [], "main": None, "indent": ""}
+                    t = {"kind": "extension", "blocks": [], "ext_blocks": [],
+                         "main": None, "indent": ""}
                     self.types[name] = t
-                t["blocks"].append(block_at(code, brace))
+                # extension 里的声明单独放：extension 的 init 不 suppress 类型体的 memberwise init
+                t["ext_blocks"].append(block_at(code, brace))
 
     def members(self, type_name: str):
         t = self.types.get(type_name)
         if t is None:
             return None
         names = set()
-        for block in t["blocks"]:
+        for block in t["blocks"] + t.get("ext_blocks", []):
             for mm in re.finditer(r"\b(?:func|var|let)\s+([A-Za-z_]\w*)", block):
                 names.add(mm.group(1))
             for mm in re.finditer(r"\bcase\s+([^\n{]+)", block):

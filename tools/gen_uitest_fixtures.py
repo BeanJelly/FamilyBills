@@ -11,9 +11,16 @@
 """
 from __future__ import annotations
 
+import base64
+import datetime
+import json
 import os
+import random
 import re
+import struct
 import sys
+import zlib
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -96,6 +103,30 @@ def skip_static(tokens, index):
     return False
 
 
+def _skip_string(src: str, i: int) -> int:
+    """src[i] 起若是字符串字面量（普通 / \"\"\"三引号 / #\"…\"#原始串），返回结束定界符之后的位置；不是则原样返回 i。"""
+    n = len(src)
+    hashes = 0
+    j = i
+    while j < n and src[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or src[j] != '"':
+        return i
+    if src.startswith('"""', j):
+        closing, j = '"""' + "#" * hashes, j + 3
+    else:
+        closing, j = '"' + "#" * hashes, j + 1
+    while j < n:
+        if hashes == 0 and src[j] == "\\":
+            j += 2  # 普通串里的 \" 不会结束字符串；原始串里反斜杠没有转义力
+            continue
+        if src.startswith(closing, j):
+            return j + len(closing)
+        j += 1
+    return n
+
+
 def brace_body(src: str, open_at: int) -> str:
     """src[open_at] 是 '{'：返回花括号内的正文（跳过字符串与注释里的括号）。"""
     depth, i, n = 0, open_at, len(src)
@@ -109,12 +140,11 @@ def brace_body(src: str, open_at: int) -> str:
             i = n if i < 0 else i + 2
             continue
         c = src[i]
-        if c == '"':
-            i += 1
-            while i < n and src[i] != '"':
-                i += 2 if src[i] == "\\" else 1
-            i += 1
-            continue
+        if c == '"' or c == "#":
+            nxt = _skip_string(src, i)
+            if nxt != i:
+                i = nxt
+                continue
         if c == "{":
             depth += 1
         elif c == "}":
@@ -170,11 +200,24 @@ def collect():
                     close = match[k]
                     walk(k + 1, close, full + ".")
                     if kind == "enum":
-                        # 词法分析不保留字符串内容，case 与原始值直接从源码正文里读
-                        open_at = src.index("{", src.index("enum " + tokens[j].text))
-                        body_src = brace_body(src, open_at)
-                        info.cases = [(case, raw if raw != "" else None)
-                                      for case, raw in re.findall(r"case\s+(\w+)(?:\s*=\s*\"([^\"]*)\")?", body_src)]
+                        # 词法分析不保留字符串内容，case 与原始值直接从源码正文里读。
+                        # 按行号定位这个 enum 的正文：enum 名可能出现在更早的注释或别的同名声明里，
+                        # src.index("enum " + name) 会命中第一个出现处（嵌套同名类型时必错）
+                        open_at = None
+                        for em in re.finditer(r"\benum\s+" + re.escape(tokens[j].text) + r"\b", src):
+                            if src.count("\n", 0, em.start()) + 1 == t.line:
+                                open_at = src.index("{", em.end())
+                                break
+                        if open_at is not None:
+                            body_src = brace_body(src, open_at)
+                            # case a, b = "y" 这类逗号分隔的多个 case 逐段取；关联值 case 只取名字
+                            info.cases = []
+                            for cm in re.finditer(r"\bcase\s+([^\n]+)", body_src):
+                                for part in cm.group(1).split(","):
+                                    pm = re.match(
+                                        r"\s*(?:indirect\s+)?([A-Za-z_]\w*)\s*(?:=\s*\"([^\"]*)\")?", part)
+                                    if pm:
+                                        info.cases.append((pm.group(1), pm.group(2) or None))
                         i = close + 1
                         continue
                     m = k + 1
@@ -211,7 +254,15 @@ def collect():
                                         q += 1
                                     default = " ".join(x.text for x in tokens[p + 1:q])
                                 nxt = tokens[p].text if p < close else ""
-                                if ftype and nxt != "{":
+                                # 紧跟 { 只有以 didSet / willSet 开头才是带观察器的存储属性；
+                                # 真计算属性不进 JSON，跳过
+                                observed = False
+                                if nxt == "{":
+                                    k = p + 1
+                                    while k < close and tokens[k].kind == "nl":
+                                        k += 1
+                                    observed = k < close and tokens[k].text in ("didSet", "willSet")
+                                if ftype and (nxt != "{" or observed):
                                     info.fields.append(Field(fname, ftype, default))
                                 elif not ftype and default is not None:
                                     info.fields.append(Field(fname, "", default))
@@ -228,15 +279,10 @@ def collect():
     return types
 
 
-import base64
-import datetime
-import json
-import random
-import struct
-import zlib
-
 SKIP = object()
-TODAY = datetime.date.today()
+# --today=YYYY-MM-DD：用指定「今天」生成（验证月初 / 月末等边界日期），缺省用真实今天
+_today_arg = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--today=")), None)
+TODAY = datetime.date.fromisoformat(_today_arg) if _today_arg else datetime.date.today()
 YEAR, MONTH = TODAY.year, TODAY.month
 rng = random.Random(20261211)
 
@@ -284,7 +330,9 @@ def dstr(d):
 
 
 def money(x):
-    return f"{x:.2f}"
+    """Decimal 半 Up 舍入到分：二进制浮点直接 f"{x:.2f}" 是银行家舍入（0.125 → "0.12"），
+    金额统一先转十进制再舍入。"""
+    return str(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def month_first(offset):
@@ -396,7 +444,8 @@ def month_entries(offset):
         if expense_pool:
             src = rng.choice(expense_pool)
             reimburse_day = min(first + datetime.timedelta(days=20), last)
-            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], 320.5, MEMBERS[1], ACCOUNTS[1],
+            # 报销金额 = 来源账目金额：冲减不会超过来源所在分类 / 成员的毛额，净额恒非负
+            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], float(src["amount"]), MEMBERS[1], ACCOUNTS[1],
                                     "出差报销到账", kind="REIMBURSEMENT", source_id=src["id"]))
     items.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
     _month_cache[offset] = items
@@ -453,7 +502,16 @@ def by_member(items):
                                              "income": 0.0, "expense": 0.0})
         row["income" if e["type"] == "INCOME" else "expense"] += float(e["amount"])
     return [{"memberId": r["memberId"], "nickname": r["nickname"], "income": money(r["income"]),
-             "expense": money(r["expense"])} for r in out.values()]
+             "expense": money(r["expense"])}
+            for r in sorted(out.values(), key=lambda r: r["memberId"])]
+
+
+def member_counts(items):
+    """成员 → 笔数（年报成员行用；金额部分走 by_member）"""
+    counts = {}
+    for e in items:
+        counts[e["memberId"]] = counts.get(e["memberId"], 0) + 1
+    return counts
 
 
 def month_offset_of(y, m):
@@ -474,15 +532,36 @@ def months_table(field_names):
     return rows
 
 
+def net_reductions(items):
+    """REFUND / REIMBURSEMENT 按「来源账目」归回冲减：(按分类, 按成员, 按对象, 总额)。
+    报销金额 = 来源金额、退款 = 0.6 × 来源金额，都小于来源所在桶的毛额，净额不会为负；
+    各桶毛额 − 冲减之和恒等于 summary 的 netExpense。"""
+    sources = {e["id"]: e for e in items if e["type"] == "EXPENSE"}
+    by_cat, by_member, by_benef = {}, {}, {}
+    total = 0.0
+    for e in items:
+        if e["businessKind"] not in ("REFUND", "REIMBURSEMENT"):
+            continue
+        src = sources.get(e["sourceEntryId"])
+        if src is None:
+            continue
+        amount = float(e["amount"])
+        by_cat[src["categoryId"]] = by_cat.get(src["categoryId"], 0.0) + amount
+        by_member[src["memberId"]] = by_member.get(src["memberId"], 0.0) + amount
+        bkey = src["beneficiary"] or "HOME"
+        by_benef[bkey] = by_benef.get(bkey, 0.0) + amount
+        total += amount
+    return by_cat, by_member, by_benef, total
+
+
 def statistics(items, year=YEAR, month=MONTH):
     totals = totals_of(items)
     refund = float(totals["refundIncome"])
     reimburse = sum(float(e["amount"]) for e in items if e["businessKind"] == "REIMBURSEMENT")
     gross = float(totals["expense"])
+    net_expense = gross - refund - reimburse
     cat_rows = by_category(items)
-    consumption_categories = [
-        {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
-         "gross": r["amount"], "net": money(max(float(r["amount"]) - 20, 0))} for r in cat_rows]
+    red_by_cat, red_by_member, red_by_benef, red_total = net_reductions(items)
     member_rows = by_member(items)
     beneficiaries = {}
     for e in items:
@@ -490,6 +569,19 @@ def statistics(items, year=YEAR, month=MONTH):
             continue
         key = e["beneficiary"] or "HOME"
         beneficiaries[key] = beneficiaries.get(key, 0.0) + float(e["amount"])
+    # 各桶净额 = 毛额 − 该桶真实冲减：合计与 summary.netExpense 严格相等
+    consumption_categories = [
+        {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
+         "gross": r["amount"],
+         "net": money(float(r["amount"]) - red_by_cat.get(r["categoryId"], 0.0))} for r in cat_rows]
+    consumption_months = []
+    for row in months_table(("expense", "income")):
+        month_offset = max(row["month"] - MONTH, -11)
+        month_items = month_entries(month_offset) if row["month"] <= MONTH else []
+        month_gross = float(totals_of(month_items)["expense"]) if month_items else 0.0
+        month_red = net_reductions(month_items)[3] if month_items else 0.0
+        consumption_months.append({"month": row["month"], "gross": money(month_gross),
+                                   "reduction": money(month_red), "net": money(month_gross - month_red)})
     return {
         "year": year, "month": month, "totals": totals,
         "categories": [{"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
@@ -500,18 +592,17 @@ def statistics(items, year=YEAR, month=MONTH):
         "consumption": {
             "summary": {
                 "grossExpense": money(gross), "refundReduction": money(refund),
-                "reimbursementReduction": money(reimburse), "netExpense": money(gross - refund - reimburse),
+                "reimbursementReduction": money(reimburse), "netExpense": money(net_expense),
                 "ordinaryIncome": totals["ordinaryIncome"],
-                "surplus": money(float(totals["ordinaryIncome"]) - (gross - refund - reimburse)),
+                "surplus": money(float(totals["ordinaryIncome"]) - net_expense),
             },
             "categories": consumption_categories,
             "members": [{"memberId": r["memberId"], "nickname": r["nickname"], "gross": r["expense"],
-                         "net": money(max(float(r["expense"]) - 10, 0))} for r in member_rows],
-            "beneficiaries": [{"key": k, "gross": money(v), "net": money(max(v - 5, 0))} for k, v in beneficiaries.items()],
-            "months": [
-                {"month": row["month"], "gross": row["expense"],
-                 "reduction": money(min(float(row["expense"]) * 0.02, 40)), "net": money(max(float(row["expense"]) * 0.98 - 40, 0))}
-                for row in months_table(("expense", "income"))],
+                         "net": money(float(r["expense"]) - red_by_member.get(r["memberId"], 0.0))}
+                        for r in member_rows],
+            "beneficiaries": [{"key": k, "gross": money(v),
+                               "net": money(v - red_by_benef.get(k, 0.0))} for k, v in beneficiaries.items()],
+            "months": consumption_months,
         },
         "startDate": None, "endDate": None,
     }
@@ -526,16 +617,26 @@ def features():
     }
 
 
+def net_expense_of(items):
+    """(净支出, 支出笔数)：毛支出 − 退款 − 报销（列表行与详情快照共用，两处数字必须一致）"""
+    t = totals_of(items)
+    gross = float(t["expense"])
+    refund = float(t["refundIncome"])
+    reimburse = sum(float(e["amount"]) for e in items if e["businessKind"] == "REIMBURSEMENT")
+    count = sum(1 for e in items if e["type"] == "EXPENSE")
+    return money(gross - refund - reimburse), count
+
+
 def statement_rows():
-    prev = month_entries(-1)
-    prev2 = month_entries(-2)
-    t1, t2 = totals_of(prev), totals_of(prev2)
+    prev, prev2 = month_entries(-1), month_entries(-2)
+    net1, count1 = net_expense_of(prev)
+    net2, count2 = net_expense_of(prev2)
     return [
         {"id": 41, "yearMonth": dstr(month_first(-1))[:7], "version": 2, "status": "OPEN",
-         "netExpense": t1["expense"], "expenseCount": t1["count"], "generatedAt": iso(month_last(-1), 4, 35),
+         "netExpense": net1, "expenseCount": count1, "generatedAt": iso(month_last(-1), 4, 35),
          "closedAt": None, "confirmedCount": 0, "memberCount": 2},
         {"id": 40, "yearMonth": dstr(month_first(-2))[:7], "version": 3, "status": "CLOSED",
-         "netExpense": t2["expense"], "expenseCount": t2["count"], "generatedAt": iso(month_last(-2), 4, 35),
+         "netExpense": net2, "expenseCount": count2, "generatedAt": iso(month_last(-2), 4, 35),
          "closedAt": iso(month_first(-1), 21, 12), "confirmedCount": 2, "memberCount": 2},
     ]
 
@@ -547,15 +648,16 @@ def statement_detail():
     refund = float(t["refundIncome"])
     reimburse = sum(float(e["amount"]) for e in prev if e["businessKind"] == "REIMBURSEMENT")
     gross = float(t["expense"])
+    net, count = net_expense_of(prev)
     return {
         "row": statement_rows()[0],
         "snapshot": {
             "month": dstr(month_first(-1))[:7], "familySize": 2,
             "totals": {
                 "grossExpense": money(gross), "refundReduction": money(refund),
-                "reimbursementReduction": money(reimburse), "netExpense": money(gross - refund - reimburse),
+                "reimbursementReduction": money(reimburse), "netExpense": net,
                 "income": t["income"], "surplus": money(float(t["income"]) - (gross - refund - reimburse)),
-                "expenseCount": sum(1 for e in prev if e["type"] == "EXPENSE"),
+                "expenseCount": count,
             },
             "categories": [{"name": r["name"], "amount": r["amount"]} for r in cat_rows],
             "members": [{"memberId": r["memberId"], "nickname": r["nickname"], "income": r["income"], "expense": r["expense"]}
@@ -630,37 +732,52 @@ def heatmap():
 
 def fund_flow():
     cur = month_entries(0)
-    cat_rows = by_category(cur)[:5]
-    links = [
-        {"source": "工资", "target": "招商银行", "value": "23500.00"},
-        {"source": "工资", "target": "微信钱包", "value": "8600.00"},
-        {"source": "招商银行", "target": "微信钱包", "value": "2000.00"},
-        {"source": "招商银行", "target": "支付宝", "value": "1500.00"},
-    ]
-    for i, r in enumerate(cat_rows):
-        links.append({"source": ["招商银行", "微信钱包", "支付宝"][i % 3], "target": r["name"], "value": r["amount"]})
+    t = totals_of(cur)
+    cat_rows = by_category(cur)
+    # 收入链接按真实账目按「分类 → 到账账户」聚合，合计 = totalIncome
+    income_links = {}
+    for e in cur:
+        if e["type"] != "INCOME":
+            continue
+        key = (e["categoryName"], e["accountName"])
+        income_links[key] = income_links.get(key, 0.0) + float(e["amount"])
+    links = [{"source": cname, "target": aname, "value": money(value)}
+             for (cname, aname), value in sorted(income_links.items(), key=lambda kv: -kv[1])]
+    # 支出链接把全部分类列上（合计 = totalExpense），另加两条账户间互转示意
+    for r in cat_rows:
+        links.append({"source": "招商银行", "target": r["name"], "value": r["amount"]})
+    links.append({"source": "招商银行", "target": "微信钱包", "value": "2000.00"})
+    links.append({"source": "招商银行", "target": "支付宝", "value": "1500.00"})
     return {
-        "incomeNodes": ["工资"], "accountNodes": ["招商银行", "微信钱包", "支付宝"],
+        "incomeNodes": sorted({cname for cname, _ in income_links}),
+        "accountNodes": ["招商银行", "微信钱包", "支付宝"],
         "expenseNodes": [r["name"] for r in cat_rows], "links": links,
-        "totalIncome": "32100.00", "totalExpense": totals_of(cur)["expense"],
+        "totalIncome": t["income"], "totalExpense": t["expense"],
     }
 
 
 def year_compare():
-    rows = by_category(month_entries(0))[:6]
+    year_items = [e for k in range(0, MONTH) for e in month_entries(-k)]
+    rows = by_category(year_items)[:6]
+    months = [{"month": m, "thisYear": months_table(("expense", "income"))[m - 1]["expense"],
+               "lastYear": money(rng.uniform(8000, 17000))} for m in range(1, MONTH + 1)]
     return {
-        "year": YEAR, "thisTotal": "18690.25", "lastTotal": "20120.80",
+        "year": YEAR,
+        "thisTotal": money(sum(float(row["thisYear"]) for row in months)),
+        "lastTotal": money(sum(float(row["lastYear"]) for row in months)),
         "categories": [
             {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
              "thisYear": r["amount"], "lastYear": money(float(r["amount"]) * rng.uniform(0.6, 1.4))} for r in rows],
-        "months": [{"month": m, "thisYear": money(rng.uniform(9000, 16000)), "lastYear": money(rng.uniform(8000, 17000))}
-                   for m in range(1, MONTH + 1)],
+        "months": months,
     }
+
+
+ACCOUNT_BALANCES = [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"), ("-2156.44", "0.00")]
 
 
 def accounts_full():
     out = []
-    for a, (balance, initial) in zip(ACCOUNTS, [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"), ("-2156.44", "0.00")]):
+    for a, (balance, initial) in zip(ACCOUNTS, ACCOUNT_BALANCES):
         out.append({
             "id": a["id"], "name": a["name"], "icon": a["icon"], "sortOrder": a["id"], "initialBalance": initial,
             "archived": False, "balance": balance, "type": a["type"],
@@ -673,12 +790,17 @@ def accounts_full():
 
 
 def credit_bills():
-    # dueDate 与 dueDay=28 对齐（本月 28 号），daysUntilDue 按今天实算
-    due = month_first(0) + datetime.timedelta(days=27)
+    # 账单日 10 号、还款日 28 号：本月 28 号还没过就用本月，过了滚到下月（daysUntilDue 恒 >= 0，
+    # 月末 29–31 号、闰年 2 月 29 号也不会出现负数倒计时）
+    due_offset = 0
+    due = month_first(0) + datetime.timedelta(days=27)  # 每月 1 号 + 27 天 = 28 号（2 月也不越界）
+    while due < TODAY:
+        due_offset += 1
+        due = month_first(due_offset) + datetime.timedelta(days=27)
     return [{
         "accountId": 4, "name": "信用卡", "icon": "credit-card", "statementDay": 10, "dueDay": 28,
-        "statementDate": dstr(month_first(-1) + datetime.timedelta(days=9)),
-        "periodStart": dstr(month_first(-2) + datetime.timedelta(days=10)),
+        "statementDate": dstr(month_first(due_offset - 1) + datetime.timedelta(days=9)),
+        "periodStart": dstr(month_first(due_offset - 2) + datetime.timedelta(days=10)),
         "dueDate": dstr(due),
         "daysUntilDue": (due - TODAY).days, "billed": "3152.60", "repaid": "1000.00", "outstanding": "2152.60",
         "unbilled": "860.12", "balance": "-2156.44",
@@ -704,17 +826,25 @@ def transfers_page():
 
 
 def net_worth():
+    # 当前点 = 各账户余额实算：资产 = ASSET 余额之和，负债 = CREDIT 余额的相反数
+    assets_now = sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES) if a["type"] == "ASSET")
+    liabilities_now = -sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES) if a["type"] == "CREDIT")
+    points = [(assets_now, liabilities_now)]
+    for _ in range(11):
+        prev_assets = points[-1][0] - 320 - rng.uniform(-80, 80)
+        prev_liabilities = max(points[-1][1] - rng.uniform(-100, 100), 200.0)
+        points.append((prev_assets, prev_liabilities))
+    points.reverse()
     history = []
-    for k in range(11, -1, -1):
-        first = month_first(-k)
-        assets = 26000 + (11 - k) * 320 + rng.uniform(-300, 300)
-        liabilities = 2100 + rng.uniform(-200, 200)
+    for k, (assets, liabilities) in enumerate(points):
+        first = month_first(-11 + k)
         history.append({"month": first.strftime("%Y-%m"), "assets": money(assets), "liabilities": money(liabilities),
                         "net": money(assets - liabilities)})
     return {
-        "assets": history[-1]["assets"], "liabilities": history[-1]["liabilities"], "net": history[-1]["net"],
+        "assets": money(assets_now), "liabilities": money(liabilities_now),
+        "net": money(assets_now - liabilities_now),
         "accounts": [{"id": a["id"], "name": a["name"], "icon": a["icon"], "type": a["type"], "balance": b}
-                     for a, b in zip(ACCOUNTS, ["5236.18", "318.66", "1204.30", "-2156.44"])],
+                     for a, (b, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES)],
         "history": history,
     }
 
@@ -760,7 +890,6 @@ def settlement_view(entry):
 
 
 def receivables_list():
-    base = datetime.date(YEAR, MONTH, min(1, 28))
     return {
         "items": [
             {"id": 5, "version": 1, "sourceEntryId": 3001, "kind": "REIMBURSEMENT", "counterparty": "公司",
@@ -782,23 +911,29 @@ def receivables_list():
     }
 
 
-def receivables_view():
-    row = receivables_list()["items"][1]
+def receivables_view(row=None):
+    """按传入的列表行生成详情（缺省用列表第 2 行）：:n 路由按被点的 id 回答对应那条"""
+    row = row or receivables_list()["items"][1]
+    icon = CAT_BY_NAME.get(row["sourceCategoryName"], CAT_BY_NAME["其他"])["icon"]
     source = {
         "id": row["sourceEntryId"], "amount": row["sourceAmount"], "categoryName": row["sourceCategoryName"],
-        "categoryIcon": CAT_BY_NAME["餐饮"]["icon"], "occurredOn": row["sourceOccurredOn"], "note": "和朋友聚餐",
+        "categoryIcon": icon, "occurredOn": row["sourceOccurredOn"], "note": "和朋友聚餐",
         "memberId": row["sourceMemberId"], "memberNickname": row["sourceMemberNickname"],
     }
+    received = float(row["receivedAmount"])
+    receipts = []
+    if received > 0:
+        receipts.append({
+            "id": 71, "amount": row["receivedAmount"], "occurredOn": dstr(TODAY - datetime.timedelta(days=1)),
+            "occurredTime": "12:30:00", "memberId": 2, "memberNickname": "老婆", "accountId": 2,
+            "accountName": "微信钱包", "note": "先还一部分", "version": 1,
+        })
     return {
         "id": row["id"], "version": 1, "sourceEntryId": row["sourceEntryId"], "sourceVersion": 1, "kind": row["kind"],
         "counterparty": row["counterparty"], "expectedAmount": row["expectedAmount"], "receivedAmount": row["receivedAmount"],
         "outstandingAmount": row["outstandingAmount"], "expectedOn": row["expectedOn"], "note": row["note"],
-        "active": True, "overdue": False, "progress": row["progress"], "createdAt": row["createdAt"], "source": source,
-        "receipts": [
-            {"id": 71, "amount": "100.00", "occurredOn": dstr(TODAY - datetime.timedelta(days=1)), "occurredTime": "12:30:00",
-             "memberId": 2, "memberNickname": "老婆", "accountId": 2, "accountName": "微信钱包", "note": "先还一部分",
-             "version": 1},
-        ],
+        "active": True, "overdue": row["overdue"], "progress": row["progress"], "createdAt": row["createdAt"],
+        "source": source, "receipts": receipts,
     }
 
 
@@ -833,13 +968,16 @@ def goals():
     out = []
     for name, target, total, archived in [("应急备用金", "30000.00", "12000.00", False), ("旅行基金", "12000.00", "12000.00", False),
                                           ("换电脑", "9000.00", "3500.00", True)]:
+        # 两笔缴存金额之和必须等于 contributedTotal：先按 2/3 拆，第二笔取差额
+        first = money(float(total) * 2 / 3)
+        second = money(float(total) - float(first))
         out.append({
             "id": new_id(), "name": name, "targetAmount": target, "targetOn": dstr(TODAY + datetime.timedelta(days=200)),
             "note": "每月发工资后存一点", "archived": archived, "version": 1, "contributedTotal": total,
             "contributions": [
-                {"id": new_id(), "amount": "1000.00", "contributedOn": dstr(TODAY - datetime.timedelta(days=30)),
+                {"id": new_id(), "amount": first, "contributedOn": dstr(TODAY - datetime.timedelta(days=30)),
                  "note": None, "createdBy": 1, "createdByNickname": "Hel"},
-                {"id": new_id(), "amount": "500.00", "contributedOn": dstr(TODAY - datetime.timedelta(days=12)),
+                {"id": new_id(), "amount": second, "contributedOn": dstr(TODAY - datetime.timedelta(days=12)),
                  "note": "奖金", "createdBy": 2, "createdByNickname": "老婆"},
             ],
         })
@@ -847,16 +985,28 @@ def goals():
 
 
 def subscriptions_overview():
+    """固定成本总览从周期规则推导：activeCount / 月度合计与「周期账单」列表一致（同一份真实数据）"""
+    rules = recurring_list()
     rows = []
-    for name, amount, note in [("视频会员", "25.00", "自动续费"), ("云存储", "6.00", None), ("健身卡", "200.00", "年付折算")]:
-        c = CAT_BY_NAME["娱乐"]
+    monthly_total = 0.0
+    for r in rules:
+        amount = float(r["amount"])
+        if r["frequency"] == "YEARLY":
+            equivalent = amount / 12
+        elif r["frequency"] == "WEEKLY":
+            equivalent = amount * 30 / 7
+        else:
+            equivalent = amount
+        monthly_total += equivalent
         rows.append({
-            "id": new_id(), "type": "EXPENSE", "amount": amount, "frequency": "MONTHLY", "categoryName": c["name"],
-            "categoryIcon": c["icon"], "categoryColor": c["color"], "note": note,
-            "nextDue": dstr(TODAY + datetime.timedelta(days=6)), "daysUntil": 6, "monthlyEquivalent": amount,
-            "intervalDays": None,
+            "id": r["id"], "type": r["type"], "amount": r["amount"], "frequency": r["frequency"],
+            "categoryName": r["categoryName"], "categoryIcon": r["categoryIcon"],
+            "categoryColor": r["categoryColor"], "note": r["note"],
+            "nextDue": dstr(TODAY + datetime.timedelta(days=6)), "daysUntil": 6,
+            "monthlyEquivalent": money(equivalent), "intervalDays": r["intervalDays"],
         })
-    return {"monthlyExpense": "231.00", "monthlyIncome": "32100.00", "yearlyExpense": "2772.00", "activeCount": 3, "items": rows}
+    return {"monthlyExpense": money(monthly_total), "monthlyIncome": totals_of(month_entries(0))["income"],
+            "yearlyExpense": money(monthly_total * 12), "activeCount": len(rows), "items": rows}
 
 
 def chat():
@@ -904,19 +1054,25 @@ def admin_fixtures():
 
 def report_data():
     months = [{"month": m, "expense": row["expense"], "income": row["income"]} for m, row in enumerate(months_table(("expense", "income")), 1)]
-    cats = by_category(month_entries(0))
-    biggest_src = max((e for e in month_entries(0) if e["type"] == "EXPENSE"), key=lambda e: float(e["amount"]))
+    year_items = [e for k in range(0, MONTH) for e in month_entries(-k)]
+    cats = by_category(year_items)
+    biggest_src = max((e for e in year_items if e["type"] == "EXPENSE"), key=lambda e: float(e["amount"]))
     biggest = {"note": biggest_src["note"], "amount": biggest_src["amount"], "occurredOn": biggest_src["occurredOn"]}
-    t = totals_of(sum((month_entries(-k) for k in range(0, MONTH)), []))
+    t = totals_of(year_items)
+    # 成员行从同一年度账目实算：成员支出之和恒等于 totals.expense
+    member_rows = by_member(year_items)
+    counts = member_counts(year_items)
+    active_days = len({e["occurredOn"] for e in year_items if e["type"] == "EXPENSE"})
     return {
         "year": YEAR,
         "totals": {"income": t["income"], "expense": t["expense"], "balance": t["balance"], "count": t["count"]},
         "months": months,
         "topCategories": [{"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
                            "amount": r["amount"], "count": r["count"]} for r in cats[:5]],
-        "members": [{"nickname": "Hel", "expense": "9200.00", "income": "32100.00", "entryCount": 61},
-                    {"nickname": "老婆", "expense": "4890.50", "income": "0.00", "entryCount": 35}],
-        "biggest": biggest, "activeDays": 22, "entryCount": t["count"], "avgDailyExpense": "342.16",
+        "members": [{"nickname": r["nickname"], "expense": r["expense"], "income": r["income"],
+                     "entryCount": counts[r["memberId"]]} for r in member_rows],
+        "biggest": biggest, "activeDays": active_days, "entryCount": t["count"],
+        "avgDailyExpense": money(float(t["expense"]) / max(active_days, 1)),
     }
 
 
@@ -926,10 +1082,22 @@ def review_data():
     t, tp = totals_of(cur), totals_of(prev)
     cat_rows, prev_rows = by_category(cur), by_category(prev)
     prev_map = {r["categoryId"]: float(r["amount"]) for r in prev_rows}
-    movers = [
-        {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"], "current": r["amount"],
-         "previous": money(prev_map.get(r["categoryId"], 0.0)), "pct": 12, "anomaly": i == 0}
-        for i, r in enumerate(cat_rows[:3])]
+    movers = []
+    for i, r in enumerate(cat_rows[:3]):
+        current, previous = float(r["amount"]), prev_map.get(r["categoryId"], 0.0)
+        pct = round((current - previous) / previous * 100) if previous > 0 else 100
+        movers.append({"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
+                       "current": r["amount"], "previous": money(previous), "pct": pct, "anomaly": i == 0})
+    # 摘要文案按真实生成的环比写（别再写死「下降 70%」）
+    cur_expense, prev_expense = float(t["expense"]), float(tp["expense"])
+    if prev_expense > 0:
+        pct = round(abs(cur_expense - prev_expense) / prev_expense * 100)
+        direction = "下降" if cur_expense < prev_expense else "上升"
+        change_text = f"这个月支出比上月{direction} {pct}%"
+    else:
+        change_text = "上个月没有支出记录"
+    top = cat_rows[0]["name"] if cat_rows else "餐饮"
+    summary = f"{change_text}，主要是没有大额购物。{top}是本月花得最多的分类，日常小额保持稳定。"
     return {
         "month": f"{YEAR}-{MONTH:02d}",
         "statistics": {"totals": {key: t[key] for key in ("income", "expense", "balance", "count", "refundIncome")},
@@ -939,7 +1107,7 @@ def review_data():
         "goals": [{"id": 901, "name": "应急备用金", "targetAmount": "30000.00", "contributedTotal": "12000.00",
                    "targetOn": dstr(TODAY + datetime.timedelta(days=200)), "pct": 40}],
         "statementStatus": "OPEN",
-        "summary": "这个月支出比上月下降 70%，主要是没有大额购物。餐饮和买菜保持稳定，娱乐支出有所增加。",
+        "summary": summary,
         "summaryCached": True, "summaryGeneratedAt": iso(TODAY, 8, 0), "summaryError": None, "summaryStale": False,
     }
 
@@ -983,6 +1151,18 @@ def build_routes():
     cur = month_entries(0)
     first_entry = next((e for e in cur if e["type"] == "EXPENSE" and e["note"]), cur[0])
     settings, overview, automation, usage = admin_fixtures()
+    # 具体编号的路由（:n 按真实 id 回答对应那条数据），稍后插到各自的 :n 兜底路由之前
+    specific_entry, specific_history, specific_settlement = [], [], []
+    for e in cur:
+        specific_entry.append(("GET", ["entries", str(e["id"])], None, 200, "json", e))
+        specific_history.append(("GET", ["entries", str(e["id"]), "history"], None, 200, "json", history_page(e)))
+        if e["type"] == "EXPENSE":
+            specific_settlement.append(("GET", ["entries", str(e["id"]), "settlement"], None, 200, "json",
+                                        settlement_view(e)))
+    specific_transfer = [("GET", ["transfers", str(tr["id"])], None, 200, "json", tr)
+                         for tr in transfers_page()["items"]]
+    specific_receivable = [("GET", ["receivables", str(rv["id"])], None, 200, "json", receivables_view(rv))
+                           for rv in receivables_list()["items"]]
     chat_state, chat_page, chat_config = chat()
     routes = [
         ("GET", ["auth", "me"], None, 200, "json", {"user": MEMBERS[0] | {"admin": True}, "family": {"id": 1, "name": "我们的家", "ownerId": 1, "members": MEMBERS}}),
@@ -1049,6 +1229,14 @@ def build_routes():
     # 更靠前的规则先匹配：月份路由放在无条件的 entries 路由之前
     tail = [r for r in routes if r[1] == ["entries"]]
     routes = [r for r in routes if r[1] != ["entries"]] + tail + month_routes
+    # 具体编号的路由插到各自的 :n 兜底之前：stub 按顺序取第一个命中的路由，兜底在后
+    for pattern, items in ((["entries", ":n", "history"], specific_history),
+                           (["entries", ":n", "settlement"], specific_settlement),
+                           (["entries", ":n"], specific_entry),
+                           (["transfers", ":n"], specific_transfer),
+                           (["receivables", ":n"], specific_receivable)):
+        idx = next(i for i, r in enumerate(routes) if r[1] == pattern)
+        routes[idx:idx] = items
     return routes
 
 
@@ -1071,12 +1259,17 @@ ROUTE_TYPES = {
     ("transfers",): "TransferPage", ("invitations", ":s"): "InvitationPreview",
 }
 LIST_ROUTE_TYPES = {
-    ("categories",): "Category", ("statements",): "StatementRow", ("accounts",): "Account", ("transfers", "items"): None,
+    ("categories",): "Category", ("statements",): "StatementRow", ("accounts",): "Account",
     ("recurring",): "Recurring", ("goals",): "SavingsGoal", ("accounts", "credit-bills"): "CreditBill",
     ("tags",): "TagOption", ("webauthn", "credentials"): "PasskeyCredential", ("tokens",): "TokenRow",
     ("admin", "usage"): "FeatureUsageRow",
     ("accounts", "options"): "AccountOption", ("entries", ":n", "attachments"): "EntryAttachment",
 }
+
+
+def lookup_key(pattern):
+    """具体编号的路由（entries/1001）按通配键查类型表：纯数字段视同 ":n" """
+    return tuple(":n" if segment.isdigit() else segment for segment in pattern)
 
 
 def validate_all(routes, types):
@@ -1167,14 +1360,14 @@ def validate_all(routes, types):
         if ctype != "json":
             continue
         path = "/".join(p.lstrip(":") for p in pattern)
-        tname = by_path.get(tuple(pattern))
+        tname = by_path.get(lookup_key(pattern))
         if tname and status == 200:
             check_value(tname, body, path)
 
     # 数组形式的路由
     list_routes = LIST_ROUTE_TYPES
     for method, pattern, query, status, ctype, body in routes:
-        elem = list_routes.get(tuple(pattern))
+        elem = list_routes.get(lookup_key(pattern))
         if elem and ctype == "json" and status == 200 and isinstance(body, list):
             for i, item in enumerate(body):
                 check_value(elem, item, "/".join(pattern) + f"[{i}]")
@@ -1214,8 +1407,9 @@ def numericize_routes(routes, types):
         if typ == "Decimal":
             if isinstance(value, str):
                 try:
-                    return float(round(float(value), 2))
-                except ValueError:
+                    # 十进制量化到分再转浮点：round(float, 2) 先过二进制浮点会有 318.66000000000003 这类尾数
+                    return float(Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                except (ValueError, InvalidOperation):
                     return value
             return value
         full = resolve(typ, owner)
@@ -1245,8 +1439,9 @@ def numericize_routes(routes, types):
     fixed = []
     for method, pattern, query, status, ctype, body in routes:
         if ctype == "json" and status == 200:
-            elem = LIST_ROUTE_TYPES.get(tuple(pattern))
-            root = ROUTE_TYPES.get(tuple(pattern))
+            key = lookup_key(pattern)
+            elem = LIST_ROUTE_TYPES.get(key)
+            root = ROUTE_TYPES.get(key)
             if isinstance(body, list) and elem:
                 body = [fix_value(elem, item) for item in body]
             elif isinstance(body, dict) and root:

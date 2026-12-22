@@ -26,7 +26,7 @@ def get(url):
 
 
 def find_run():
-    data = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=5")
+    data = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=15")
     for run in data.get("workflow_runs") or []:
         if (run.get("head_sha") or "").startswith(SHA):
             return run
@@ -66,8 +66,9 @@ while True:
         break
     time.sleep(75)
 
+failed = False
 try:
-    jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=20")
+    jobs = get(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")
     checks = []
     for job in jobs.get("jobs") or []:
         print(f"JOB {job['name']}：{job.get('conclusion')}（{job.get('started_at')} → {job.get('completed_at')}）", flush=True)
@@ -76,6 +77,8 @@ try:
                 print(f"  {step['name']}：{step.get('conclusion')}", flush=True)
         if not job.get("steps"):
             print("  （没有任何步骤执行——多半是没抢到 runner）", flush=True)
+        if job.get("conclusion") not in ("success", "skipped", None):
+            failed = True
         checks.append(job["id"])
     for check in checks:
         try:
@@ -91,3 +94,6 @@ try:
 except Exception as exc:  # noqa: BLE001
     print(f"读取结果明细失败：{exc}", flush=True)
 print(f"最终结果：{prev}", flush=True)
+# CI 失败时以非零退出：调用方（脚本 / 盯 CI 的 worker）不该靠肉眼分辨最后一行
+if failed or "failure" in (prev or "") or "cancelled" in (prev or ""):
+    sys.exit(1)

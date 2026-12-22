@@ -159,6 +159,10 @@ class Checker:
     def named(self, name):
         return Ty("named", name)
 
+    def local_type(self, name):
+        """本文件里 private / fileprivate 声明的顶层类型：同名时优先于全局索引里别的文件那份"""
+        return self.index.privates.get(self.path, {}).get(name)
+
     def info_of(self, ty):
         ty = unwrap(ty)
         if ty is None or ty.kind != "named":
@@ -167,7 +171,9 @@ class Checker:
             nested = ty.owner.nested.get(ty.name)
             if nested is not None:
                 return nested
-        info = self.types.get(ty.name)
+        info = self.local_type(ty.name)
+        if info is None:
+            info = self.types.get(ty.name)
         return None if info is not None and info.external else info
 
     def prev(self, i):
@@ -194,6 +200,8 @@ class Checker:
             nested = info.nested.get(name)
             if nested is not None:
                 return self.named(nested.name), True
+        if self.local_type(name) is not None:
+            return self.named(name), True
         info = self.types.get(name)
         if info is not None and not info.external:
             if info.private and info.path != self.path and getattr(self, "reporting", False):
@@ -558,7 +566,9 @@ class Checker:
             q = p + 1
             if q < end and toks[q].text == "(" and q in self.match and self.match[q] < end:
                 close = self.match[q]
-                info = self.types.get(x)
+                info = self.local_type(x)
+                if info is None:
+                    info = self.types.get(x)
                 if x == "Array":
                     ty, _ = self.infer(q + 1, close, scope, stack)
                     return Ty("array", args=[ty]), close + 1, False

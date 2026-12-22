@@ -21,6 +21,8 @@ if len(args) < 3:
 out, cols, files = args[0], int(args[1]), args[2:]
 if cols <= 0:
     sys.exit("每行列数必须是正整数")
+if height <= 0:
+    sys.exit("--height 必须是正整数")
 gap, label_h = 12, 34
 tiles = []
 for path in files:
@@ -34,10 +36,26 @@ tile_w = max(t[1].width for t in tiles)
 rows = (len(tiles) + cols - 1) // cols
 sheet = Image.new("RGB", (cols * tile_w + (cols + 1) * gap, rows * (height + label_h) + (rows + 1) * gap), (40, 40, 46))
 draw = ImageDraw.Draw(sheet)
-try:
-    font = ImageFont.truetype("msyh.ttc", 22)
-except Exception:  # noqa: BLE001
-    font = ImageFont.load_default()
+
+
+def load_label_font(size: int):
+    """标签字体：按平台找一款带中文的常见字体（截图文件名是中文），都找不到退回默认字体"""
+    candidates = [
+        "msyh.ttc", "msyhbd.ttc", "simhei.ttf",                       # Windows
+        "/System/Library/Fonts/PingFang.ttc",                         # macOS
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",     # Linux
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    ]
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size)
+        except Exception:  # noqa: BLE001
+            continue
+    return ImageFont.load_default()
+
+
+font = load_label_font(22)
 for index, (name, image) in enumerate(tiles):
     x = gap + (index % cols) * (tile_w + gap)
     y = gap + (index // cols) * (height + label_h + gap)

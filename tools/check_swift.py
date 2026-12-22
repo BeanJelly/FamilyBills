@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import plistlib
 import re
 import sys
 
@@ -309,7 +310,9 @@ FORBIDDEN = [
 ]
 # Chart 内容闭包里不许出现条件 / 循环语句：部署目标低于 iOS 27 时有运行时崩溃风险
 # （iOS 27 Release Notes「Swift Charts」）。可选内容用 ForEach 一个数组来表达。
-CHART_HEAD = re.compile(r"\bChart\s*(?:<[^<>\n]*>)?\s*(?:\([^()\n]*\))?\s*\{")
+# 参数括号支持一层嵌套：Chart(Array(items)) { 这类。
+CHART_HEAD = re.compile(r"\bChart\s*(?:<[^<>\n]*>)?\s*(?:\((?:[^()\n]|\([^()\n]*\))*\))?\s*\{")
+CHART_DESCEND_CALLS = {"ForEach", "Group"}
 CHART_CONTROL = {"if", "guard", "switch", "for", "while", "repeat", "#if", "#available", "#else", "#elseif", "#endif"}
 WARN = [
     (r"GeometryReader", "尽量不用 GeometryReader 做整页绝对布局"),
@@ -428,6 +431,18 @@ def _callee_of_close(text: str, close_pos: int) -> str:
     return text[s + 1:e + 1]
 
 
+def _word_before(text: str, pos: int) -> str:
+    """text[pos] 起向前读出一个完整标识符（text[pos] 本身若是标识符字符则含它）；读不出返回空串。"""
+    e = pos
+    while e >= 0 and text[e].isspace():
+        e -= 1
+    s = e
+    while s >= 0 and (text[s].isalnum() or text[s] == "_"):
+        s -= 1
+    word = text[s + 1:e + 1]
+    return word if word and (word[0].isalpha() or word[0] == "_") else ""
+
+
 def check_chart_content(code: str, rel: str) -> list[str]:
     """Chart { … } 的内容闭包（含其中 ForEach 的内容闭包）里不能有 if / switch 等控制语句。
     只走 Chart 内容闭包和 ForEach 的尾随闭包；其它花括号块（例如 .annotation { } 这种 ViewBuilder 闭包）整块跳过。"""
@@ -442,8 +457,12 @@ def check_chart_content(code: str, rel: str) -> list[str]:
                 j = i - 1
                 while j >= 0 and body[j].isspace():
                     j -= 1
-                if j >= 0 and body[j] == ")" and _callee_of_close(body, j) == "ForEach":
-                    i += 1  # 进入 ForEach 的内容闭包
+                # ForEach(…) { 与 Group { / Group(…) { 的内容闭包仍是 Chart 内容，
+                # 里面同样不许出现 if / switch：要继续往里扫；
+                # 其它花括号块（.annotation { } 这类 ViewBuilder 闭包）整块跳过
+                callee = _callee_of_close(body, j) if j >= 0 and body[j] == ")" else _word_before(body, j)
+                if callee in CHART_DESCEND_CALLS:
+                    i += 1
                 else:
                     i = _match_close(body, i, "{", "}") + 1
                 continue
@@ -557,7 +576,7 @@ def string_interpolations(src: str) -> list[tuple[int, int, int, str]]:
                     if src[j] == "\n":
                         line += 1
                     j += 1
-            line += src.count("\n", i, j)
+            # 行号在内层循环里已逐字符累加：这里再按区间数一遍会翻倍（多行块注释后的行号整体漂移）
             i = j
         else:
             opened = _string_open(src, i)
@@ -634,25 +653,35 @@ def check_axis_ticks(code: str, rel: str) -> list[str]:
 
 # Swift Testing：#expect(try …) / #require(try …) 里的错误要由测试函数自己的 throws 接住；函数没标 throws 时
 # 宏展开处报「errors thrown from here are not handled」（2026-12-20 运行 #57，CI 的单测目标因此编译失败）。
-EXPECT_TRY = re.compile(r"#(?:expect|require)\(\s*try(?![?!])(?!\w)")
+# try 可以出现在宏括号内的任意位置（含跨行与嵌套表达式），所以要配对括号后在整段里找；
+# do { … } catch 里的 try 由 catch 接住，函数不必 throws。
+EXPECT_OPEN = re.compile(r"#(?:expect|require)\s*\(")
+TRY_KEYWORD = re.compile(r"\btry(?![?!])(?!\w)")
 
 
 def check_expect_try(code: str, rel: str) -> list[str]:
     """#expect(try …) / #require(try …) 所在的 func 必须声明 throws（签名可以跨行）。"""
     problems, lines, reported = [], code.split("\n"), set()
-    for i, line in enumerate(lines):
-        if not EXPECT_TRY.search(line):
+    for m in EXPECT_OPEN.finditer(code):
+        close = _match_close(code, m.end() - 1, "(", ")")
+        if not TRY_KEYWORD.search(code[m.end():close]):
             continue
-        indent = len(line) - len(line.lstrip())
-        for j in range(i - 1, -1, -1):
+        line_no = min(code.count("\n", 0, m.start()), len(lines) - 1)
+        indent = len(lines[line_no]) - len(lines[line_no].lstrip())
+        for j in range(line_no - 1, -1, -1):
             prev = lines[j]
-            if not prev.strip():
+            stripped = prev.strip()
+            if not stripped:
                 continue
             prev_indent = len(prev) - len(prev.lstrip())
-            if prev_indent < indent:
-                # 缩进回退了（属性行、外层函数）：以这一行的缩进为准继续往上找
-                indent = prev_indent
-            if prev_indent == indent and FUNC_DECL.match(prev):
+            if prev_indent >= indent:
+                continue
+            # 缩进回退了：这一行才是外层上下文（do { 或函数声明；中间的属性行继续往上找）
+            indent = prev_indent
+            # 外层是 do {：这个 try 的错误由同层 catch 接住，函数不必 throws
+            if re.match(r"do\s*\{?\s*$", stripped):
+                break
+            if FUNC_DECL.match(prev):
                 signature, k = prev, j
                 while "{" not in signature and k + 1 < len(lines) and k - j < 8:
                     k += 1
@@ -660,7 +689,7 @@ def check_expect_try(code: str, rel: str) -> list[str]:
                 if not re.search(r"\bthrows\b", signature.split("{")[0]) and j not in reported:
                     reported.add(j)
                     problems.append(
-                        f"{rel}:{i + 1}: [ERROR] #expect(try …) / #require(try …) 里的错误要由测试函数自己接住："
+                        f"{rel}:{line_no + 1}: [ERROR] #expect(try …) / #require(try …) 里的错误要由测试函数自己接住："
                         f"给第 {j + 1} 行的函数声明加 `throws`（否则宏展开处报 errors thrown from here are not handled）"
                     )
                 break
@@ -818,7 +847,7 @@ REQUIRED_MEMBERS: dict[str, list[str]] = {
     "Route": [
         "review", "report", "netWorth", "family", "categories", "tags", "budget", "subscriptions",
         "recurring", "accounts", "goals", "receivables", "trash", "importCSV", "weight", "security",
-        "system", "help", "accountFlow", "tab", "title",
+        "notifications", "system", "help", "accountFlow", "tab", "title",
     ],
     "AppSheet": ["editor", "recovery", "receivableEditor", "entryDetail", "transfers", "statement", "chat", "join", "id"],
     "EditorMode": ["newEntry", "editEntry", "copyEntry", "newTransfer", "editTransfer"],
@@ -846,11 +875,11 @@ REQUIRED_MEMBERS: dict[str, list[str]] = {
     "FeaturesStore": ["current", "get", "invalidate"],
     "UsageTracker": ["track"],
     "Money": [
-        "format", "signed", "plain", "compact", "isValidAmount", "isDecimalText", "parse", "minusSign",
+        "format", "signed", "plain", "compact", "isValidAmount", "isDecimalText", "parse",
     ],
     "LedgerDate": [
         "today", "nowTime", "currentMonth", "currentYear", "monthRange", "shiftMonth", "shiftDays",
-        "daysInMonth", "year", "monthNumber", "isValidMonth", "isValidDate", "dayLabel", "weekdayLabel",
+        "daysInMonth", "year", "monthNumber", "isValidMonth", "isValidDate", "dayLabel",
         "monthLabel", "timeLabel", "normalizeTime", "clockTime", "timestamp", "parse", "string",
     ],
     "KeyValueStore": ["save", "load", "remove", "removeAll"],
@@ -863,7 +892,7 @@ REQUIRED_MEMBERS: dict[str, list[str]] = {
     "Beneficiary": ["options", "label", "tone"],
     "CSVImportParser": ["decodeText", "parse", "parseInBackground", "stableRequestID"],
     "FileReading": ["readInBackground"],
-    "ImageCompression": ["compress", "base64", "isImage", "compressInBackground", "prepareAttachmentInBackground",
+    "ImageCompression": ["compress", "isImage", "compressInBackground", "prepareAttachmentInBackground",
                         "jpegDataInBackground", "decodeInBackground"],
     "APIError": [
         "status", "code", "message", "existing", "isNetworkError", "isCancelled", "isUnauthorized",
@@ -1026,6 +1055,23 @@ def check_duplicate_top_level_types(all_codes: dict[str, str], only: str = "") -
     return errors
 
 
+def check_info_plist(rel: str) -> list[str]:
+    """Info.plist 不得声明 UIDesignRequiresCompatibility（iOS 26 会关闭 Liquid Glass 外观）。
+    plistlib 解析后只看真实键：注释里提到这个键名不算（现文件正文就有这样的注释）。"""
+    path = os.path.join(ROOT, rel)
+    try:
+        with open(path, "rb") as fh:
+            plist = plistlib.load(fh)
+    except Exception as exc:
+        return [f"{rel}: [ERROR] Info.plist 解析失败：{exc}"]
+    if not isinstance(plist, dict) or "UIDesignRequiresCompatibility" in plist:
+        return [
+            f"{rel}: [ERROR] Info.plist 不得声明 UIDesignRequiresCompatibility"
+            f"（iOS 26 会关闭 Liquid Glass 外观）"
+        ]
+    return []
+
+
 def check_contract(codes: dict[str, str], strict: bool) -> tuple[list[str], list[str]]:
     errors, missing = [], []
     blocks = collect_blocks(codes)
@@ -1107,6 +1153,11 @@ def main() -> int:
         codes[rel] = code
 
     errors.extend(check_duplicate_top_level_types(all_codes, args.only))
+
+    # Info.plist 不在 *.swift 扫描里：单独查 UIDesignRequiresCompatibility（真实键，注释不算）
+    plist_rel = "FamilyBills/Support/Info.plist"
+    if os.path.isfile(os.path.join(ROOT, plist_rel)) and (not args.only or args.only in plist_rel):
+        errors.extend(check_info_plist(plist_rel))
 
     # 契约符号仅按主工程（FamilyBills/）统计，避免测试桩掩盖主工程缺失
     contract_errors, missing = check_contract(app_codes, args.strict)

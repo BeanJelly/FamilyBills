@@ -270,6 +270,58 @@ eq("try? / try! → 不报", expect_try("func f() {\n    #expect((try? g()) == 1
 eq("同一函数里两处 → 只报一条", len(expect_try(
     "func f() {\n    #expect(try g() == 1)\n    #expect(try g() == 2)\n}\n")), 1)
 
+# ---- 2026-12-22 整改新增：块注释后的行号、Chart 嵌套括号 / Group、跨行与嵌套 try、do-catch ----
+
+eq("多行块注释后的行号不翻倍", sw.string_interpolations(
+    '/* c1\n c2\n c3 */\nlet a = "\\(count)"\n')[0][0], 4)
+eq("块注释后紧跟的插值行号正确", sw.string_interpolations(
+    '/* 一\n二 */\nlet x = 1\nf("\\(total)")\n')[0][0], 4)
+
+
+def chart_check2(src):
+    return sw.check_chart_content(sw.blank_code(src), "t.swift")
+
+
+eq("Chart(Array(items)) { 嵌套括号的头也进内容检查", len(chart_check2(
+    "Chart(Array(items)) { item in\n    if item.x > 0 {\n        BarMark(x: item.x)\n    }\n}\n")), 1)
+eq("Chart { Group { if … } } 里的条件也报", len(chart_check2(
+    "Chart {\n    Group {\n        if ok {\n            BarMark(x: 1)\n        }\n    }\n}\n")), 1)
+eq("Chart { Group(alignment:) { switch … } } 同样往里扫", len(chart_check2(
+    "Chart {\n    Group(alignment: .leading) {\n        switch mode {\n        default: BarMark(x: 1)\n        }\n    }\n}\n")), 1)
+eq("Group 里的干净内容不误报", chart_check2(
+    "Chart {\n    Group {\n        BarMark(x: 1)\n    }\n}\n"), [])
+eq("ForEach + Group 嵌套都干净 → 不报", chart_check2(
+    "Chart {\n    ForEach(items) { item in\n        Group {\n            BarMark(x: item.x)\n        }\n    }\n}\n"), [])
+
+eq("#expect( 跨行接 try 没标 throws → 报错", len(expect_try(
+    "@Test\nfunc f() {\n    #expect(\n        try g() == 1\n    )\n}\n")), 1)
+eq("#expect( 跨行 + throws → 不报", expect_try(
+    "func f() throws {\n    #expect(\n        try g() == 1\n    )\n}\n"), [])
+eq("#expect( 里嵌套的 try 也报", len(expect_try(
+    "func f() {\n    #expect(try outer(try inner()) == 1)\n}\n")), 1)
+eq("do-catch 里的 #expect(try …) → 不报", expect_try(
+    'func f() {\n    do {\n        #expect(try g() == 1)\n    } catch {\n        Issue.record("x")\n    }\n}\n'), [])
+eq("do 块之后的 #expect(try …) 仍要报（别被兄弟 do 带偏）", len(expect_try(
+    'func f() {\n    do {\n        let y = try g()\n        #expect(y)\n    } catch {\n        Issue.record("x")\n    }\n'
+    "    #expect(try g() == 2)\n}\n")), 1)
+
+eq("extension 里的 init 不 suppress memberwise init",
+   us.TypeIndex({"a.swift": us.blank_code(
+       'struct Bar {\n    var a: Int\n    var b: String = "x"\n}\n'
+       "extension Bar {\n    init(c: Int) { self.a = c }\n}\n"
+   )}).init_signatures("Bar"),
+   [(["a", "b"], {"b"}, set())])
+eq("类型体里的 init 仍然 suppress memberwise init",
+   us.TypeIndex({"a.swift": us.blank_code(
+       "struct Baz {\n    var a: Int\n    init(a: Int, b: Int = 2) { self.a = a }\n}\n"
+   )}).init_signatures("Baz"),
+   [(["a", "b"], {"b"}, set())])
+eq("extension 的成员仍算类型成员",
+   "extCalc" in us.TypeIndex({"a.swift": us.blank_code(
+       "struct Qux {\n    var a: Int\n}\nextension Qux {\n    func extCalc() -> Int { a }\n}\n"
+   )}).members("Qux"),
+   True)
+
 for f in fails:
     print("FAIL", f)
 print(f"自测完成：{len(fails)} 个失败")

@@ -279,9 +279,11 @@ def parse_members(info, tokens, match, s, e):
             static, attrs, priv, set_priv = False, [], False, False
             i += 1
             continue
-        if x == "init" and i + 1 < e and tokens[i + 1].text in ("(", "<"):
+        if x == "init" and i + 1 < e and tokens[i + 1].text in ("(", "<", "?", "!"):
             j = i + 1
-            if tokens[j].text == "<":
+            if tokens[j].text in ("?", "!"):
+                j += 1  # 可失败构造器 init?(…) / init!(…)
+            if j < e and tokens[j].text == "<":
                 j = close_angle(tokens, j)
             if j < e and tokens[j].text == "(":
                 close = match.get(j)
@@ -339,6 +341,9 @@ class Index:
         self.types: dict = {}
         self.globals: dict = {}     # 全局函数名 → [Func]
         self.consts: dict = {}      # 全局常量名 → Ty
+        # 各文件自己 private / fileprivate 声明的顶层类型：只在本文件可见，
+        # 别的文件的同名类型（也是 private 桩）不参与本文件的查找
+        self.privates: dict = {}    # 路径 → {类型名 → TypeInfo}
         for path, (tokens, match) in sources.items():
             self.index_file(path, tokens, match)
         for info in self.types.values():
@@ -405,6 +410,11 @@ class Index:
                     info.from_nested = nested_decl
                 if is_private_decl:
                     info.private = True
+                    if not nested_decl:
+                        # 文件私有：记进 per-file 表。全局槽被先到的同名文件占用时，
+                        # 后到的 private 声明（private_shadow）不覆盖全局索引，
+                        # 但本文件的查找必须能拿到自己这份
+                        self.privates.setdefault(path, {})[name] = info
                 info.generic = tokens[i + 2].text == "<"
                 if info.generic:
                     # 泛型形参名：<T: Decodable, U> → T、U

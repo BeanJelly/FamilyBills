@@ -126,7 +126,10 @@ class Walker(Checker):
             start = self.idx_of(parts[0][0])
             ty, _ = self.infer(start, k + 1 + len(args), scope, stack)
             return [element(ty)]
-        if name in self.types and self.types[name].kind != "enum":
+        local = self.local_type(name)
+        if local is not None and local.kind != "enum":
+            sigs = local.constructors()
+        elif name in self.types and self.types[name].kind != "enum":
             sigs = self.types[name].constructors()
         elif name in self.index.globals:
             sigs = self.index.globals[name]
@@ -175,11 +178,15 @@ class Walker(Checker):
         if info is None or name not in info.funcs:
             return []
         provided = labels_of(args or [])
-        f = info.funcs[name][0]
-        for nm, ty in zip(f.labels, f.ptypes):
-            cp = closure_params_of(ty)
-            if cp is not None and nm not in provided:
-                return cp
+        # 重载逐个看：第一个重载推不出闭包参数（对应参数不是闭包），别的重载可能推得出；
+        # 标签对不上的重载不参与（有实参标签时它是被调用的那个重载的判据）
+        for f in info.funcs[name]:
+            if any(l != "_" and l not in f.labels for l in provided):
+                continue
+            for nm, ty in zip(f.labels, f.ptypes):
+                cp = closure_params_of(ty)
+                if cp is not None and nm not in provided:
+                    return cp
         return []
 
     def closure_params(self, i, end, scope, stack):

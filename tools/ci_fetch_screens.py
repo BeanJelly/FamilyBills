@@ -35,8 +35,13 @@ def say(text):
 source = fetch(f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/SOURCE.txt")
 commit = next((line.split(":", 1)[1].strip() for line in source.splitlines() if line.startswith("commit:")), "")
 say(source.strip())
-if "tests: failed" in source:
-    say("！！这一批的截图测试重跑后仍有失败，截图可能不全：看下面输出目录里的 ui-test.log 末尾")
+# tests: 的值不是 success 就提醒（failed / 部分失败 / 缺字段都算）：截图任务不因测试失败标红，
+# 光看任务状态发现不了截图不全
+tests_value = next((line.split(":", 1)[1].strip() for line in source.splitlines()
+                    if line.startswith("tests:")), "")
+if tests_value != "success":
+    say(f"！！SOURCE.txt 的 tests: 是 {tests_value or '（缺失）'}（不是 success）："
+        f"截图可能不全，看下面输出目录里的 ui-test.log 末尾")
 out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, ".ci-screens", commit[:7])
 os.makedirs(out, exist_ok=True)
 items = json.loads(fetch(f"https://api.github.com/repos/{REPO}/contents/shots?ref={BRANCH}"))
