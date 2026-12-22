@@ -162,21 +162,40 @@ final class SecurityModel {
         }
     }
 
-    /// 关闭 Face ID 应用锁前先经系统生物识别/锁屏密码验证，防止拿到已解锁手机即可直接关锁
-    @MainActor func verifyBeforeDisablingLock() async -> Bool {
+    /// 关闭 Face ID 应用锁前先经系统生物识别/锁屏密码验证，防止拿到已解锁手机即可直接关锁。
+    /// 失败即保持锁定（fail closed）：只有「设备没设锁屏密码」这一种情况放行（此时锁形同虚设），
+    /// 其余错误（弹窗被系统取消、notInteractive / invalidContext 等）一律不放行并给出提示；
+    /// 验证通过后还要复核会话仍在登录态（验证期间可能登录过期 / 被顶下线）
+    @MainActor func verifyBeforeDisablingLock(_ app: AppModel) async -> Bool {
         let context = LAContext()
         var policyError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            return true
+            if (policyError as? LAError)?.code == .passcodeNotSet {
+                return true
+            }
+            app.toast.show("无法发起身份验证，应用锁保持开启", style: .warning)
+            return false
         }
-        return await withCheckedContinuation { continuation in
+        let verified: Bool = await withCheckedContinuation { continuation in
             context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "验证身份以关闭应用锁") { success, _ in
                 continuation.resume(returning: success)
             }
         }
+        guard verified else {
+            app.toast.show("身份验证未通过，应用锁保持开启", style: .warning)
+            return false
+        }
+        // await 期间会话可能已变化：不在登录态时不允许再改安全设置
+        guard app.session.phase == .signedIn else {
+            app.toast.show("登录状态已变化，请重新登录后再关闭应用锁", style: .warning)
+            return false
+        }
+        return true
     }
 
-    /// 文件选择完成：超限直接提示，否则记下待确认
+    /// 文件选择完成：超限直接提示，否则记下待确认。
+    /// 安全作用域访问只在预检文件大小时临时开启并立即释放；确认恢复后由 importBackup
+    /// 重新 startAccessingSecurityScopedResource（URL 一直保留在 pendingImport 里，不复制不搬移）
     func prepareImport(url: URL, _ app: AppModel) {
         let secured = url.startAccessingSecurityScopedResource()
         defer {
@@ -264,7 +283,7 @@ struct SecuritySettingsView: View {
                         .accessibilityHidden(true)
                     Toggle("Face ID 解锁", isOn: biometricLockBinding)
                         .tint(Theme.primary)
-                        .disabled(!model.deviceAuthAvailable)
+                        .disabled(!model.deviceAuthAvailable || model.isVerifyingDisable)
                 }
             } footer: {
                 Text(model.deviceAuthAvailable
@@ -287,9 +306,12 @@ struct SecuritySettingsView: View {
         .sensoryFeedback(.error, trigger: model.errorTick)
         .sensoryFeedback(.selection, trigger: settings.biometricLockEnabled)
         .onChange(of: scenePhase) { _, phase in
-            // 回前台重查锁屏密码状态：可能在中途被设置或关闭
+            // 回前台重查锁屏密码状态：可能在中途被设置或关闭；
+            // 离开前台（进后台 / 被遮罩）即清密码明文：未提交的输入不在内存里过夜
             if phase == .active {
                 model.refreshDeviceAuth()
+            } else {
+                model.wipePasswords()
             }
         }
         .onChange(of: model.currentPassword) { _, _ in
@@ -487,7 +509,7 @@ struct SecuritySettingsView: View {
             .buttonStyle(.plain)
             .foregroundStyle(Theme.danger)
             .disabled(model.passkeyBusy)
-            .accessibilityLabel("删除通行密钥")
+            .accessibilityLabel("删除通行密钥 " + (item.name ?? "未命名"))
         }
         .padding(.vertical, 2)
     }
@@ -516,21 +538,26 @@ struct SecuritySettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 AsyncActionButton(
                     title: model.isBackingUp ? "正在生成…" : "下载全量备份（JSON）",
-                    busy: model.isBackingUp
+                    busy: model.isBackingUp,
+                    disabled: model.isImporting
                 ) {
                     Task { await model.downloadBackup(app) }
                 }
-                AsyncActionButton(
-                    title: model.isImporting ? "恢复中…" : "从备份文件恢复",
-                    style: .secondary,
-                    busy: model.isImporting
-                ) {
-                    showImportPicker = true
+                // 恢复接口是管理员能力（服务端二次校验）：非管理员直接不展示入口
+                if app.session.user?.admin == true {
+                    AsyncActionButton(
+                        title: model.isImporting ? "恢复中…" : "从备份文件恢复",
+                        style: .secondary,
+                        busy: model.isImporting,
+                        disabled: model.isBackingUp
+                    ) {
+                        showImportPicker = true
+                    }
+                    Text("已存在的相同数据自动跳过，可重复执行；成员需先按备份内账号邀请加入。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("已存在的相同数据自动跳过，可重复执行；成员需先按备份内账号邀请加入。")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 4)
         } header: {
@@ -538,7 +565,8 @@ struct SecuritySettingsView: View {
         }
     }
 
-    /// 关闭应用锁前需通过生物识别 / 锁屏密码验证；开启无需再次验证
+    /// 关闭应用锁前需通过生物识别 / 锁屏密码验证；开启无需再次验证。
+    /// 验证在途时开关整体禁用（视觉 + 事件都拦），避免叠出多个系统验证弹窗
     private var biometricLockBinding: Binding<Bool> {
         Binding(
             get: { app.settings.biometricLockEnabled },
@@ -553,7 +581,7 @@ struct SecuritySettingsView: View {
                     }
                     model.isVerifyingDisable = true
                     Task {
-                        let verified = await model.verifyBeforeDisablingLock()
+                        let verified = await model.verifyBeforeDisablingLock(app)
                         model.isVerifyingDisable = false
                         if verified {
                             app.settings.biometricLockEnabled = false

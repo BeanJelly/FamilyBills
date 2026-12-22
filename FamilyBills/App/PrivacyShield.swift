@@ -56,8 +56,9 @@ final class PrivacyShield {
             window.makeKeyAndVisible()
         } else {
             // 纯色遮罩：只负责盖画面。不抢 key 状态、不吞触摸（系统验证弹窗 / 键盘焦点
-            // 仍归主窗口），层级压到主窗口之上、Sheet 之下即可
-            window.windowLevel = .normal + 1
+            // 仍归主窗口）；层级抬到 .alert - 1——盖住主窗口内容、SwiftUI Sheet 与系统分享面板
+            //（它们都在 .alert 之下），只低于系统弹窗与应用锁窗口（.alert + 1）
+            window.windowLevel = .alert - 1
             window.isUserInteractionEnabled = false
             window.rootViewController = UIHostingController(
                 rootView: ShieldCoverView()

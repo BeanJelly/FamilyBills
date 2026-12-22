@@ -47,7 +47,8 @@ final class TokenManagerModel {
     }
 
     @MainActor func generate(_ app: AppModel) async {
-        guard !isGenerating else { return }
+        // 与 revoke 互斥：撤销进行中不再生成（生成响应回来可能覆盖掉刚被撤销对象的展示状态）
+        guard !isGenerating, revokingID == nil else { return }
         isGenerating = true
         loadError = ""
         defer { isGenerating = false }
@@ -78,16 +79,26 @@ final class TokenManagerModel {
         app.toast.success("已复制（仅本机有效，2 分钟后自动清除）")
     }
 
+    /// 清掉「仅显示一次」的新 Token 明文（离开页面 / 切后台时调用）：复制状态一并复位，
+    /// 下次生成的 Token 重新按「未复制」口径确认
+    func clearNewToken() {
+        if !newToken.isEmpty {
+            newToken = ""
+        }
+        copied = false
+    }
+
     @MainActor func revoke(_ app: AppModel, _ token: TokenRow) async {
-        guard revokingID == nil else { return }
+        // 与 generate 互斥：生成进行中不撤销（撤销完成的清理逻辑可能误清刚生成的新 Token）
+        guard revokingID == nil, !isGenerating else { return }
         revokingID = token.id
         defer { revokingID = nil }
         do {
             try await app.services.tokens.revoke(id: token.id)
             // 就地移除即可（同通行密钥删除）：不再整表重拉
             tokens.removeAll { $0.id == token.id }
-            // 撤销凭证操作发生时顺带清掉「仅显示一次」的新 Token 明文，减少敏感值在内存/界面停留时间
-            // （列表里没有新 Token 的 id 映射，撤销任何一个都按保守策略清空）
+            // 撤销凭证操作发生时顺带清掉「仅显示一次」的新 Token 明文，减少敏感值在内存/界面停留时间。
+            // 生成与撤销已互斥：不存在撤销期间又生成了新 Token 被这里误清的情况
             if !newToken.isEmpty {
                 newToken = ""
                 copied = false
@@ -121,14 +132,14 @@ struct TokenManagerView: View {
         .task {
             await model.load(app)
         }
-        // 新 Token 明文只在用户正盯着这个页面时存在：离开页面 / 切后台立即清掉，
+        // 新 Token 明文只在用户正盯着这个页面时存在：离开页面 / 切后台立即清掉（复制状态一并复位），
         // 复制必须走 copyNewToken（localOnly + 120 秒过期），不提供可长按选择的原文
         .onDisappear {
-            model.newToken = ""
+            model.clearNewToken()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
-                model.newToken = ""
+                model.clearNewToken()
             }
         }
         .confirmationDialog("当前 Token 已保存？", isPresented: $showRegenerateConfirm, titleVisibility: .visible) {
@@ -202,7 +213,7 @@ struct TokenManagerView: View {
                 }
             }
             .buttonStyle(.glass)
-            .disabled(model.isGenerating || model.isLoading)
+            .disabled(model.isGenerating || model.isLoading || model.revokingID != nil)
             .accessibilityLabel("生成 Token")
         }
         .padding(.vertical, 4)
@@ -310,8 +321,8 @@ struct TokenManagerView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.danger)
-            .disabled(model.revokingID != nil)
-            .accessibilityLabel("撤销 Token")
+            .disabled(model.revokingID != nil || model.isGenerating)
+            .accessibilityLabel("撤销 Token " + token.tokenPrefix)
         }
         .padding(.vertical, 2)
     }

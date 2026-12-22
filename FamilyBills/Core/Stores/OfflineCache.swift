@@ -8,11 +8,14 @@ struct CachedEnvelope<Value> {
 }
 
 /// 离线写盘用的 Codable 包装（带 schemaVersion，模型演进时自动淘汰不兼容旧缓存）。
-/// generation = 写入时所处的 clearAll() 代数：同一秒内「清空 → 重存」也能靠代数区分新旧文件
+/// generation = 写入时所处的 clearAll() 代数：同一秒内「清空 → 重存」也能靠代数区分新旧文件。
+/// key / group 供 clearGroup 的孤儿文件扫描用（index.json 与磁盘漂移时按内容定向清理）
 private struct StoreEnvelope<Payload: Encodable>: Encodable {
     let schemaVersion: Int
     let savedAt: Date
     let generation: Int
+    let key: String
+    let group: String?
     let data: Payload
 }
 
@@ -22,6 +25,13 @@ private struct LoadEnvelope<Payload: Decodable>: Decodable {
     /// 旧版本缓存没有这个字段（解码为 nil，走 savedAt 与 lastClearedAt 的兼容比较）
     let generation: Int?
     let data: Payload
+}
+
+/// clearGroup 孤儿扫描用的宽容信封（只关心 key / group / generation，其它字段不碰）
+private struct SweepEnvelope: Decodable {
+    let generation: Int?
+    let key: String?
+    let group: String?
 }
 
 /// 内存层缓存条（同会话二次命中免读盘免 JSON 解码）
@@ -50,6 +60,8 @@ final class OfflineCache {
     private var memory: [String: MemoryCacheEntry] = [:]
     /// clearAll() 代数：每次清空 +1；save() 把当前代数写进文件，load() 时代数对不上即视为已被清空的旧文件。
     /// （替代旧的 clearedAt 时间水位：Date 落盘按秒截断，同一秒内「清空 → 重存」会把新文件误删）
+    /// epoch 同步持久化（UserDefaults，键按缓存目录路径区分）：kill-after-logout 后重启，
+    /// 内存代数归零不再把上一账号清空前的旧缓存当「当代」复活；测试临时目录互不串扰
     private var epoch = 0
     /// 兼容旧缓存文件（无 generation 字段）的时间水位
     private var lastClearedAt: Date?
@@ -58,6 +70,10 @@ final class OfflineCache {
 
     init(directory: URL? = nil) {
         self.customDirectory = directory
+        // 同步读持久化代数（init 里不能访问实例成员，目录解析与键名都用 static 助手）：
+        // kill-after-logout 后重启，内存代数归零不再把上一账号清空前的旧缓存当「当代」复活
+        let key = OfflineCache.epochDefaultsKey(for: OfflineCache.resolvedDirectory(directory))
+        self.epoch = UserDefaults.standard.integer(forKey: key)
     }
 
     /// 同分组前缀（如 "stats:12:"）配合 maxGroupEntries 按时间淘汰最旧条目；maxGroupEntries <= 0 不淘汰
@@ -66,7 +82,7 @@ final class OfflineCache {
         let savedAt = Date()
         storeInMemory(key: key, entry: MemoryCacheEntry(savedAt: savedAt, value: value))
         let envelope = StoreEnvelope(schemaVersion: Self.currentSchemaVersion, savedAt: savedAt,
-                                     generation: epoch, data: value)
+                                     generation: epoch, key: key, group: group, data: value)
         guard let payloadData = try? APIJSON.encoder.encode(envelope) else { return }
 
         index[key] = milliseconds(from: savedAt)
@@ -152,7 +168,9 @@ final class OfflineCache {
         }
     }
 
-    /// 按前缀定向失效一整组缓存（如写操作后失效某家庭的 ledger/stats 缓存）
+    /// 按前缀定向失效一整组缓存（如写操作后失效某家庭的 ledger/stats 缓存）。
+    /// index.json 与磁盘可能漂移（写盘在后台队列，崩溃会留下索引里没有的文件）：
+    /// 除按索引清理外，再按文件内容扫描一遍孤儿文件（信封里带着 key / group），漏网的全删
     func clearGroup(_ prefix: String) {
         guard !prefix.isEmpty else { return }
         loadIndexIfNeeded()
@@ -161,7 +179,6 @@ final class OfflineCache {
             memory.removeValue(forKey: key)
         }
         let indexKeys = index.keys.filter { $0.hasPrefix(prefix) }
-        guard !indexKeys.isEmpty else { return }
         let targets = indexKeys.map { fileURL(for: $0) }
         for key in indexKeys {
             index.removeValue(forKey: key)
@@ -169,10 +186,31 @@ final class OfflineCache {
         let idxURL = indexURL
         let idxData = try? APIJSON.encoder.encode(index)
         let dir = directory
+        let epochValue = epoch
         ioQueue.async {
             let fm = FileManager.default
             for url in targets {
                 try? fm.removeItem(at: url)
+            }
+            // 漂移兜底：索引之外落在同组的文件按内容识别（信封 key / group 匹配前缀），一并清掉。
+            // 解码用本闭包自建的解码器：APIJSON.decoder 是主线程隔离的静态属性，
+            // 后台队列访问不了（makeDecoder 是 nonisolated）
+            let sweepDecoder = APIJSON.makeDecoder()
+            if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for file in files {
+                    guard file.lastPathComponent != "index.json",
+                          file.pathExtension.hasPrefix("json") else { continue }
+                    guard let data = try? Data(contentsOf: file),
+                          let envelope = try? sweepDecoder.decode(SweepEnvelope.self, from: data) else {
+                        continue
+                    }
+                    let matchesGroup = (envelope.group?.hasPrefix(prefix) ?? false)
+                        || (envelope.key?.hasPrefix(prefix) ?? false)
+                    let isStaleEpoch = (envelope.generation ?? epochValue) != epochValue
+                    if matchesGroup || isStaleEpoch {
+                        try? fm.removeItem(at: file)
+                    }
+                }
             }
             if let idxData {
                 try? StorageProtection.ensureProtectedDirectory(at: dir)
@@ -191,6 +229,9 @@ final class OfflineCache {
         index = [:]
         indexLoaded = true
         epoch += 1
+        // 代数先同步落盘、再排队删文件：进程在删除完成前被杀（kill-after-logout），
+        // 下次启动读到的代数也已经把残留旧文件判死——User A 的缓存绝不在 User B 面前复活
+        persistEpoch()
         lastClearedAt = Date()
         let dir = directory
         ioQueue.async {
@@ -220,10 +261,25 @@ final class OfflineCache {
     // MARK: - 内部实现
 
     private var directory: URL {
-        if let customDirectory { return customDirectory }
+        OfflineCache.resolvedDirectory(customDirectory)
+    }
+
+    /// 缓存目录解析（static：init 里读持久化代数时还没有可用的实例）
+    private nonisolated static func resolvedDirectory(_ custom: URL?) -> URL {
+        if let custom { return custom }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("FamilyBills/OfflineCache", isDirectory: true)
+    }
+
+    /// epoch 持久化键：按缓存目录路径区分（生产是稳定的 Application Support 路径；
+    /// 单元测试各自的一次性临时目录互不串扰，也不污染真实缓存）
+    private nonisolated static func epochDefaultsKey(for cacheDirectory: URL) -> String {
+        "familybills.offlinecache.epoch." + cacheDirectory.path
+    }
+
+    private func persistEpoch() {
+        UserDefaults.standard.set(epoch, forKey: OfflineCache.epochDefaultsKey(for: directory))
     }
 
     /// 文件名 = key 的 SHA-256 十六进制（key 里可能有 ":@" 等字符，不适合直接做文件名）
@@ -250,9 +306,12 @@ final class OfflineCache {
         index = loaded
     }
 
-    /// index.json 损坏时的兜底：删掉缓存目录下全部文件（含损坏的 index 本身），下次按全新缓存启动
+    /// index.json 损坏时的兜底：删掉缓存目录下全部文件（含损坏的 index 本身），下次按全新缓存启动。
+    /// 全部文件作废 = 旧代数整体失效：代数同样 +1 并同步落盘，防删除途中被杀后复活
     private func wipeOrphanedCacheFiles() {
         memory = [:]
+        epoch += 1
+        persistEpoch()
         let dir = directory
         ioQueue.async {
             let fm = FileManager.default

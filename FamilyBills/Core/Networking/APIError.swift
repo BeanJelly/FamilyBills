@@ -10,7 +10,8 @@ struct APIError: Error, Sendable, Hashable {
     let existing: [Entry]?
 
     var isNetworkError: Bool { status == 0 && code == "NETWORK_ERROR" }
-    var isCancelled: Bool { code == "CANCELLED" }
+    /// 取消只可能来自网络层（status == 0）；服务端永远不会返回 CANCELLED 码
+    var isCancelled: Bool { status == 0 && code == "CANCELLED" }
     var isUnauthorized: Bool { status == 401 }
 
     static func network(writing: Bool) -> APIError {

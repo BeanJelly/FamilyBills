@@ -52,16 +52,8 @@ import SwiftUI
                 username = String(newValue.prefix(32))
             }
         }
-        .onChange(of: password) { _, newValue in
-            if newValue.count > 64 {
-                password = String(newValue.prefix(64))
-            }
-        }
-        .onChange(of: confirm) { _, newValue in
-            if newValue.count > 64 {
-                confirm = String(newValue.prefix(64))
-            }
-        }
+        // 密码不在输入时静默截断：粘贴超长密码时保持原文，由 submit() 的校验给出明确报错
+        //（静默切片会让用户以为注册的是粘贴的原文，之后登录时却对不上）
         .onChange(of: familyName) { _, newValue in
             if newValue.count > 40 {
                 familyName = String(newValue.prefix(40))
@@ -299,8 +291,8 @@ import SwiftUI
             errorTick += 1
             return
         }
-        if password.count < 8 {
-            formError = "密码至少 8 位"
+        if password.count < 8 || password.count > 64 {
+            formError = "密码需 8–64 位"
             errorTick += 1
             return
         }

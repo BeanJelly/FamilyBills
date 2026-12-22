@@ -142,7 +142,9 @@ final class NotificationScheduler {
 
     /// 每日记账 / 每日称重：配置快照未变化时跳过重复重排（force = true 时强制重排）。
     /// 只有「已授权且全部 add 成功」才记快照；未授权 / 注册失败时清掉快照，
-    /// 保证拿到授权后（或下次重试）一定会重建排期
+    /// 保证拿到授权后（或下次重试）一定会重建排期。
+    /// 快照值原样传进 performSyncDailyReminders：拉授权状态期间开关被切换时，
+    /// 已注册的触发器与缓存快照仍然一致（不会「注册了旧值却缓存了新值」）
     func syncDailyReminders(settings: AppSettings, force: Bool = false) async {
         let snapshot = DailyReminderSnapshot(
             ledgerEnabled: settings.dailyLedgerReminderEnabled,
@@ -152,13 +154,20 @@ final class NotificationScheduler {
             privacyOn: settings.privacyOn)
         await runSerialized {
             if !force, self.lastDailySnapshot == snapshot { return }
-            let applied = await self.performSyncDailyReminders(settings: settings)
+            let applied = await self.performSyncDailyReminders(
+                ledgerEnabled: snapshot.ledgerEnabled,
+                ledgerMinutes: snapshot.ledgerMinutes,
+                weightEnabled: snapshot.weightEnabled,
+                weightMinutes: snapshot.weightMinutes,
+                privacyOn: snapshot.privacyOn)
             self.lastDailySnapshot = applied ? snapshot : nil
         }
     }
 
-    /// 返回是否已授权且全部排期写入成功
-    private func performSyncDailyReminders(settings: AppSettings) async -> Bool {
+    /// 返回是否已授权且全部排期写入成功（入参是调用方在发起前拍下的配置快照）
+    private func performSyncDailyReminders(ledgerEnabled: Bool, ledgerMinutes: Int,
+                                           weightEnabled: Bool, weightMinutes: Int,
+                                           privacyOn: Bool) async -> Bool {
         let center = UNUserNotificationCenter.current()
         await refreshStatus()
         guard isAuthorized else {
@@ -172,12 +181,12 @@ final class NotificationScheduler {
         center.removePendingNotificationRequests(
             withIdentifiers: [NotificationKeys.dailyLedger, NotificationKeys.dailyWeight])
         var allSucceeded = true
-        if settings.dailyLedgerReminderEnabled {
-            let time = NotificationPayloadBuilder.minutesToHourMinute(settings.dailyLedgerReminderMinutes)
+        if ledgerEnabled {
+            let time = NotificationPayloadBuilder.minutesToHourMinute(ledgerMinutes)
             let request = repeatingDailyRequest(
                 identifier: NotificationKeys.dailyLedger,
                 hour: time.hour, minute: time.minute,
-                text: NotificationPayloadBuilder.buildDailyLedgerContent(privacyOn: settings.privacyOn),
+                text: NotificationPayloadBuilder.buildDailyLedgerContent(privacyOn: privacyOn),
                 category: NotificationCategoryID.dailyLedger)
             do {
                 try await center.add(request)
@@ -185,12 +194,12 @@ final class NotificationScheduler {
                 allSucceeded = false
             }
         }
-        if settings.dailyWeightReminderEnabled {
-            let time = NotificationPayloadBuilder.minutesToHourMinute(settings.dailyWeightReminderMinutes)
+        if weightEnabled {
+            let time = NotificationPayloadBuilder.minutesToHourMinute(weightMinutes)
             let request = repeatingDailyRequest(
                 identifier: NotificationKeys.dailyWeight,
                 hour: time.hour, minute: time.minute,
-                text: NotificationPayloadBuilder.buildDailyWeightContent(privacyOn: settings.privacyOn),
+                text: NotificationPayloadBuilder.buildDailyWeightContent(privacyOn: privacyOn),
                 category: NotificationCategoryID.dailyWeight)
             do {
                 try await center.add(request)
@@ -205,9 +214,11 @@ final class NotificationScheduler {
     // MARK: 到期账单提醒
 
     /// 便捷入口：保留对外签名兼容；内部先并发拉取网络再串行写本地排期。返回是否至少有一路成功同步。
+    /// verifyLive 里复核会话作用域：拉取期间换号 / 换家庭时，旧作用域的账单不再写进排期
     @discardableResult
     func syncBillReminders(app: AppModel) async -> Bool {
         let privacySnapshot = app.settings.privacyOn
+        let startScope = app.session.scope
         return await syncBillReminders(
             enabled: app.settings.billDueReminderEnabled,
             signedIn: app.session.phase == .signedIn,
@@ -216,10 +227,11 @@ final class NotificationScheduler {
             fetchRecurring: { try await app.services.recurring.list() },
             fetchCreditBills: { try await app.services.accounts.creditBills() },
             fetchReceivables: { try await app.services.settlement.receivables(progress: "open", size: 50).items },
-            // 拉取期间开关可能被切换（隐私模式 / 关提醒 / 进示例）：写排期前按最新状态复核
+            // 拉取期间开关可能被切换（隐私模式 / 关提醒 / 进示例 / 换作用域）：写排期前按最新状态复核
             verifyLive: {
                 app.settings.billDueReminderEnabled
                     && app.session.phase == .signedIn
+                    && app.session.scope == startScope
                     && app.settings.privacyOn == privacySnapshot
                     && !app.demo
             }
@@ -260,10 +272,16 @@ final class NotificationScheduler {
             return false
         }
 
-        // 网络 I/O 放在串行排期链之外，避免慢网阻塞聊天横幅与登出清理
+        // 网络 I/O 放在串行排期链之外，避免慢网阻塞聊天横幅与登出清理。
+        // defer 兜底取消：本函数提前返回（如全部失败）时残留的拉取任务不再空转占连接
         let recurringTask = Task { try await fetchRecurring() }
         let creditTask = Task { try await fetchCreditBills() }
         let receivableTask = Task { try await fetchReceivables() }
+        defer {
+            recurringTask.cancel()
+            creditTask.cancel()
+            receivableTask.cancel()
+        }
         let fetched = BillChannelFetchResult(
             recurring: try? await recurringTask.value,
             creditBills: try? await creditTask.value,

@@ -10,6 +10,21 @@ struct DownloadedFile: Sendable {
     let data: Data
     let fileName: String
 
+    /// 文件名截断到 255 个 UTF-8 字节以内（文件系统单分量名上限；含调用方拼接的前缀）。
+    /// 按字符边界截断，绝不截出半个多字节字符；截完为空时回退 download.bin
+    nonisolated static func clampedFileName(_ name: String, byteLimit: Int = 255) -> String {
+        guard name.utf8.count > byteLimit else { return name }
+        var result = ""
+        var usedBytes = 0
+        for character in name {
+            let characterBytes = String(character).utf8.count
+            if usedBytes + characterBytes > byteLimit { break }
+            result.append(character)
+            usedBytes += characterBytes
+        }
+        return result.isEmpty ? "download.bin" : result
+    }
+
     /// 写入临时目录并返回 URL（启用系统文件保护；支持可选唯一前缀避免同名附件互相覆盖）
     func writeToTemporaryDirectory(prefix: String? = nil) throws -> URL {
         var safeName = (fileName as NSString).lastPathComponent
@@ -25,6 +40,8 @@ struct DownloadedFile: Sendable {
             // 无前缀时也强制唯一：并发下载共用默认名（export.csv / backup.json）时不互相覆盖
             safeName = UUID().uuidString + "-" + safeName
         }
+        // 服务器下发的文件名可能极长（Content-Disposition 不限长）：连同前缀一起截到 255 字节
+        safeName = DownloadedFile.clampedFileName(safeName)
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
         try data.write(to: destination, options: StorageProtection.strictTemporaryWriteOptions)
         return destination
@@ -59,6 +76,14 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    /// 上传任务同样拒绝重定向（会话级委托也会拦，这里显式再拦一层）
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
                     totalBytesExpectedToSend: Int64) {
@@ -80,6 +105,19 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
         if shouldReport {
             onProgress(clamped)
         }
+    }
+}
+
+/// 拒绝一切 HTTP 重定向的会话级委托：301 / 302 / 307 / 308 会把自定义头与请求体原样转发到
+/// Location 指向的任意主机（跨站重定向会泄露 Cookie 与 X-Ledger-Client-Protocol 等凭据头，
+/// 307 / 308 还会把整个请求体重放到别处）。API 客户端应把重定向当作配置错误直接失败，
+/// 而不是替服务器追过去。
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -120,6 +158,12 @@ final class APIClient {
     var onUnauthorized: (() -> Void)?
 
     private var lastUnauthorizedAt: Date = .distantPast
+    /// 认证代数：updateBaseURL / advanceAuthEpoch（登出、换号）时 +1。
+    /// 请求发出前记下代数，非 2xx 回来时代数已变说明会话已被替换——陈旧的 401
+    /// 不再触发 onUnauthorized，防止把刚登录的新用户登出
+    private var authEpoch = 0
+    /// 拒绝重定向的会话委托（两个 Session 共用一个实例）
+    private let redirectDelegate = NoRedirectDelegate()
 
     /// 支持注入自定义 URLSessionConfiguration（单元测试可通过 URLProtocol 拦截请求，无需侵入生产代码）
     init(baseURL: URL, configuration: URLSessionConfiguration? = nil) {
@@ -142,7 +186,7 @@ final class APIClient {
             #endif
             sessionConfig = defaultConfig
         }
-        self.session = URLSession(configuration: sessionConfig)
+        self.session = URLSession(configuration: sessionConfig, delegate: redirectDelegate, delegateQueue: nil)
 
         let streamConfig: URLSessionConfiguration
         if let custom = configuration {
@@ -159,17 +203,28 @@ final class APIClient {
         }
         streamConfig.timeoutIntervalForRequest = 360
         streamConfig.timeoutIntervalForResource = 604_800
-        self.sseSession = URLSession(configuration: streamConfig)
+        self.sseSession = URLSession(configuration: streamConfig, delegate: redirectDelegate, delegateQueue: nil)
     }
 
-    /// 末尾多余的 "/" 会被归一化
+    /// 末尾多余的 "/" 会被归一化。保持非可选（调用方兼容）；非法地址（空串、非 http(s)、
+    /// 无主机名）不再落到 file:/// 让请求报莫名其妙的错——回退默认服务器
     convenience init(baseURLString: String, configuration: URLSessionConfiguration? = nil) {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(baseURL: URL(string: trimmed) ?? URL(fileURLWithPath: "/"), configuration: configuration)
+        var parsed: URL?
+        if let candidate = URL(string: trimmed),
+           let scheme = candidate.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let host = candidate.host, !host.isEmpty {
+            parsed = candidate
+        }
+        let resolved = parsed
+            ?? URL(string: AppConfig.defaultServerURLString)
+            ?? URL(fileURLWithPath: "/")
+        self.init(baseURL: resolved, configuration: configuration)
     }
 
     /// 更换服务器地址：去掉尾斜杠、删掉旧服务器的全部 Cookie（含前导点 domain 与 /api 路径域）、
-    /// 取消两个 Session 上的在途请求、重置 401 去抖时间戳。旧站会话绝不能带进新站。
+    /// 取消两个 Session 上的在途请求、递增认证代数并重置 401 去抖时间戳。旧站会话绝不能带进新站。
     func updateBaseURL(_ url: URL) {
         var text = url.absoluteString
         while text.hasSuffix("/") {
@@ -181,6 +236,18 @@ final class APIClient {
         baseURL = next
         deleteCookies(matchingHost: oldBase.host)
         lastUnauthorizedAt = .distantPast
+        advanceAuthEpoch()
+    }
+
+    /// 登出 / 换号（SessionStore.setSession）时调用：递增认证代数并取消两个 Session 上的
+    /// 全部在途请求——陈旧的 401 与迟到响应从此与新会话无关
+    func advanceAuthEpoch() {
+        authEpoch += 1
+        cancelAllInFlightTasks()
+    }
+
+    /// 取消两个 Session 上的全部在途请求
+    func cancelAllInFlightTasks() {
         session.getAllTasks { tasks in
             for task in tasks {
                 task.cancel()
@@ -193,37 +260,49 @@ final class APIClient {
         }
     }
 
-    /// 删除 host（及父子域 / 前导点写法）下的全部 Cookie；host 为 nil 时全删（不应发生）
-    private func deleteCookies(matchingHost host: String?) {
-        guard let storage = session.configuration.httpCookieStorage else { return }
+    /// 删除 host（及父子域 / 前导点写法）下的全部 Cookie；host 为 nil 时全删。
+    /// 两个 Session 共用同一个 Cookie 存储时只清一次，存储不同则都清（登出 / 换服务器共用入口）
+    func deleteCookies(matchingHost host: String?) {
+        var storages: [HTTPCookieStorage] = []
+        if let storage = session.configuration.httpCookieStorage {
+            storages.append(storage)
+        }
+        if let sseStorage = sseSession.configuration.httpCookieStorage,
+           !storages.contains(where: { $0 === sseStorage }) {
+            storages.append(sseStorage)
+        }
         guard let host, !host.isEmpty else {
-            for cookie in storage.cookies ?? [] {
-                storage.deleteCookie(cookie)
+            for storage in storages {
+                for cookie in storage.cookies ?? [] {
+                    storage.deleteCookie(cookie)
+                }
             }
             return
         }
         let lowered = host.lowercased()
-        for cookie in storage.cookies ?? [] {
-            var domain = cookie.domain.lowercased()
-            if domain.hasPrefix(".") {
-                domain = String(domain.dropFirst())
+        for storage in storages {
+            for cookie in storage.cookies ?? [] {
+                var domain = cookie.domain.lowercased()
+                if domain.hasPrefix(".") {
+                    domain = String(domain.dropFirst())
+                }
+                guard lowered == domain || lowered.hasSuffix("." + domain) || domain.hasSuffix("." + lowered) else {
+                    continue
+                }
+                storage.deleteCookie(cookie)
             }
-            guard lowered == domain || lowered.hasSuffix("." + domain) || domain.hasSuffix("." + lowered) else {
-                continue
-            }
-            storage.deleteCookie(cookie)
         }
     }
 
-    /// 动态路径段安全编码：拒绝空串 / "." / ".."；其余字符按 urlPathAllowed（再去掉 /?#）
+    /// 动态路径段安全编码：拒绝空串 / "." / ".."；其余字符按 urlPathAllowed（再去掉 /?#;）
     /// 百分号编码。插值进 URL 路径的动态段（邀请 token、附件 id、自动化任务名）一律先过这里，
-    /// 防止恶意值借 / ? # 越权访问别的接口
+    /// 防止恶意值借 / ? # ; 越权访问别的接口（; 在部分服务器实现里等价于路径参数分隔符）
     nonisolated static func encodePathSegment(_ value: String) throws -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else {
             throw APIPathSegmentError(value: value)
         }
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#;"))
         guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed),
               !encoded.isEmpty else {
             throw APIPathSegmentError(value: value)
@@ -245,8 +324,11 @@ final class APIClient {
         }
         let trimmedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        let basePath = components?.path ?? ""
-        components?.path = basePath + "/api/" + trimmedPath
+        // 路径段（encodePathSegment 的产物）已经是百分号编码形态：必须赋给 percentEncodedPath，
+        // 若赋给 path，URLComponents 会把段里已有的 % 再编码成 %25（双重编码，接口必然 404）。
+        // basePath 取编码形态（percentEncodedPath），拼接结果仍是合法的编码路径
+        let encodedBasePath = components?.percentEncodedPath ?? ""
+        components?.percentEncodedPath = encodedBasePath + "/api/" + trimmedPath
         if !items.isEmpty {
             components?.queryItems = items
             if let encoded = components?.percentEncodedQuery {
@@ -329,6 +411,7 @@ final class APIClient {
                 Task { @MainActor in progress(fraction) }
             }
         }
+        let requestEpoch = authEpoch
         let data: Data
         let response: URLResponse
         defer { delegate?.invalidate() }
@@ -341,7 +424,7 @@ final class APIClient {
             throw invalidResponseError()
         }
         guard isSuccessful(http.statusCode) else {
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
+            throw apiFailure(path: path, statusCode: http.statusCode, data: data, requestEpoch: requestEpoch)
         }
         guard !data.isEmpty else { throw invalidResponseError() }
         do {
@@ -416,6 +499,8 @@ final class APIClient {
     /// retryable = false 用于「重复执行有副作用」的 GET（如 regenerate 月度复盘会重复扣 LLM 额度）
     private func executeWithRetry(_ httpRequest: URLRequest, method: HTTPMethod,
                                   path: String, retryable: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        // 请求发出前记下认证代数：响应回来时若已换号 / 登出，陈旧的 401 不再触发登出
+        let requestEpoch = authEpoch
         let maxAttempts = (method == .get && retryable) ? 2 : 1
         var attempt = 0
         while true {
@@ -447,7 +532,7 @@ final class APIClient {
             #if DEBUG
             UITestSupport.logHTTPStatus(path: path, status: http.statusCode, body: data)
             #endif
-            throw apiFailure(path: path, statusCode: http.statusCode, data: data)
+            throw apiFailure(path: path, statusCode: http.statusCode, data: data, requestEpoch: requestEpoch)
         }
     }
 
@@ -517,15 +602,21 @@ final class APIClient {
         return APIError.network(writing: method != .get)
     }
 
-    /// 非 2xx：解析 {code, message, existing}；401 且不是登录/改密接口先触发去抖的 onUnauthorized
-    private func apiFailure(path: String, statusCode: Int, data: Data) -> APIError {
+    /// 非 2xx：解析 {code, message, existing}；401 且不是登录/改密接口先触发去抖的 onUnauthorized。
+    /// requestEpoch 是请求发出时的认证代数：响应回来时若代数已变（登出 / 换号 / 换服务器），
+    /// 这个 401 属于被替换的旧会话，不再触发登出，防止把刚登录的新用户顶掉
+    private func apiFailure(path: String, statusCode: Int, data: Data,
+                            requestEpoch: Int? = nil) -> APIError {
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let isAuthEntryOrPassword = normalizedPath == "auth/login" || normalizedPath == "auth/password"
         if statusCode == 401 && !isAuthEntryOrPassword {
-            let now = Date()
-            if now.timeIntervalSince(lastUnauthorizedAt) >= 0.5 {
-                lastUnauthorizedAt = now
-                onUnauthorized?()
+            let epochMatches = requestEpoch == nil || requestEpoch == authEpoch
+            if epochMatches, !Task.isCancelled {
+                let now = Date()
+                if now.timeIntervalSince(lastUnauthorizedAt) >= 0.5 {
+                    lastUnauthorizedAt = now
+                    onUnauthorized?()
+                }
             }
         }
         let body = try? APIJSON.decoder.decode(ServerErrorBody.self, from: data)
@@ -537,19 +628,39 @@ final class APIClient {
         )
     }
 
+    /// 在 header 里按参数边界定位 `name`（名字前必须是开头 / ';' / 空白），返回 "=" 之后的原始值。
+    /// 边界检查防止 xfilename= 之类的前缀误匹配；名字后面必须紧跟 "="，
+    /// 因此搜 "filename" 不会命中 "filename*=…" 的参数名
+    private nonisolated static func parameterValue(_ name: String, in disposition: String) -> String? {
+        var searchStart = disposition.startIndex
+        while searchStart < disposition.endIndex,
+              let match = disposition.range(of: name, options: .caseInsensitive,
+                                            range: searchStart..<disposition.endIndex) {
+            searchStart = disposition.index(after: match.lowerBound)
+            let atBoundary = match.lowerBound == disposition.startIndex
+                || disposition[disposition.index(before: match.lowerBound)] == ";"
+                || disposition[disposition.index(before: match.lowerBound)] == " "
+            guard atBoundary else { continue }
+            var cursor = match.upperBound
+            while cursor < disposition.endIndex, disposition[cursor] == " " {
+                cursor = disposition.index(after: cursor)
+            }
+            guard cursor < disposition.endIndex, disposition[cursor] == "=" else { continue }
+            return String(disposition[disposition.index(after: cursor)...])
+        }
+        return nil
+    }
+
     /// 解析 Content-Disposition：优先 filename*=charset'lang'value（RFC 5987，百分号解码），
-    /// 回退 filename="…"（原样使用，不做百分号解码，避免文件名本来就含 % 时被破坏）
+    /// 回退 filename="…"（原样使用，不做百分号解码，避免文件名本来就含 % 时被破坏）。
+    /// 两种形式的参数名都要求出现在参数边界上，结果截到 255 个 UTF-8 字节以内
     private func fileName(from response: HTTPURLResponse, mimeType: String) -> String {
         let disposition = response.value(forHTTPHeaderField: "Content-Disposition") ?? ""
-        if let range = disposition.range(of: "filename*", options: .caseInsensitive) {
-            var candidate = String(disposition[range.upperBound...])
-            if let equals = candidate.firstIndex(of: "=") {
-                candidate = String(candidate[candidate.index(after: equals)...])
-            }
+        if let raw = Self.parameterValue("filename*", in: disposition) {
+            var candidate = raw.trimmingCharacters(in: .whitespaces)
             if let semicolon = candidate.firstIndex(of: ";") {
                 candidate = String(candidate[..<semicolon])
             }
-            candidate = candidate.trimmingCharacters(in: .whitespaces)
             // RFC 5987：charset'lang'value —— 取第二个 ' 之后的值部分（lang 里也可能没有内容，如 UTF-8''…）
             if candidate.contains("'") {
                 let parts = candidate.split(separator: "'", omittingEmptySubsequences: false).map(String.init)
@@ -561,24 +672,39 @@ final class APIClient {
                 candidate = decoded
             }
             if !candidate.isEmpty {
-                return candidate
+                return DownloadedFile.clampedFileName(candidate)
             }
         }
-        if let range = disposition.range(of: "filename=", options: .caseInsensitive) {
-            var candidate = String(disposition[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if let raw = Self.parameterValue("filename", in: disposition) {
+            var candidate = raw.trimmingCharacters(in: .whitespaces)
             if candidate.hasPrefix("\"") {
-                // 带引号：文件名内部可能含分号，取开引号后的第一个闭引号
+                // 带引号：文件名内部可能含分号与 \" 转义（RFC 2616 quoted-string）——
+                // 反斜杠后面的字符属于文件名本身，遇到未转义的闭引号才算结束
                 let inner = String(candidate.dropFirst())
-                if let close = inner.firstIndex(of: "\"") {
-                    candidate = String(inner[..<close])
-                } else {
-                    candidate = inner
+                var value = ""
+                var index = inner.startIndex
+                while index < inner.endIndex {
+                    let character = inner[index]
+                    if character == "\\" {
+                        let next = inner.index(after: index)
+                        if next < inner.endIndex {
+                            value.append(inner[next])
+                            index = inner.index(after: next)
+                        } else {
+                            index = next
+                        }
+                        continue
+                    }
+                    if character == "\"" { break }
+                    value.append(character)
+                    index = inner.index(after: index)
                 }
+                candidate = value
             } else if let semicolon = candidate.firstIndex(of: ";") {
                 candidate = String(candidate[..<semicolon])
             }
             if !candidate.isEmpty {
-                return candidate
+                return DownloadedFile.clampedFileName(candidate)
             }
         }
         if mimeType.contains("json") { return "backup.json" }

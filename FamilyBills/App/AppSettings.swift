@@ -39,6 +39,30 @@ enum AppConfig {
         }
         return text
     }
+
+    /// 服务器地址的统一严格校验（URLComponents，比 URL 更严）：scheme 必须是 http / https、
+    /// 主机非空、不带账号 / 密码 / 查询串 / 锚点、端口在 1…65535；路径尾斜杠去掉。
+    /// 校验通过返回归一化后的地址，非法返回 nil——登录页输入框、AppModel.updateServerURL、
+    /// AppSettings.baseURL 三处共用同一把尺子
+    static func validatedServerURLString(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidate = trimmed
+        while candidate.hasSuffix("/") {
+            candidate = String(candidate.dropLast())
+        }
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              // 拒绝带账号密码 / 查询串 / 锚点的地址（它们不属于服务器基地址，且可能被用来注入参数）
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              // 端口必须在 1…65535（0 与负数、超大值都拒绝）
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
+            return nil
+        }
+        return candidate
+    }
 }
 
 enum AppearanceSetting: String, Codable, Hashable, Sendable, CaseIterable {
@@ -184,20 +208,14 @@ final class AppSettings {
             .map { Date(timeIntervalSince1970: $0) }
     }
 
-    /// 解析失败、scheme 不是 http/https、或没有主机名的都返回 nil
+    /// 非法地址（scheme 不对、无主机名、带账号密码 / 查询 / 锚点、端口越界）都返回 nil
     var baseURL: URL? {
         var text = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
             text = AppConfig.defaultServerURLString
         }
-        while text.hasSuffix("/") {
-            text.removeLast()
-        }
-        guard let url = URL(string: text) else { return nil }
-        let scheme = url.scheme?.lowercased()
-        guard scheme == "http" || scheme == "https" else { return nil }
-        guard let host = url.host, !host.isEmpty else { return nil }
-        return url
+        guard let validated = AppConfig.validatedServerURLString(text) else { return nil }
+        return URL(string: validated)
     }
 
     /// 供 RootView.preferredColorScheme 使用；.system → nil

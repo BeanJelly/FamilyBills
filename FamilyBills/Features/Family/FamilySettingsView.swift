@@ -105,8 +105,14 @@ struct FamilySettingsView: View {
         .task {
             await model.load(app)
         }
-        // 邀请链接是一次性注册凭证：到期自动从页面清掉，离开页面也立即清掉
-        .task {
+        // features 拉取失败时（maxMembers 会一直按默认 2 显示）可下拉重试
+        .refreshable {
+            await model.load(app)
+        }
+        // 邀请链接是一次性注册凭证：到期自动从页面清掉，离开页面也立即清掉。
+        // task(id:) 按链接重启计时：刚生成 / 重新生成邀请时旧任务取消、按新到期时间重睡，
+        // 不再因为首次进入时 invitation == nil 立即退出后再也不重启
+        .task(id: model.invitation?.url) {
             await model.clearInviteWhenExpired()
         }
         .onDisappear {
@@ -274,10 +280,11 @@ struct FamilySettingsView: View {
             Text("邀请链接")
                 .font(.caption)
                 .foregroundStyle(Theme.textSecondary)
+            // 邀请链接等于一次性注册凭证：不开 textSelection（长按复制会绕过
+            // copyInviteLink 的 localOnly + 5 分钟过期策略，把凭证带进通用剪贴板）
             Text(invitation.url)
                 .font(.footnote)
                 .foregroundStyle(Theme.text)
-                .textSelection(.enabled)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)

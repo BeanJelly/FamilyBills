@@ -97,20 +97,26 @@ final class AppModel {
     @ObservationIgnored private var pendingBudgetCheck = false
     /// 启动 / 应用锁期间收到的深链先暂存，就绪后由 consumePendingDeepLinkIfReady 消费
     @ObservationIgnored private var pendingURL: URL?
+    /// 启动时是否清理残留临时文件（单元测试注入 false：不删全局临时目录，也不碰默认 UserDefaults）
+    @ObservationIgnored private let cleanupTempOnBootstrap: Bool
 
     init(
         offlineCache: OfflineCache? = nil,
         notificationCenter: NotificationCenter? = nil,
         sessionDirectory: URL? = nil,
         quickEntryDirectory: URL? = nil,
-        quickEntryLegacyDefaults: UserDefaults? = nil
+        quickEntryLegacyDefaults: UserDefaults? = nil,
+        settings injectedSettings: AppSettings? = nil,
+        api injectedAPI: APIClient? = nil,
+        offlineQueueDirectory: URL? = nil,
+        cleanupTempOnBootstrap: Bool = true
     ) {
-        let settings = AppSettings()
+        let settings = injectedSettings ?? AppSettings()
         self.settings = settings
         let baseURL = settings.baseURL
             ?? URL(string: AppConfig.defaultServerURLString)
             ?? URL(fileURLWithPath: "/")
-        let api = APIClient(baseURL: baseURL)
+        let api = injectedAPI ?? APIClient(baseURL: baseURL)
         self.api = api
         let services = Services(api: api)
         self.services = services
@@ -129,8 +135,15 @@ final class AppModel {
         self.features = FeaturesStore(api: api)
         self.editor = EditorState()
         self.offlineQueue = OfflineQueue(send: { item in
-            try await api.requestEmpty(.post, item.path, body: item.body)
-        })
+            // 路径白名单：离线队列只会重放「新增收支 / 转账」两个接口（支持带或不带前导斜杠），
+            // 其它路径一律拒绝——队列文件被篡改时也不会把请求发到别的接口
+            let normalizedPath = item.path.hasPrefix("/") ? String(item.path.dropFirst()) : item.path
+            guard normalizedPath == "entries" || normalizedPath == "transfers" else {
+                throw APIError(status: 400, code: "INVALID_OFFLINE_PATH",
+                               message: "离线暂存的请求路径不合法。", existing: nil)
+            }
+            try await api.requestEmpty(.post, normalizedPath, body: item.body)
+        }, directory: offlineQueueDirectory)
         let quickEntry = QuickEntryStore(
             scopeProvider: { [weak session] in session?.scope ?? "" },
             directory: quickEntryDirectory,
@@ -140,6 +153,7 @@ final class AppModel {
         self.usage = UsageTracker(api: api)
         self.chat = ChatStore(api: api, chat: services.chat, session: session)
         self.notifications = NotificationScheduler()
+        self.cleanupTempOnBootstrap = cleanupTempOnBootstrap
         session.onClear = { [weak quickEntry] clearedScope in
             quickEntry?.clear(scope: clearedScope)
         }
@@ -171,7 +185,9 @@ final class AppModel {
 
     /// 启动：清理残留临时文件 → 连通性监听 → 会话初始化 → 已登录则上锁（按设置）、启动聊天、并发刷新分类/预算/离线重放/通知
     func bootstrap() async {
-        Task { await StorageProtection.cleanupTemporaryArtifactsInBackground() }
+        if cleanupTempOnBootstrap {
+            Task { await StorageProtection.cleanupTemporaryArtifactsInBackground() }
+        }
         connectivity.start()
         await session.initialize()
         guard session.phase == .signedIn else {
@@ -187,6 +203,8 @@ final class AppModel {
         // 磁盘缓存会话已恢复登录态：先按设置上锁（防验证前露出一帧缓存数据），再补登录后的数据刷新
         lockIfNeeded()
         needsAutoUnlockOnActive = isLocked
+        // 锁定期间不启动聊天 / 不拉数据 / 不重放离线队列（didSignIn 内部有 isLocked 守卫），
+        // 解锁成功后由 unlock() 统一补跑
         await didSignIn()
         #if DEBUG
         UITestSupport.applyLaunchState(self)
@@ -217,13 +235,17 @@ final class AppModel {
         guard !isSigningOut else { return }
         if let leftAt = backgroundedAt {
             backgroundedAt = nil
-            chat.resume()
-            // 回前台刷新通知排期（内部自带去抖，不会重复拉接口）
-            Task { await syncNotifications() }
-            // 未登录时刷新只会拿到 401 或把登录页变成 ConnectionGateView：只清时间不刷新
-            if session.phase == .signedIn, Date().timeIntervalSince(leftAt) > 30 {
-                Task { try? await session.refresh() }
-                resumeTick += 1
+            // 锁定期间不恢复聊天 / 不同步通知排期 / 不刷新会话：这些副作用等解锁成功后由
+            // unlock() 统一补跑，避免验证还没通过就对外发请求、弹横幅
+            if !isLocked {
+                chat.resume()
+                // 回前台刷新通知排期（内部自带去抖，不会重复拉接口）
+                Task { await syncNotifications() }
+                // 未登录时刷新只会拿到 401 或把登录页变成 ConnectionGateView：只清时间不刷新
+                if session.phase == .signedIn, Date().timeIntervalSince(leftAt) > 30 {
+                    Task { try? await session.refresh() }
+                    resumeTick += 1
+                }
             }
         }
         if isLocked, needsAutoUnlockOnActive {
@@ -307,20 +329,32 @@ final class AppModel {
         }
     }
 
-    /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态
+    /// 退出登录：POST auth/logout（失败也继续）→ 清本地状态。
+    /// 重入守卫防连点；在途请求先取消（logout 不再与旧会话的并发请求互相干扰）；
+    /// 通知排期清理在返回前等它做完（排期链先入队先执行，随后快速重新登录的新排期不会被这次清理误删）
     func signOut() async {
+        guard !isSigningOut else { return }
         isSigningOut = true
         defer { isSigningOut = false }
-        // 先清掉需要阻止 401 重入与保留草稿的本地状态，再调 logout
-        resetLocalState(preserveDraft: false, clearSessionAfterLogout: true)
+        // 取消两个 Session 上的在途请求，并递增认证代数：logout 期间旧请求的迟到 401 不再触发 handleUnauthorized
+        api.advanceAuthEpoch()
+        // 先清掉需要阻止 401 重入与保留草稿的本地状态，再调 logout（UI 立即回登录页，不等网络）
+        resetLocalState(preserveDraft: false, clearSessionAfterLogout: true,
+                        scheduleNotificationCleanup: false)
         try? await services.auth.logout()
         clearSessionCookies()
         session.clear()
+        // 排期清理串行执行完才算退出完成：进行中的通知同步（拉账单列表）期间发生的登出，
+        // 由 NotificationScheduler 的 generation 保证晚到的 applyBillChannelResults 不再写排期
+        await notifications.clearAllOnSignOut()
     }
 
-    /// 统一登出与 401 清理路径：消除两处清理状态漂移（补齐 Cookie、demo、路由栈、临时文件与图片缓存清理）
-    private func resetLocalState(preserveDraft: Bool, clearSessionAfterLogout: Bool = false) {
+    /// 统一登出与 401 清理路径：消除两处清理状态漂移（补齐 Cookie、demo、路由栈、临时文件与图片缓存清理）。
+    /// scheduleNotificationCleanup = false 时由调用方自行 await 清理（signOut），401 路径保持后台清理
+    private func resetLocalState(preserveDraft: Bool, clearSessionAfterLogout: Bool = false,
+                                 scheduleNotificationCleanup: Bool = true) {
         isLocked = false
+        needsAutoUnlockOnActive = false
         signedInScope = ""
         lastBillReminderSyncAt = nil
         lastBudgetCheckAt = nil
@@ -332,9 +366,11 @@ final class AppModel {
         quickEntry.clearCurrentScope()
         usage.reset()
         chat.stop()
-        Task {
-            await notifications.clearAllOnSignOut()
-            await StorageProtection.cleanupTemporaryArtifactsInBackground()
+        if scheduleNotificationCleanup {
+            Task {
+                await notifications.clearAllOnSignOut()
+                await StorageProtection.cleanupTemporaryArtifactsInBackground()
+            }
         }
         editor.parksDraftOnSignOut = preserveDraft
         if !preserveDraft {
@@ -355,25 +391,9 @@ final class AppModel {
     }
 
     /// 删掉本服务器地址下的全部 Cookie（会话 Cookie family_session 在其中）。
-    /// 不用 storage.cookies(for:)：逐条手工匹配 host / 前导点 domain / /api 路径，避免个别写法的 Cookie 漏删
+    /// 匹配逻辑统一走 APIClient.deleteCookies（覆盖 api 与 sseSession 的 Cookie 存储，含父子域与前导点写法）
     private func clearSessionCookies() {
-        guard let storage = api.session.configuration.httpCookieStorage,
-              let host = api.baseURL.host?.lowercased(), !host.isEmpty else { return }
-        for cookie in storage.cookies ?? [] {
-            var domain = cookie.domain.lowercased()
-            if domain.hasPrefix(".") {
-                domain = String(domain.dropFirst())
-            }
-            // host 与 Cookie domain 一致，或互为父子域（api.example.com ↔ example.com）都算旧服务器的
-            guard host == domain || host.hasSuffix("." + domain) || domain.hasSuffix("." + host) else { continue }
-            let cookiePath = cookie.path
-            let basePath = api.baseURL.path
-            // 根路径与 /api 路径域的 Cookie 都要删（basePath 通常为空，兜底匹配自定义前缀）
-            let matchesPath = cookiePath == "/" || cookiePath.hasPrefix("/api")
-                || basePath.isEmpty || cookiePath.hasPrefix(basePath) || basePath.hasPrefix(cookiePath)
-            guard matchesPath else { continue }
-            storage.deleteCookie(cookie)
-        }
+        api.deleteCookies(matchingHost: api.baseURL.host)
     }
 
     func enterDemo() {
@@ -384,11 +404,17 @@ final class AppModel {
         demo = false
     }
 
-    /// 登录页修改服务器地址
+    /// 登录页修改服务器地址：校验通过才持久化；已登录时拒绝（换服务器会清 Cookie、作废在途请求，
+    /// 属于未登录态才能做的操作）
     func updateServerURL(_ string: String) {
-        settings.serverURLString = string
+        guard session.phase != .signedIn else {
+            toast.show("换服务器前请先退出登录", style: .warning)
+            return
+        }
+        guard let validated = AppConfig.validatedServerURLString(string) else { return }
+        settings.serverURLString = validated
         if let url = settings.baseURL {
-            // APIClient 内部负责：去尾斜杠、清旧服务器 Cookie、取消在途请求
+            // APIClient 内部负责：去尾斜杠、清旧服务器 Cookie、取消在途请求、递增认证代数
             api.updateBaseURL(url)
             // 功能开关 / 图片缓存 / 埋点记录都属旧服务器：立即失效 / 清空，避免登录取到旧站的注册开关
             features.invalidate()
@@ -398,10 +424,12 @@ final class AppModel {
         }
     }
 
-    /// 登录 / 注册 / 邀请加入成功、`session.setSession` 之后调用：启动聊天，并发刷新分类、预算、离线队列与通知
+    /// 登录 / 注册 / 邀请加入成功、`session.setSession` 之后调用：启动聊天，并发刷新分类、预算、离线队列与通知。
+    /// 应用锁期间是 no-op：验证没通过前不启动聊天、不拉数据、不重放离线队列；unlock() 成功后统一补跑
     func didSignIn() async {
         let scope = session.scope
         guard !scope.isEmpty else { return }
+        guard !isLocked else { return }
         guard signedInScope != scope else { return }
         signedInScope = scope
         chat.start()
@@ -421,8 +449,10 @@ final class AppModel {
         }
     }
 
-    /// 联网恢复 / 回到前台 / 启动 / 账单页手动同步时尝试重放离线队列（仅当前服务器 + 家庭 + 用户作用域）
+    /// 联网恢复 / 回到前台 / 启动 / 账单页手动同步时尝试重放离线队列（仅当前服务器 + 家庭 + 用户作用域）。
+    /// 应用锁期间不重放：验证没通过前不对外发写请求；解锁后由 didSignIn 统一补跑
     func replayPending() async {
+        guard !isLocked else { return }
         guard connectivity.isOnline, offlineQueue.pendingCount > 0,
               offlineQueue.belongsToCurrent else { return }
         let outcome = await offlineQueue.replay()
@@ -442,6 +472,19 @@ final class AppModel {
         if !oldScope.isEmpty, oldScope != newScope {
             AuthenticatedImage.clearCache()
             router.reset()
+            // 跨家庭 / 跨账号的通知与统计状态全部作废：去抖时间戳与脏标记不再沿用旧作用域，
+            // 埋点记录、旧家庭的快捷记账模板一并清掉（旧的在途账单同步由通知排期的 generation 拦住）
+            lastBillReminderSyncAt = nil
+            lastBudgetCheckAt = nil
+            pendingForceBillSync = false
+            pendingBudgetCheck = false
+            usage.reset()
+            quickEntry.clear(scope: oldScope)
+            if !newScope.isEmpty {
+                // 换家庭 / 换账号（登出路径的排期清理由 resetLocalState 负责）：旧作用域的账单提醒、
+                // 预算预警排期与角标全部清掉，随后的 didSignIn 会按新家庭重建
+                Task { await notifications.clearAllOnSignOut() }
+            }
             // 旧账号打开的详情 / 编辑器对新账号已无意义：无条件关闭全部根级 Sheet；
             // 被关闭的编辑器同时清掉它在共享 EditorState 上留下的归属标记，
             // 避免旧账号的 ownerUserID 残留影响下一次打开编辑器时的判断
@@ -452,6 +495,8 @@ final class AppModel {
             sheets.dismissAll()
         }
         if !newScope.isEmpty {
+            // 未登录深链暂存的邀请 token 一旦登录就作废（邀请页直达走的是登录页路径）
+            router.pendingJoinToken = nil
             if let parked = editor.parkedDraft {
                 // 草稿按「家庭:用户」作用域归属：同账号重登才恢复，换家庭 / 换账号一律丢弃
                 if !parked.ownerScope.isEmpty, parked.ownerScope == newScope {
@@ -470,12 +515,18 @@ final class AppModel {
 
     // MARK: - 深链
 
-    /// familybills:// 深链与通用链接（https/http）。
+    /// familybills:// 深链与通用链接（https/http，且 host 必须与当前服务器一致）。
     /// 启动未完成 / 应用锁期间先暂存 pendingURL，就绪后由 consumePendingDeepLinkIfReady 消费。
     func handleURL(_ url: URL) {
         // scheme 白名单：自定义 scheme 与通用链接；其它（如 itms-apps://）一律忽略
         guard let scheme = url.scheme?.lowercased(),
               scheme == "familybills" || scheme == "https" || scheme == "http" else { return }
+        // 通用链接只认当前服务器的域：别的域发来的 https 链接不进深链表（防钓鱼跳转 / 注入指令）
+        if scheme == "https" || scheme == "http" {
+            guard let linkHost = url.host?.lowercased(), !linkHost.isEmpty,
+                  let serverHost = api.baseURL.host?.lowercased(), !serverHost.isEmpty,
+                  linkHost == serverHost else { return }
+        }
         guard hasBootstrapped, !isLocked else {
             pendingURL = url
             return
@@ -492,9 +543,23 @@ final class AppModel {
         consumeURL(url)
     }
 
+    /// familybills:// 的全部指令词（host 就是指令词；不认识的 host 直接忽略）
+    private nonisolated static let deepLinkCommands: Set<String> = [
+        "join", "chat", "statement", "review", "report", "statistics", "settings", "ledger",
+    ]
+
     /// 执行一条已就绪的深链（供内部复用；调用方保证已过启动与锁定检查）
     private func consumeURL(_ url: URL) {
-        let segments = deepLinkSegments(of: url)
+        let scheme = url.scheme?.lowercased() ?? ""
+        let segments: [String]
+        if scheme == "familybills" {
+            // 自定义 scheme：host 就是指令词。不认识的 host 直接忽略，
+            // 不做通用链接那种「剥掉首段域名」的兜底（familybills://evil/clear 起不到清屏作用）
+            guard let host = url.host?.lowercased(), Self.deepLinkCommands.contains(host) else { return }
+            segments = [host] + url.pathComponents.filter { !$0.isEmpty && $0 != "/" }
+        } else {
+            segments = deepLinkSegments(of: url)
+        }
         // 指令词大小写不敏感：JOIN == join（token 部分保持原样，base64url 大小写敏感）
         guard let rawHead = segments.first else { return }
         let head = rawHead.lowercased()
@@ -536,12 +601,19 @@ final class AppModel {
             // 年份超出合理范围（如 99999 / 负数）时回退当前年份，避免渲染出荒诞的年报页
             let boundedYear = (1900...2100).contains(year) ? year : LedgerDate.currentYear()
             openRouteDestination(.report(year: boundedYear))
-        case "statistics":
-            router.selectedTab = .statistics
-        case "settings":
-            router.selectedTab = .settings
-        case "ledger":
-            router.selectedTab = .ledger
+        case "statistics", "settings", "ledger":
+            // Tab 切换同样不许打断未保存的草稿、不许盖在打开的 Sheet 上
+            guard ensureNoUnsavedEditor() else { return }
+            if sheets.current != nil {
+                sheets.dismissAll()
+            }
+            if head == "statistics" {
+                router.selectedTab = .statistics
+            } else if head == "settings" {
+                router.selectedTab = .settings
+            } else {
+                router.selectedTab = .ledger
+            }
         default:
             break
         }
@@ -560,8 +632,9 @@ final class AppModel {
     }
 
     /// 归一成「路径段数组」= [host] + pathComponents（去掉空串与 "/"）。
-    /// familybills://join/<token> 的指令词落在 host；https 通用链接的首段是域名，
-    /// 不是指令词时丢弃它，保证同一张深链表对两种 scheme 都成立。指令词匹配大小写不敏感。
+    /// familybills://join/<token> 的指令词落在 host（见 consumeURL 的 familybills 分支）；
+    /// https 通用链接的首段是域名，不是指令词时丢弃它，保证同一张深链表对两种 scheme 都成立。
+    /// 指令词匹配大小写不敏感。
     private func deepLinkSegments(of url: URL) -> [String] {
         var parts: [String] = []
         if let host = url.host {
@@ -569,8 +642,7 @@ final class AppModel {
         }
         parts.append(contentsOf: url.pathComponents)
         let segments = parts.filter { !$0.isEmpty && $0 != "/" }
-        let commands: Set<String> = ["join", "chat", "statement", "review", "report", "statistics", "settings", "ledger"]
-        if let first = segments.first, !commands.contains(first.lowercased()), segments.count > 1 {
+        if let first = segments.first, !Self.deepLinkCommands.contains(first.lowercased()), segments.count > 1 {
             return Array(segments.dropFirst())
         }
         return segments
@@ -590,7 +662,8 @@ final class AppModel {
 
     /// 系统生物识别 / 密码验证；成功解除锁定，失败保持锁定。
     /// 策略不可用时只在「设备没设锁屏密码」这一种情况下放行——其余错误（弹窗被系统取消、
-    /// notInteractive / invalidContext 等）保持锁定，否则会绕过应用锁
+    /// notInteractive / invalidContext 等）保持锁定，否则会绕过应用锁。
+    /// 解锁成功即补跑锁定期间被压住的副作用（didSignIn 内部有 isLocked 守卫，锁定时是 no-op）
     func unlock() async {
         guard !isVerifyingUnlock else { return }
         isVerifyingUnlock = true
@@ -600,6 +673,8 @@ final class AppModel {
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
             if (policyError as? LAError)?.code == .passcodeNotSet {
                 isLocked = false
+                needsAutoUnlockOnActive = false
+                resumeAfterUnlock()
             }
             return
         }
@@ -609,8 +684,19 @@ final class AppModel {
             }
         }
         if unlocked {
+            // 手动 / 自动解锁成功都清掉一次性自动解锁标记，避免下一次回前台误触发系统验证
             isLocked = false
+            needsAutoUnlockOnActive = false
+            resumeAfterUnlock()
         }
+    }
+
+    /// 解锁成功后的补跑：登录后的数据刷新（didSignIn：聊天启动、离线重放、通知排期——
+    /// 锁定期间这些都被 isLocked 守卫压住）+ 锁定期间暂停的聊天与通知同步
+    private func resumeAfterUnlock() {
+        Task { await didSignIn() }
+        Task { await syncNotifications() }
+        chat.resume()
     }
 
     // MARK: - 主屏快捷功能
@@ -767,12 +853,15 @@ final class AppModel {
         }
     }
 
-    /// 当月预算预警：仅在已登录、非示例、拉到统计数据且成功评估后返回 true
+    /// 当月预算预警：仅在已登录、非示例、拉到统计数据且成功评估后返回 true。
+    /// 统计请求回来时作用域已变（换家庭 / 换账号）：本次拉到的是别的家庭的支出，绝不再评估预警
     private func checkBudgetAlert() async -> Bool {
         guard session.phase == .signedIn, !demo, settings.budgetAlertEnabled else { return false }
+        let startScope = session.scope
         let month = LedgerDate.currentMonth()
         let query = StatisticsQuery(year: LedgerDate.year(of: month), month: LedgerDate.monthNumber(of: month))
         guard let totals = try? await services.statistics.statistics(query).totals else { return false }
+        guard session.scope == startScope else { return false }
         let spent = max(totals.expense - (totals.refundIncome ?? 0), 0)
         return await notifications.checkBudgetAlert(
             familyId: session.current?.family.id ?? 0,
