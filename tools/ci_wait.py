@@ -7,8 +7,10 @@
 
 用法（仓库根目录）：python -I -X utf8 tools/ci_wait.py <提交前缀> [最多等几分钟，默认 9]
 退出码：0 = 运行已结束且成功；1 = 运行已结束但失败，或没找到运行 / 查询失败；3 = 还没结束。
-注意：编译失败时，被跳过的发布任务也会打印「没有任何步骤执行」——那不是没抢到 runner，
-没抢到 runner 的表现是 build 任务自己 cancelled、约 15 分钟、没有步骤。
+注意：编译失败时，被跳过的发布任务也会打印「没有任何步骤执行」——那不是没抢到 runner。
+没抢到 runner 的表现是某个任务（build 或 UI screenshots，运行 #69 / #73 各遇到过一次）自己
+cancelled、排队约 15 分钟、没有任何步骤，其余任务照常完成；代码没问题，重新触发即可
+（在 Actions 页面点 Re-run failed jobs，或推一个改到非忽略文件的提交）。
 空提交（--allow-empty）不会触发带 paths-ignore 的 push 工作流，重触发请改任意非忽略文件。"""
 import json
 import sys
