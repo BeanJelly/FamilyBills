@@ -3,7 +3,8 @@ import SwiftUI
 // 任务 B8 · 订阅与财务日历（移植 views/SubscriptionsView.vue，Route.subscriptions 目的地）。
 // 上半页 = 周期规则聚合（固定成本总览 / 即将扣款，后端实时算）；
 // 下半页 = 财务日历（周一起始；周期扣款 / 信用卡账单日与还款日 / 储蓄目标日；
-// 扣款日只列严格晚于今天的未来日期，日历本身可翻到未来月查看 upcoming 周期）。
+// 扣款日含今天在内（includeToday，与「即将扣款」daysUntil ≥ 0 同口径），
+// 日历本身可翻到未来月查看 upcoming 周期）。
 
 // MARK: - 日历事件（纯数据）
 
@@ -192,7 +193,7 @@ final class SubscriptionsModel {
         var events: [FinanceCalendarEvent] = []
 
         for rule in rules where rule.active {
-            for due in RecurringMath.recurringDues(for: rule, in: month, today: today) {
+            for due in RecurringMath.recurringDues(for: rule, in: month, today: today, includeToday: true) {
                 var label = rule.categoryName
                 if !rule.noteText.isEmpty {
                     label += " · " + rule.noteText

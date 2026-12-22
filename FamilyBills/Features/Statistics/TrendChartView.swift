@@ -651,13 +651,16 @@ private struct TrendMonthsSummary {
     }
 
     private var yAxisTicks: [Double] {
-        // 峰值按「画出来的正数段」取：柱子只画 value > 0 的段，把负数也加进月度总和
-        // 会把 Y 轴压扁（+5000 / −4000 的月份被压到 1000 的天花板，正数段全被压缩）
+        // 峰值按「画出来的正数段」取：柱子是各系列正数段的堆叠，天花板应该是
+        // 单月各系列正数段的总和——只取单段最大值会低估峰值（三段各 4000 的月份
+        // 实际叠到 12000，Y 轴只给 4000 就截断了）；负数段不画，也不参与求和
         var peak = Decimal(0)
-        for segment in series {
-            for value in segment.monthly where value > peak {
-                peak = value
+        for month in 1...12 {
+            var total = Decimal(0)
+            for segment in series where month <= segment.monthly.count {
+                total += Swift.max(segment.monthly[month - 1], Decimal(0))
             }
+            peak = Swift.max(peak, total)
         }
         return ChartStyle.amountTicks(min: 0, max: peak.doubleValue, baselineAtZero: true)
     }

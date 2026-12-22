@@ -98,9 +98,9 @@ enum ImageCompression {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         // JPEG 不带 alpha：透明背景的 PNG / WebP 直接编码透明区域会变黑，先铺一层白底再编码。
-        // 像素数受限（避免超大透明图铺底时位图缓冲爆内存），超限跳过铺底
+        // 总像素数受限（12 MP：避免超大透明图铺底时位图缓冲爆内存），超限跳过铺底
         let outputImage: CGImage
-        if sourceIsJPEG || max(pixelWidth, pixelHeight) > 12_000_000 {
+        if sourceIsJPEG || pixelWidth * pixelHeight > 12_000_000 {
             outputImage = image
         } else {
             outputImage = flattenedOnWhite(image) ?? image

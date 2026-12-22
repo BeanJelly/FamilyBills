@@ -3,8 +3,11 @@ import Foundation
 // ChatStore 附件上传队列与 SSE / 轮询传输层扩展（从 ChatStore.swift 拆分，逻辑保持完全一致）
 
 /// ChatStore 的弱引用盒：SSE 读取循环只在处理事件 / 收尾的瞬间临时取用 store，
-/// 不再全程强持有（长连接最长 5 分钟，不能拖住 store 的释放时机）
-struct WeakChatStoreReference {
+/// 不再全程强持有（长连接最长 5 分钟，不能拖住 store 的释放时机）。
+/// @MainActor 类天然隐式 Sendable（成员都被主线程隔离保护），非隔离的静态读取循环
+/// 经 `await weakStore.base` 临时取用，不用 @unchecked Sendable
+@MainActor
+final class WeakChatStoreReference {
     fileprivate weak var base: ChatStore?
 
     init(_ base: ChatStore?) {
@@ -243,7 +246,7 @@ extension ChatStore {
                 if Task.isCancelled { return }
                 guard let byte = try await iterator.next() else { break }
                 guard let eventName = parser.feed(byte) else { continue }
-                guard let store = weakStore.base else { return }
+                guard let store = await weakStore.base else { return }
                 let alive = await Self.handleStreamEvent(eventName, rev: rev, token: token, store: store)
                 if !alive { return }
             }
@@ -259,7 +262,7 @@ extension ChatStore {
     /// 流收尾辅助：store 还活着才调它的 handleStreamEnd（弱引用已释放即无事可做）
     private nonisolated static func endStream(rev: Int, token: Int,
                                               weakStore: WeakChatStoreReference) async {
-        guard let store = weakStore.base else { return }
+        guard let store = await weakStore.base else { return }
         await store.handleStreamEnd(rev: rev, token: token)
     }
 
@@ -268,7 +271,7 @@ extension ChatStore {
     private nonisolated static func reportFailure(statusCode: Int, data: Data,
                                                   rev: Int, token: Int,
                                                   weakStore: WeakChatStoreReference) async {
-        guard let store = weakStore.base else { return }
+        guard let store = await weakStore.base else { return }
         await store.reportEventStreamFailure(statusCode: statusCode, data: data, rev: rev, token: token)
     }
 

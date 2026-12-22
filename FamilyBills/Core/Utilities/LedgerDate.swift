@@ -77,7 +77,11 @@ enum LedgerDate {
 
     static func shiftMonth(_ month: String, _ offset: Int) -> String {
         guard let parts = monthParts(month) else { return month }
-        let total = parts.year * 12 + (parts.month - 1) + offset
+        // offset 先收敛到 ±120_000（约一万年的月数）：极端入参（如 Int.max）下
+        // year * 12 + offset 不会整型溢出；超出 1…9999 年的部分反正会被下面
+        // 的年份钳制收敛，收敛后的结果与未钳制时的数学结果一致
+        let safeOffset = min(max(offset, -120_000), 120_000)
+        let total = parts.year * 12 + (parts.month - 1) + safeOffset
         // 欧几里得除法：total 为负（1900 年以前）时，截断的 / 与 % 会产出 "0-01" 这类坏年月
         let year = total >= 0 ? total / 12 : (total - 11) / 12
         let number = ((total % 12) + 12) % 12 + 1

@@ -94,8 +94,9 @@ struct NetWorthView: View {
                     Text("信用卡负债")
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
-                    // 零负债显示「¥0.00」，不再出现「−¥0.00」
-                    Text(data.liabilities > 0
+                    // 零负债显示「¥0.00」，不再出现「−¥0.00」；
+                    // 按展示口径（两位小数四舍五入）判断正负，0.004 这类尾数不渲染成负号
+                    Text(data.liabilities.rounded(toPlaces: 2) > 0
                          ? "−¥" + Money.format(data.liabilities)
                          : Money.signed(-data.liabilities))
                         .font(.subheadline.weight(.semibold))
