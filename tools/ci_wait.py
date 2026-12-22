@@ -47,6 +47,8 @@ def summary(run_id):
             say("（没有查到任何任务）")
             return
         failed_jobs = []
+        # 有没有失败 / 被取消的任务：被跳过的任务是因为它们，还是因为条件本来就不满足
+        broken = any(job.get("conclusion") in ("failure", "cancelled", "timed_out") for job in job_list)
         for job in job_list:
             say(f"任务 {job['name']}：{job.get('conclusion')}（{job.get('started_at')} → {job.get('completed_at')}）")
             for step in job.get("steps") or []:
@@ -54,7 +56,8 @@ def summary(run_id):
                     say(f"  {step['name']}：{step.get('status')} / {step.get('conclusion')}")
             if not job.get("steps"):
                 if job.get("conclusion") == "skipped":
-                    say("  （被跳过：它依赖的任务失败或被取消了）")
+                    say("  （被跳过：" + ("它依赖的任务失败或被取消了）" if broken
+                        else "按条件跳过——例如这次推送只改了 CI / 工具 / 测试，不发版、不递增版本号）"))
                 else:
                     say("  （没有任何步骤执行——没抢到 runner；自动重试工作流会在一两分钟后重跑它，最多试到第 48 次）")
             if job.get("conclusion") not in ("success", "skipped", None):
