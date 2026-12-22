@@ -587,24 +587,32 @@ import SwiftUI
         }
     }
 
-    /// searchAllDates 时顶栏显示「全部日期」胶囊
+    /// searchAllDates 时顶栏显示「全部日期」胶囊；点按退出全部日期（只清这一项，其它筛选保留），
+    /// 回到月份选择器
     private var principalView: some View {
         Group {
             if model.searchAllDates {
-                HStack(spacing: 6) {
-                    Image(systemName: "calendar")
-                        .font(.footnote)
-                        .foregroundColor(Theme.primary)
-                    Text("全部日期")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                Button {
+                    model.searchAllDates = false
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar")
+                            .font(.footnote)
+                            .foregroundColor(Theme.primary)
+                        Text("全部日期")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(Theme.text)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 34)
+                    .contentShape(Capsule())
                 }
-                .padding(.horizontal, 8)
-                .frame(minHeight: 34)
+                .buttonStyle(.plain)
                 .layoutPriority(1)
                 .glassPill()
+                .accessibilityLabel("退出全部日期")
             } else {
                 MonthPicker(month: monthBinding, allowFuture: true)
             }

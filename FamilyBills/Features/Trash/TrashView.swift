@@ -59,6 +59,12 @@ final class TrashModel {
     @ObservationIgnored private var generation = 0
     /// 已并入列表的条目 id（跨页去重，翻页只做 O(pageSize) 追加；非观察字段）
     @ObservationIgnored private var seenIDs: Set<Int> = []
+    /// 当前列表对应的筛选键：筛选变化后的整页加载失败时不再保留旧筛选的行与游标
+    @ObservationIgnored private var loadedFilterKey: String?
+    /// 最近一次失败的是否是「加载更多」：重试按钮按它决定续拉还是整页重载
+    @ObservationIgnored private(set) var failedMore = false
+    /// 本地已移除（恢复 / 彻底删除成功）的条目 id：在途「加载更多」返回时不再把它们并回列表
+    @ObservationIgnored private var removedIDs: Set<Int> = []
 
     var total: Int { result?.total ?? 0 }
     var hasMore: Bool { result?.hasMore ?? false }
@@ -86,6 +92,12 @@ final class TrashModel {
     @MainActor func load(_ app: AppModel, more: Bool = false) async {
         if more {
             guard !isLoading, !isLoadingMore, result?.hasMore == true else { return }
+        } else if loadedFilterKey != filterKey {
+            // 筛选变化后的整页加载：先清掉旧筛选的行 / 游标，失败时也不会拿旧游标在新筛选下续拉
+            rows = []
+            seenIDs = []
+            result = nil
+            failedMore = false
         }
         generation += 1
         let request = generation
@@ -94,6 +106,7 @@ final class TrashModel {
         } else {
             isLoading = true
             isLoadingMore = false
+            failedMore = false
         }
         error = ""
         defer {
@@ -111,10 +124,11 @@ final class TrashModel {
                 size: 20))
             guard request == generation else { return }
             result = page
+            loadedFilterKey = filterKey
             // 按 id 去重合并，保持出现顺序；翻页不再重建已有行的 order+byID
             if more {
                 var appended: [TrashRowSnapshot] = []
-                for item in page.items where !seenIDs.contains(item.id) {
+                for item in page.items where !seenIDs.contains(item.id) && !removedIDs.contains(item.id) {
                     seenIDs.insert(item.id)
                     appended.append(TrashRowSnapshot(entry: item))
                 }
@@ -128,11 +142,14 @@ final class TrashModel {
                 }
                 seenIDs = ids
                 rows = fresh
+                // 全量重取是权威数据：本地移除记录就此作废
+                removedIDs = []
             }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             self.error = APIError.message(error)
+            failedMore = more
         }
     }
 
@@ -142,6 +159,8 @@ final class TrashModel {
 
     @MainActor func openDetail(_ app: AppModel, entry: TrashEntry) async {
         guard detailLoadingID == nil else { return }
+        // 换一条详情就作废上一条挂着的「疑似重复」目标：确认弹层绑定的是当前详情条目
+        duplicateTarget = nil
         detailLoadingID = entry.id
         defer { detailLoadingID = nil }
         do {
@@ -154,12 +173,15 @@ final class TrashModel {
 
     func closeDetail() {
         selected = nil
+        duplicateTarget = nil
     }
 
     /// 就地移除一行并同步总数：恢复 / 彻底删除成功后列表立即反馈，不必等重载返回
     private func removeRow(_ id: Int) {
         rows.removeAll { $0.id == id }
         seenIDs.remove(id)
+        // 记进已移除集合：在途「加载更多」返回时不再把这一行并回列表
+        removedIDs.insert(id)
         if let page = result {
             result = TrashPage(
                 items: page.items.filter { $0.id != id },
@@ -457,7 +479,8 @@ final class TrashModel {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Theme.danger)
                     .frame(minHeight: 44)
-                    .disabled(model.emptying)
+                    // 恢复 / 彻底删除进行中也不允许开清空确认：emptyAll 与它们互斥
+                    .disabled(model.isBusy)
                 }
             }
             .listRowSeparator(.hidden)
@@ -495,12 +518,12 @@ final class TrashModel {
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         } else {
             if !model.error.isEmpty {
-                // 有列表时错误以提示条叠加，不顶掉已加载的行
+                // 有列表时错误以提示条叠加，不顶掉已加载的行；按最近一次失败的方式重试
                 ErrorBanner(message: model.error,
                             actionTitle: "重试",
                             action: {
                                 Task {
-                                    if model.hasMore {
+                                    if model.failedMore {
                                         await model.load(app, more: true)
                                     } else {
                                         await model.load(app)
@@ -608,10 +631,13 @@ final class TrashModel {
     }
 
     private var metaLine: String {
-        // 简短删除时间 + 「删除于」前留空格，不再折行截断；时间已在快照里格式化好
-        var text = entry.memberNickname + " · " + (entry.deletedByNickname ?? "") + " 删除于 "
+        // 简短删除时间；删除人为空时不再出现「·  删除于」的空段；时间已在快照里格式化好
+        var text = entry.memberNickname
+        if let deletedBy = entry.deletedByNickname, !deletedBy.isEmpty {
+            text += " · " + deletedBy
+        }
         if !snapshot.deletedAtShort.isEmpty {
-            text += snapshot.deletedAtShort
+            text += " 删除于 " + snapshot.deletedAtShort
         }
         return text
     }
@@ -689,8 +715,9 @@ final class TrashModel {
 
     private var duplicateBinding: Binding<Bool> {
         Binding(
-            get: { model.duplicateTarget != nil },
-            set: { if !$0 { model.duplicateTarget = nil } }
+            // 只认当前详情条目挂着的「疑似重复」目标：详情已切到别的条目时旧弹层不再弹出
+            get: { model.duplicateTarget?.id == entry.id },
+            set: { if !$0, model.duplicateTarget?.id == entry.id { model.duplicateTarget = nil } }
         )
     }
 
@@ -764,9 +791,7 @@ final class TrashModel {
                 fieldCell("关联支出", value: "#" + String(sourceID))
             }
             fieldCell("发生时间", value: entry.occurredOn + " " + entry.timeText)
-            fieldCell(
-                "删除",
-                value: (entry.deletedByNickname ?? "") + " · " + deletedAtText)
+            fieldCell("删除", value: deletedMetaText)
             fieldCell("录入", value: entry.createdByNickname)
             if !entry.noteText.isEmpty {
                 fieldCell("备注", value: entry.noteText)
@@ -782,6 +807,16 @@ final class TrashModel {
             return LedgerDate.timestamp(deletedAt)
         }
         return ""
+    }
+
+    /// 删除人 + 删除时间：删除人为空时不再出现「·  」空段
+    private var deletedMetaText: String {
+        var text = entry.deletedByNickname ?? ""
+        if !deletedAtText.isEmpty {
+            if !text.isEmpty { text += " · " }
+            text += deletedAtText
+        }
+        return text
     }
 
     private func fieldCell(_ title: String, value: String) -> some View {

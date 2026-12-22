@@ -95,9 +95,13 @@ import PhotosUI
             PhotoPickerButton(
                 label: busy ? "上传中…" : "添加票据",
                 systemImage: "photo.badge.plus",
-                disabled: busy || attachments.count >= 5,
+                // 初始附件列表还在加载时同样禁用：先选图上传会跟 loadAttachments 竞态
+                disabled: busy || isLoading || attachments.count >= 5,
                 onImage: { data in
                     onAdd(data)
+                },
+                onUnavailable: {
+                    app.toast.show("图片读取失败，请重试")
                 }
             )
         }
@@ -117,6 +121,8 @@ import PhotosUI
 
     @ViewBuilder
     private func thumb(_ attachment: EntryAttachment) -> some View {
+        // 常规 5 列网格的缩略图很小：删除钮命中区收窄，别盖住大半张预览图；大字号 3 列保持 44pt
+        let compact = !dynamicTypeSize.isAccessibilitySize
         if attachment.image {
             Button {
                 previewing = attachment
@@ -133,7 +139,7 @@ import PhotosUI
             .buttonStyle(.plain)
             .accessibilityLabel("预览" + attachment.fileName)
             .overlay(alignment: .topTrailing) {
-                removeButton(attachment)
+                removeButton(attachment, compact: compact)
             }
         } else {
             Button {
@@ -156,13 +162,15 @@ import PhotosUI
             .buttonStyle(.plain)
             .accessibilityLabel("附件" + attachment.fileName)
             .overlay(alignment: .topTrailing) {
-                removeButton(attachment)
+                removeButton(attachment, compact: compact)
             }
         }
     }
 
-    private func removeButton(_ attachment: EntryAttachment) -> some View {
-        Button {
+    private func removeButton(_ attachment: EntryAttachment, compact: Bool) -> some View {
+        // 紧凑 5 列时命中区 30×30：44×44 会盖住约七成缩略图，预览几乎点不开
+        let hit: CGFloat = compact ? 30 : 44
+        return Button {
             confirmTarget = attachment
         } label: {
             Image(systemName: "xmark")
@@ -171,13 +179,12 @@ import PhotosUI
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(Theme.panel))
                 .overlay(Circle().strokeBorder(Theme.border, lineWidth: 1))
-                // 44×44 命中区：视觉保持小圆标，指尖不再要点准 20pt 小圈
-                .frame(width: 44, height: 44)
+                .frame(width: hit, height: hit)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(busy)
-        .offset(x: 5, y: -5)
+        .offset(x: compact ? 3 : 5, y: compact ? -3 : -5)
         .accessibilityLabel("删除票据" + attachment.fileName)
     }
 }

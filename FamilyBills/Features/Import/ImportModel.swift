@@ -193,10 +193,9 @@ final class ImportModel {
         retryableRows = []
         pauseBanner = ""
         progress = ImportProgress()
-        if accounts.isEmpty {
-            if let options = try? await app.services.accounts.options() {
-                accounts = options
-            }
+        // 每换一个文件都重新拉账户：上一份文件期间账户可能已增删 / 归档
+        if let options = try? await app.services.accounts.options() {
+            accounts = options
         }
         rebuildDerived(app)
         step = .preview
@@ -213,6 +212,7 @@ final class ImportModel {
         importableRows = []
         previewRows = []
         netAmount = Decimal(0)
+        accounts = []
     }
 
     /// 主动暂停/取消正在进行的导入循环（立即取消在途 HTTP 请求，避免等待超时）
@@ -257,6 +257,9 @@ final class ImportModel {
         // 等它进循环再切 step 的话，预取期间再点「开始导入」会并发跑两轮
         step = .importing
         aborted = false
+        // 暂停提示只在这里清：executeRows 的预取阶段可能被用户取消，
+        // 在那里清会把 cancelRunning 刚写下的「已暂停导入」提示抹掉
+        pauseBanner = ""
         importTask?.cancel()
         importTask = Task { [weak self] in
             guard let self else { return }
@@ -268,6 +271,7 @@ final class ImportModel {
         guard step != .importing, !retryableRows.isEmpty else { return }
         step = .importing
         aborted = false
+        pauseBanner = ""
         importTask?.cancel()
         importTask = Task { [weak self] in
             guard let self else { return }
@@ -286,13 +290,29 @@ final class ImportModel {
     }
 
     @MainActor private func executeRows(_ targetRows: [ImportRow], app: AppModel) async {
+        // 收尾统一放最前面的 defer：提前截停（登录失效 / 熔断 / 取消）与空跑（守卫拦截）
+        // 都要落盘重试队列并退出导入态，step 不再卡在 .importing
+        var nextRetryable: [ImportRow] = []
+        defer {
+            retryableRows = nextRetryable
+            step = .done
+            importTask = nil
+        }
         // 进入导入态由 startRun / startRetryFailed 同步完成；这里只拦空跑
         guard parseResult != nil, !targetRows.isEmpty else { return }
         if app.session.categories.isEmpty {
             await app.session.loadCategories()
         }
-        if let options = try? await app.services.accounts.options() {
-            accounts = options
+        do {
+            accounts = try await app.services.accounts.options()
+        } catch {
+            if (error as? APIError)?.isCancelled == true || aborted || Task.isCancelled {
+                // 预取阶段就被取消：本轮一行都没跑，全部目标行原样留在重试队列
+                nextRetryable = targetRows
+                return
+            }
+            // 账户预取失败要明说：本轮不自动匹配账户（落「不指定」），不再静默沿用旧列表
+            app.toast.show("资金账户列表获取失败：本次导入不自动匹配账户", style: .warning, duration: 4)
         }
         rebuildDerived(app)
 
@@ -302,20 +322,18 @@ final class ImportModel {
         // 预先基于全量 importableRows 算出每一行的稳定 occurrence，确保「仅重试失败项」的 requestId 完全一致
         let occurrenceByLine = Self.computeOccurrenceByLine(importableRows)
 
-        progress = ImportProgress(done: 0, ok: 0, duplicated: 0, failed: 0, total: targetRows.count)
+        // 重试是同一份文件的延续：成功 / 疑似重复计数累计到上一次的结果上，只重置本轮的进行度
+        progress = ImportProgress(
+            done: 0,
+            ok: progress.ok,
+            duplicated: progress.duplicated,
+            failed: 0,
+            total: targetRows.count)
         failures = []
-        pauseBanner = ""
 
         let familySalt = String(app.session.family?.id ?? 0)
         let selfId = app.session.user?.id ?? 0
         var consecutiveTransient = 0
-        var nextRetryable: [ImportRow] = []
-        defer {
-            // 收尾统一放 defer：提前截停（登录失效 / 熔断 / 取消）也要落盘重试队列并退出导入态
-            retryableRows = nextRetryable
-            step = .done
-            importTask = nil
-        }
 
         for (position, row) in targetRows.enumerated() {
             if aborted {
@@ -336,7 +354,8 @@ final class ImportModel {
                 continue
             }
             let occurrence = occurrenceByLine[row.line] ?? 1
-            let time = row.occurredTime.map { String($0.prefix(8)) } ?? ""
+            // HH:mm → HH:mm:ss 统一归一（数据库口径与手工记账一致）
+            let time = row.occurredTime.map { LedgerDate.normalizeTime($0) } ?? ""
             let input = EntryInput(
                 type: type,
                 amount: row.amount,
@@ -421,10 +440,11 @@ final class ImportModel {
         var counter: [String: Int] = [:]
         var result: [Int: Int] = [:]
         result.reserveCapacity(rows.count)
+        // 字段之间用 \u{01} 分隔：纯拼接时 ("AB","C") 与 ("A","BC") 会撞出同一个 key
         for row in rows {
-            let key = (row.type?.rawValue ?? "") + row.amount + row.occurredOn
-                + (row.occurredTime ?? "") + row.note + (row.categoryName ?? "")
-                + (row.accountName ?? "") + (row.memberName ?? "")
+            let key = (row.type?.rawValue ?? "") + "\u{01}" + row.amount + "\u{01}" + row.occurredOn
+                + "\u{01}" + (row.occurredTime ?? "") + "\u{01}" + row.note + "\u{01}" + (row.categoryName ?? "")
+                + "\u{01}" + (row.accountName ?? "") + "\u{01}" + (row.memberName ?? "")
             let next = (counter[key] ?? 0) + 1
             counter[key] = next
             result[row.line] = next

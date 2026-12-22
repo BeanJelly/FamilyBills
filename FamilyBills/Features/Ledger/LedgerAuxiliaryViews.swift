@@ -48,7 +48,7 @@ import SwiftUI
     }
 }
 
-/// 批量管理模式导航栏中间区：已选笔数 + 全选本页
+/// 批量管理模式导航栏中间区：已选笔数 + 全选已加载
 @MainActor struct LedgerManageToolbarPrincipal: View {
     let selectedCount: Int
     let onSelectAll: () -> Void
@@ -60,7 +60,7 @@ import SwiftUI
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-            Button("全选本页") {
+            Button("全选已加载") {
                 onSelectAll()
             }
             .font(.footnote)
@@ -281,9 +281,17 @@ import SwiftUI
                         .font(.footnote)
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
-                        ForEach(app.session.categories) { category in
-                            categoryCell(category)
+                    // 只列已选账目涉及类型的分类：支出账目不再点到收入分类上白挨一次跳过
+                    ForEach(typeGroups, id: \.type) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.type.label + "分类")
+                                .font(.caption)
+                                .foregroundColor(Theme.textMuted)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+                                ForEach(group.categories) { category in
+                                    categoryCell(category)
+                                }
+                            }
                         }
                     }
                 }
@@ -321,13 +329,32 @@ import SwiftUI
         ) {
             Button("确认修改") {
                 guard let selection else { return }
-                dismiss()
-                Task { await model.batchChangeCategory(app, to: selection) }
+                // 批量执行期间弹层保持打开（底栏显示 isSaving），完成后再关
+                Task {
+                    await model.batchChangeCategory(app, to: selection)
+                    dismiss()
+                }
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text("类型不匹配或有关联结算的账目会自动跳过；操作逐笔留痕。")
         }
+    }
+
+    /// 已选账目涉及的收支类型（保持出现顺序；空选时退回两类全列，避免弹层空白）
+    private var typeGroups: [(type: EntryType, categories: [Category])] {
+        var seen: Set<EntryType> = []
+        var order: [EntryType] = []
+        for entry in model.items where model.selectedIDs.contains(entry.id) {
+            if !seen.contains(entry.type) {
+                seen.insert(entry.type)
+                order.append(entry.type)
+            }
+        }
+        if order.isEmpty {
+            order = [.expense, .income]
+        }
+        return order.map { ($0, app.session.categories(of: $0)) }
     }
 
     private func categoryCell(_ category: Category) -> some View {

@@ -6,13 +6,15 @@ import Foundation
 enum RecognitionController {
     /// 压缩（宽 ≤1080 + JPEG 0.7，失败回退原图）→ base64 → POST /entries/recognize → 回填表单。
     /// 1 笔直接回填并提示；多笔回填第一笔并列出可切换（RecognizedItemsSheet）。
-    /// 发请求前与改表单前都校验任务没被取消且表单不是转账：关弹层 / 切转账后识别结果不作数
+    /// isRecognizing 已由 startRecognition 同步置位，这里只负责在收尾时复位；
+    /// 压缩前后与发请求前、改表单前都校验任务没被取消且表单不是转账：关弹层 / 切转账后识别结果不作数
     static func recognize(image: Data, app: AppModel, model: EntryEditorModel) async {
-        guard !model.isRecognizing, !model.isSaving else { return }
-        model.isRecognizing = true
         defer { model.isRecognizing = false }
+        guard !Task.isCancelled, !model.isTransfer, model.editingTransfer == nil else { return }
         do {
             let compressed = await ImageCompression.compressInBackground(image) ?? image
+            // 压缩与编码是两个 await：中途被取消（关弹层 / 换了新识别）就不再继续
+            guard !Task.isCancelled else { return }
             let base64 = await RecognitionController.encodeBase64InBackground(compressed)
             guard !Task.isCancelled, !model.isTransfer, model.editingTransfer == nil else { return }
             let result = try await app.services.entries.recognize(imageBase64: base64)

@@ -66,8 +66,9 @@ import SwiftUI
                 .toolbar {
                     ToolbarItemGroup(placement: .keyboard) {
                         if amountFocused {
-                            Button("+") { model.amount += "+" }
-                            Button("−") { model.amount += "-" }
+                            // 与输入框绑定同样截到 32 字：连点加号不再把金额撑爆长度上限
+                            Button("+") { model.amount = String((model.amount + "+").prefix(32)) }
+                            Button("−") { model.amount = String((model.amount + "-").prefix(32)) }
                         }
                     }
                 }

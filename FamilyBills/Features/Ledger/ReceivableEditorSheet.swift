@@ -43,7 +43,8 @@ final class ReceivableEditorModel {
         }
         if context.mode != .mark(kind: kind) {
             counterparty = receivable?.counterparty ?? ""
-            expectedAmount = receivable.map { String(describing: $0.expectedAmount) } ?? ""
+            // Money.compact 去掉 ".00" 尾巴；String(describing:) 会带 Decimal 的完整展开
+            expectedAmount = receivable.map { Money.compact($0.expectedAmount) } ?? ""
             expectedOnDate = receivable?.expectedOn.flatMap { LedgerDate.parse($0) }
             note = receivable?.note ?? ""
         }
@@ -125,8 +126,13 @@ final class ReceivableEditorModel {
                 formError = "请输入到账金额"
                 return false
             }
-            if text.range(of: "^\\d+(\\.\\d{1,2})?$", options: .regularExpression) == nil {
+            if !Money.isValidAmount(text) {
                 formError = "金额最多两位小数"
+                return false
+            }
+            // 客户端先拦一次：到账金额不能超过待收余额（服务端仍会兜底）
+            if let receivable = context.receivable, (parsed ?? 0) > receivable.outstandingAmount {
+                formError = "本次到账不能超过待收 ¥" + Money.format(receivable.outstandingAmount)
                 return false
             }
         } else {
@@ -139,8 +145,14 @@ final class ReceivableEditorModel {
                 formError = "请输入约定金额"
                 return false
             }
-            if trimmedExpected.range(of: "^\\d+(\\.\\d{1,2})?$", options: .regularExpression) == nil {
+            if !Money.isValidAmount(trimmedExpected) {
                 formError = "约定金额最多两位小数"
+                return false
+            }
+            // 调整约定不能低于已收金额（服务端仍会兜底）
+            if context.mode == .edit, let receivable = context.receivable,
+               (parsed ?? 0) < receivable.receivedAmount {
+                formError = "约定金额不能低于已收 ¥" + Money.format(receivable.receivedAmount)
                 return false
             }
         }
@@ -192,7 +204,7 @@ final class ReceivableEditorModel {
                         expectedOn: expectedOnText,
                         note: trimmedNote.isEmpty ? nil : trimmedNote,
                         requestId: requestID))
-                app.toast.success("已调整报销约定")
+                app.toast.success(isAdvance ? "已调整代垫约定" : "已调整报销约定")
                 successTick += 1
             }
             requestID = UUID().uuidString.lowercased()
@@ -422,6 +434,10 @@ final class ReceivableEditorModel {
                     displayedComponents: .date
                 )
                 .labelsHidden()
+                // 业务的「一天」按上海时区算：不注入环境时 DatePicker 跟随设备时区，
+                // UTC-8 设备上选「今天」会落到上海的昨天（差一天）
+                .environment(\.calendar, LedgerDate.shanghaiCalendar)
+                .environment(\.timeZone, LedgerDate.shanghai)
                 Button {
                     model.expectedOnDate = nil
                 } label: {

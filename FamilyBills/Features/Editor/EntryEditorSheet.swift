@@ -46,6 +46,8 @@ private enum EditorSubSheet: String, Identifiable {
         .onDisappear {
             model?.cancelRecognition()
             model?.parkIfNeeded(app)
+            // 待识别截图没被消费就关闭弹层：一并清掉，别让它挂到下一次不知何时打开的编辑器上
+            app.editor.pendingScreenshot = nil
         }
         .interactiveDismissDisabled(model?.isDirty == true || model?.isSaving == true)
         .onChange(of: model?.isDirty ?? false, initial: true) { _, value in
@@ -223,9 +225,15 @@ private enum EditorSubSheet: String, Identifiable {
                             .lineLimit(1)
                     }
                 } else {
-                    PhotoPickerButton(disabled: model.isSaving, onImage: { data in
-                        model.startRecognition(image: data, app: app)
-                    })
+                    PhotoPickerButton(
+                        disabled: model.isSaving,
+                        onImage: { data in
+                            model.startRecognition(image: data, app: app)
+                        },
+                        onUnavailable: {
+                            app.toast.show("图片读取失败，请重试")
+                        }
+                    )
                     if CameraButton.isCameraAvailable {
                         CameraButton(disabled: model.isSaving, onImage: { data in
                             model.startRecognition(image: data, app: app)
@@ -593,10 +601,13 @@ private enum EditorSubSheet: String, Identifiable {
             await created.loadCategories(app, force: false)
         }
         await created.loadAccounts(app)
-        // 全局粘贴 / 分享进来的截图：打开编辑器时消费并直接识别（仅非转账形态）
-        if let screenshot = app.editor.pendingScreenshot, !created.isTransfer {
+        // 全局粘贴 / 分享进来的截图：打开编辑器时消费并直接识别（仅非转账形态）。
+        // 转账形态不识别也要清掉：待识别截图不能一直挂着等下一次打开
+        if let screenshot = app.editor.pendingScreenshot {
             app.editor.pendingScreenshot = nil
-            created.startRecognition(image: screenshot, app: app)
+            if !created.isTransfer {
+                created.startRecognition(image: screenshot, app: app)
+            }
         }
     }
 }

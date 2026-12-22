@@ -64,11 +64,13 @@ struct ChatMessageRowItem: Identifiable, Hashable, Sendable {
             } else {
                 gap = .infinity
             }
-            // SYSTEM 卡片按普通消息的时间间隔处理，但分组要求双方都是普通消息
+            // SYSTEM 卡片按普通消息的时间间隔处理，但分组要求双方都是普通消息；
+            // gap < 0（时钟偏差 / 乱序到达）不分组
             let grouped = !message.isSystem
                 && previous?.isSystem == false
                 && previous?.senderId == message.senderId
                 && !showsDivider
+                && gap >= 0
                 && gap <= ChatMessageRowItem.groupingInterval
             rows.append(ChatMessageRowItem(
                 message: message,
@@ -182,10 +184,16 @@ struct ChatBubbleShape: InsettableShape {
     }
 }
 
-/// 时刻标签（左滑露出）：独立子视图持有唯一的 offset 读取点，拖动帧不牵动整行
+/// 时刻标签（左滑露出）：独立子视图持有唯一的 offset 读取点，拖动帧不牵动整行。
+/// 有效宽度 = 拖动实时值（@GestureState，取消自动归零）与松手回零动画值（共享 state）取大
 @MainActor private struct ChatTimeRevealLabel: View {
     let item: ChatMessageRowItem
     let state: ChatTimeRevealState
+    let liveOffset: Binding<CGFloat>
+
+    private var offset: CGFloat {
+        max(0, max(liveOffset.wrappedValue, state.offset))
+    }
 
     var body: some View {
         Text(item.timeLabel)
@@ -193,9 +201,11 @@ struct ChatBubbleShape: InsettableShape {
             .monospacedDigit()
             .foregroundColor(Theme.textMuted)
             .padding(.leading, 8)
-            .frame(width: max(0, state.offset), alignment: .trailing)
+            .frame(width: offset, alignment: .trailing)
             .clipped()
             .padding(.bottom, 6)
+            // 收起时（宽度 0）不占读屏焦点：时刻只在左滑露出时播报
+            .accessibilityHidden(offset == 0)
     }
 }
 
@@ -210,8 +220,8 @@ struct ChatBubbleShape: InsettableShape {
     let isFirstUnread: Bool
     /// 左滑露出时刻的共享状态（读写都只在最小子视图内）
     let timeReveal: ChatTimeRevealState
-    /// 有效分组标记（渲染层在「以下为新消息」隔断处强制断开分组）
-    let groupedWithPrevious: Bool
+    /// 左滑拖动中的实时宽度（列表层 @GestureState 经 Binding 传入；拖动取消自动归零）
+    let liveRevealOffset: Binding<CGFloat>
     let groupedWithNext: Bool
     /// 当前用户 id（附件缓存 key；列表层传入标量，行内不读全局）
     let userId: Int
@@ -365,7 +375,7 @@ struct ChatBubbleShape: InsettableShape {
 
     /// 左滑露出的时刻：宽度随拖动增长（0 时整体收起，不占空间）
     private var revealTime: some View {
-        ChatTimeRevealLabel(item: item, state: timeReveal)
+        ChatTimeRevealLabel(item: item, state: timeReveal, liveOffset: liveRevealOffset)
     }
 
     // MARK: - 长按菜单

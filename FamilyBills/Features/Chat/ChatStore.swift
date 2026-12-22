@@ -93,7 +93,9 @@ enum ChatWindowState {
 // 十进制序号加一：Web 端 BigInt(lastSeq) + 1（loadInitial 取「最新 50 条」的开区间上界）
 extension ChatSeq {
     fileprivate static func inc(_ value: String) -> String {
-        guard value.allSatisfy({ $0.isNumber }) else { return value }
+        // isNumber 对全角数字 / 阿拉伯-印度数字等也返回 true，逐位 +1 会算出非十进制乱码：
+        // 只认 ASCII 数字，其它原样返回（loadInitial 会照原 seq 取页，不出乱码游标）
+        guard value.allSatisfy({ $0.isASCII && $0.isNumber }) else { return value }
         var digits = Array(value)
         var index = digits.count - 1
         while index >= 0 {
@@ -154,8 +156,11 @@ final class ChatStore {
 
     func setConnection(_ next: ChatConnection) {
         guard connection != next else { return }
+        let wasConnected = connection == .connected
         connection = next
-        if userId != nil {
+        // 只在「从已连接跌出」时重排轮询（打断可能挂着的 300 秒长睡眠）；
+        // connecting / offline 之间的每次翻转都重排会把 30 秒等待无限顺延，轮询被饿死
+        if wasConnected, userId != nil {
             schedulePoll()
         }
     }
@@ -178,7 +183,8 @@ final class ChatStore {
         guard state?.available == true else { return false }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty && attachmentDrafts.isEmpty { return false }
-        if draft.count > maxDraftLength { return false }
+        // 与 send 的校验同口径：按归一换行并 trim 后的长度判断，纯空行的草稿不算可发也不算超长
+        if normalizedContent(draft).count > maxDraftLength { return false }
         return attachmentDrafts.allSatisfy { $0.status == .ready }
     }
 
@@ -212,6 +218,12 @@ final class ChatStore {
     @ObservationIgnored var active = false
     /// 在途附件上传任务句柄（stop() 时中止）
     @ObservationIgnored var uploadTasks: [String: Task<Void, Never>] = [:]
+    /// 串行上传泵：并发 addAttachments / retryUpload 只入队，由单一 FIFO 循环依次上传
+    @ObservationIgnored var uploadQueue: [String] = []
+    @ObservationIgnored var uploadPumpTask: Task<Void, Never>?
+    @ObservationIgnored var uploadPumpToken = 0
+    /// 当前 SSE 流收到 chat.ready 的时刻：流保持打开超过 10 秒才在断开时清零重连退避
+    @ObservationIgnored var streamOpenedAt: Date?
     @ObservationIgnored private var configTask: Task<Void, Never>?
     @ObservationIgnored private var configToken = 0
     @ObservationIgnored private var configLoadedAt: Date?
@@ -261,6 +273,9 @@ final class ChatStore {
             task.cancel()
         }
         uploadTasks.removeAll()
+        uploadPumpTask?.cancel()
+        uploadPumpTask = nil
+        uploadQueue.removeAll()
         attachmentDrafts = []
         attachmentsEnabled = false
         configTask?.cancel()
@@ -318,9 +333,10 @@ final class ChatStore {
 
     /// 进入后台：断流并取消轮询，避免 300s 死睡无法及时响应。
     /// 先把「已亲眼看到」的游标落进 readTarget（seen 随后会被清空、active 随后翻转，
-    /// 400ms 防抖计时器可能还挂着没跑），再执行暂停动作
+    /// 400ms 防抖计时器可能还挂着没跑），再执行暂停动作；
+    /// 有未上报的已读时直接触发一次有界的兜底上报——防抖任务被取消后不再依赖它自己跑完
     func pause() {
-        flushVisibleRead()
+        suspendReadReporting()
         active = false
         disconnectStream()
         schedulePoll()
@@ -341,9 +357,9 @@ final class ChatStore {
     }
 
     /// 关闭面板。先把「已亲眼看到」的游标落进 readTarget（随后 seen 被清空、open 翻转，
-    /// 防抖计时器可能还没来得及跑），再执行关闭动作
+    /// 防抖计时器可能还没来得及跑），再执行关闭动作；未上报的已读由兜底上报直接发给服务端
     func hide() {
-        flushVisibleRead()
+        suspendReadReporting()
         open = false
         seen.removeAll()
         schedulePoll()
@@ -496,8 +512,6 @@ final class ChatStore {
         let range = viewRevision
         isLoading = true
         clearError()
-        isLoadingOlder = false
-        isLoadingNewer = false
         seen.removeAll()
         defer {
             if rev == generation {
@@ -525,8 +539,12 @@ final class ChatStore {
                 : page.hasMore
             initialized = true
             // 新窗口整体就绪后再递增 viewRevision：滚动锚点只随完整数据重建一次，
-            // 不会在加载中途先把锚点打掉造成列表闪跳
+            // 不会在加载中途先把锚点打掉造成列表闪跳；
+            // 递增要在复位 isLoadingOlder / isLoadingNewer 之前——在途的 loadOlder / loadNewer
+            // 的收尾按 viewRevision 判断，锚点先换代、加载标记后清，两件事不再互相踩
             viewRevision += 1
+            isLoadingOlder = false
+            isLoadingNewer = false
             // 快照与翻页之间落库的消息：在途同步挂一个「再跑一轮」，否则立刻补一次
             if syncTask != nil {
                 syncAgain = true

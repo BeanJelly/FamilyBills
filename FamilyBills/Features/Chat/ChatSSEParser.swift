@@ -7,6 +7,9 @@ struct ChatSSEParser: Sendable {
     /// 单行字节上限：超长行（异常服务端 / 恶意流）整行丢弃，行缓冲不再无限增长
     static let maxLineBytes = 65_536
 
+    /// "event:" 的 ASCII 字节（超长行按缓冲头部判断是否 event 字段用）
+    private static let eventFieldPrefix: [UInt8] = Array("event:".utf8)
+
     private var lineBytes: [UInt8] = []
     private var eventName = ""
     private var sawCR = false
@@ -34,6 +37,11 @@ struct ChatSSEParser: Sendable {
             return finishLine()
         }
         if lineBytes.count >= Self.maxLineBytes {
+            // 超长行按缓冲头部判断：是 event: 行就清掉已累积的事件名，行尾不会把残缺事件名带出去
+            if !overflowed, lineBytes.count >= Self.eventFieldPrefix.count,
+               Array(lineBytes.prefix(Self.eventFieldPrefix.count)) == Self.eventFieldPrefix {
+                eventName = ""
+            }
             overflowed = true
             return nil
         }
@@ -57,31 +65,38 @@ struct ChatSSEParser: Sendable {
         overflowed = false
         var lineContent = lineBytes
         lineBytes.removeAll(keepingCapacity: true)
+        // 首行身份先消费：超长首行也不例外（BOM 剥离只对未超长的首行有意义）
+        if !consumedFirstLine {
+            consumedFirstLine = true
+            // 剥掉流开头的 UTF-8 BOM（EF BB BF）：留着它首行 "event:" 前缀匹配会失败，事件被整行吞掉
+            if !wasOverflowed, lineContent.count >= 3,
+               lineContent[0] == 0xEF, lineContent[1] == 0xBB, lineContent[2] == 0xBF {
+                lineContent.removeFirst(3)
+            }
+        }
         // 超长行整体丢弃：不解析不触发，等下一行
         if wasOverflowed {
             return nil
         }
-        if !consumedFirstLine {
-            consumedFirstLine = true
-            // 剥掉流开头的 UTF-8 BOM（EF BB BF）：留着它首行 "event:" 前缀匹配会失败，事件被整行吞掉
-            if lineContent.count >= 3, lineContent[0] == 0xEF, lineContent[1] == 0xBB, lineContent[2] == 0xBF {
-                lineContent.removeFirst(3)
-            }
-        }
         let rawLine = String(decoding: lineContent, as: UTF8.self)
-        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty {
+        // SSE 的帧边界是「真正的空行」：只有空白字符的行是普通字段行，不再当边界
+        if rawLine.isEmpty {
             guard !eventName.isEmpty else { return nil }
             let emitted = eventName
             eventName = ""
             return emitted
         }
-        if trimmed.hasPrefix(":") {
+        // 字段名匹配用原始行：SSE 不剥行首空格，" event: x" 不是 event 字段
+        if rawLine.hasPrefix(":") {
             return nil
         }
-        if trimmed.hasPrefix("event:") {
-            eventName = String(trimmed.dropFirst("event:".count))
-                .trimmingCharacters(in: .whitespaces)
+        if rawLine.hasPrefix("event:") {
+            // 冒号后至多剥一个前导空格（SSE 规范）；值里的其余空白原样保留
+            var value = String(rawLine.dropFirst(Self.eventFieldPrefix.count))
+            if value.hasPrefix(" ") {
+                value.removeFirst()
+            }
+            eventName = value
         }
         // data / id / retry 字段用不到：状态一律由客户端拉取 synchronize
         return nil

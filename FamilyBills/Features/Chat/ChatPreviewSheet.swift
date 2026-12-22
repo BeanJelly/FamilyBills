@@ -52,10 +52,12 @@ import SwiftUI
                            contentMode: .fit)
             .scaleEffect(scale * pinch)
             .offset(panOffset)
+            // 先铺满视口再裁剪：缩放 / 平移的溢出全部裁在视口内，不压到底部文件名条上；
+            // 下拉关闭的跟手位移与纵深缩放放在裁剪之后——整个视口一起动，不被自己的裁剪边界吃掉
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .offset(dismissDrag)
             .scaleEffect(dismissScale)
-            // 放大平移后图片会溢出视口：显式裁掉，不压到底部文件名条上
-            .clipped()
             .gesture(
                 MagnifyGesture()
                     .updating($pinch) { value, state, _ in
@@ -66,6 +68,12 @@ import SwiftUI
                         scale = min(max(next, 1), 6)
                         if scale <= 1.01 {
                             resetPan()
+                        } else {
+                            // 缩放后平移上限变了：把已累计的平移收到新上限内，图不再悬在可视区外
+                            panBase = CGSize(
+                                width: max(-panLimit.width, min(panLimit.width, panBase.width)),
+                                height: max(-panLimit.height, min(panLimit.height, panBase.height)))
+                            panOffset = panBase
                         }
                     }
             )
@@ -80,7 +88,6 @@ import SwiftUI
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 放大（scale > 1）时拖动平移（双指捏合中不接管）；原大时竖向拖动跟手下拉关闭
@@ -99,6 +106,8 @@ import SwiftUI
                 }
             }
             .onEnded { value in
+                // 双指捏合进行中让位：松开的这一把拖动不参与平移 / 关闭结算
+                guard pinch == 1 else { return }
                 if scale > 1 {
                     // 平移收边：放大倍数有限，拖出屏幕太远再松手会找不到图
                     panBase = CGSize(
@@ -233,8 +242,10 @@ import SwiftUI
         defer { downloading = false }
         do {
             let file = try await app.services.chat.downloadAttachment(id: attachment.id, user: user)
+            // 写临时目录是落盘动作：取消后不再写，半途文件也不残留
+            try Task.checkCancellation()
             let url = try await file.writeToTempInBackground(
-                prefix: String(attachment.id.prefix(8)))
+                prefix: UUID().uuidString + "-" + String(attachment.id.prefix(8)))
             if Task.isCancelled {
                 // 弹层已关：刚落盘的文件立即清掉，不在临时目录残留
                 StorageProtection.removeTemporaryFile(url)
@@ -242,6 +253,7 @@ import SwiftUI
             }
             downloadedURL = url
         } catch {
+            if Task.isCancelled { return }
             if (error as? APIError)?.isCancelled != true {
                 chatDownloadError = APIError.message(error)
             }
