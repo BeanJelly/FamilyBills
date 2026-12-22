@@ -2,10 +2,10 @@ import Foundation
 
 // StatisticsModel 缓存预填与并发网络加载扩展（从 StatisticsModel.swift 拆分，逻辑保持完全一致）
 
-/// 年模式附加面板离线缓存（两年对比 + 年预算进度）
+/// 年模式附加面板离线缓存（两年对比）：年预算是家庭维度全量数据，
+/// 不再混进按 维度+年 寻址的对比缓存，单独走按年寻址的 stats-year-budget 键
 private struct YearExtrasCacheFile: Codable {
     let compare: YearCompare?
-    let yearlyBudget: BudgetYearly?
 }
 
 /// 年模式视觉面板离线缓存（记账热力图 + 资金流向）
@@ -25,6 +25,7 @@ extension StatisticsModel {
         if mode == .year {
             hydrateYearExtrasFromCache(app, familyId: familyId)
             hydrateVisualsFromCache(app, familyId: familyId)
+            hydrateYearlyBudgetFromCache(app, familyId: familyId)
         }
     }
 
@@ -83,12 +84,29 @@ extension StatisticsModel {
             key: "stats-year-extras:\(String(familyId)):\(key)"
         ) {
             compare = cached.data.compare
-            yearlyBudget = cached.data.yearlyBudget
             rebuildCompareVisible()
         } else if compare != nil || yearlyBudget != nil {
             compare = nil
             compareVisible = []
             yearlyBudget = nil
+        }
+    }
+
+    /// 年预算离线缓存键（家庭维度全量数据）：按年寻址，成员维度切换不再借用 / 覆写家庭年预算
+    private func yearlyBudgetCacheKey(_ familyId: Int) -> String {
+        "stats-year-budget:\(String(familyId)):\(String(trendYear))"
+    }
+
+    /// 按年预填家庭年预算（仅家庭维度；成员维度的年预算面板同规则隐藏，不读家庭数据）
+    private func hydrateYearlyBudgetFromCache(_ app: AppModel, familyId: Int, force: Bool = false) {
+        guard case .family = scope else { return }
+        let key = String(trendYear) + ":" + String(familyId)
+        if !force {
+            guard yearlyBudgetHydratedKey != key else { return }
+        }
+        yearlyBudgetHydratedKey = key
+        if let cached = app.offlineCache.load(BudgetYearly.self, key: yearlyBudgetCacheKey(familyId)) {
+            yearlyBudget = cached.data
         }
     }
 
@@ -122,7 +140,17 @@ extension StatisticsModel {
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
-        defer {
+        // 父任务被取消（页面消失 / 上级刷新）时立刻取消全部子请求，不再等它们各自跑完
+        await withTaskCancellationHandler {
+            await customDeltaTask.value
+            await budgetTask.value
+            rebuildBudgetPct(app.session.budgetCategories)
+            await mainTask.value
+            await yoyTask.value
+            await trendsTask.value
+            await extrasTask.value
+            await visualsTask.value
+        } onCancel: {
             customDeltaTask.cancel()
             budgetTask.cancel()
             mainTask.cancel()
@@ -131,14 +159,6 @@ extension StatisticsModel {
             extrasTask.cancel()
             visualsTask.cancel()
         }
-        await customDeltaTask.value
-        await budgetTask.value
-        rebuildBudgetPct(app.session.budgetCategories)
-        await mainTask.value
-        await yoyTask.value
-        await trendsTask.value
-        await extrasTask.value
-        await visualsTask.value
     }
 
     /// 仅筛选/翻月变化时调用：保留 trendsLoadedKey / extrasLoadedKey / visualsLoadedKey，
@@ -151,7 +171,15 @@ extension StatisticsModel {
         let trendsTask = Task { await loadTrends(app) }
         let extrasTask = Task { await loadYearExtras(app) }
         let visualsTask = Task { await loadVisuals(app) }
-        defer {
+        // 取消传播同 onAppear：父任务一取消，六路在途请求立刻停
+        await withTaskCancellationHandler {
+            await customDeltaTask.value
+            await mainTask.value
+            await yoyTask.value
+            await trendsTask.value
+            await extrasTask.value
+            await visualsTask.value
+        } onCancel: {
             customDeltaTask.cancel()
             mainTask.cancel()
             yoyTask.cancel()
@@ -159,12 +187,6 @@ extension StatisticsModel {
             extrasTask.cancel()
             visualsTask.cancel()
         }
-        await customDeltaTask.value
-        await mainTask.value
-        await yoyTask.value
-        await trendsTask.value
-        await extrasTask.value
-        await visualsTask.value
     }
 
     /// 切回前台是否需要静默刷新（避免刚刷完就拉 5~7 路请求）
@@ -199,7 +221,10 @@ extension StatisticsModel {
         defer {
             if request == generation {
                 isLoading = false
-                hasAttemptedLoad = true
+                // 初挂载即被取消（快速切周期）不算「已尝试」：pending 骨架态保持到真正跑完一轮
+                if !Task.isCancelled {
+                    hasAttemptedLoad = true
+                }
             }
         }
         do {
@@ -268,13 +293,21 @@ extension StatisticsModel {
             previousRangeExpense = nil
             return
         }
+        // 极端时钟 / 越界日期（1900 年以前、跨度异常大）不发起对比请求，避免拿无意义的区间打接口
         guard let startDay = LedgerDate.parse(customStart),
-              let endDay = LedgerDate.parse(customEnd) else {
+              let endDay = LedgerDate.parse(customEnd),
+              Int(customStart.prefix(4)) ?? 0 > 1900,
+              Int(customEnd.prefix(4)) ?? 0 > 1900 else {
             rangeGeneration += 1
             previousRangeExpense = nil
             return
         }
         let length = Int((endDay.timeIntervalSince(startDay) / 86_400).rounded()) + 1
+        guard length >= 1, length <= 40_000 else {
+            rangeGeneration += 1
+            previousRangeExpense = nil
+            return
+        }
         let prevEnd = LedgerDate.shiftDays(customStart, -1)
         let prevStart = LedgerDate.shiftDays(prevEnd, -(length - 1))
         rangeGeneration += 1
@@ -335,7 +368,9 @@ extension StatisticsModel {
         }
     }
 
-    /// 年模式附加：两年对比 + 年预算进度并发拉取，支持 SWR 缓存与离线回退
+    /// 年模式附加：两年对比（各维度）+ 年预算（仅家庭维度）并发拉取，支持 SWR 缓存与离线回退。
+    /// 年预算是家庭维度的全量数据：成员维度不再拉取 / 缓存家庭年预算（面板同规则隐藏），
+    /// 缓存按年单独寻址（stats-year-budget:<family>:<year>），不再混进按 维度+年 寻址的对比缓存
     func loadYearExtras(_ app: AppModel) async {
         guard mode == .year else { return }
         let key = trendScopeKey
@@ -344,15 +379,28 @@ extension StatisticsModel {
             extrasGeneration += 1
             if extrasHydratedKey != key, let familyId = app.session.family?.id {
                 hydrateYearExtrasFromCache(app, familyId: familyId, force: true)
+                hydrateYearlyBudgetFromCache(app, familyId: familyId, force: true)
             }
             return
         }
         extrasGeneration += 1
         let request = extrasGeneration
+        isLoadingExtras = true
+        compareError = ""
+        defer {
+            if request == extrasGeneration {
+                isLoadingExtras = false
+            }
+        }
         let familyId = app.session.family?.id
         let cacheKey = familyId.map { "stats-year-extras:\(String($0)):\(key)" }
         if let familyId {
             hydrateYearExtrasFromCache(app, familyId: familyId)
+            hydrateYearlyBudgetFromCache(app, familyId: familyId)
+        }
+        var familyScope = false
+        if case .family = scope {
+            familyScope = true
         }
         let year = trendYear
         let memberID = scopeMemberID
@@ -363,20 +411,28 @@ extension StatisticsModel {
                 return .failure(error)
             }
         }
-        let yearlyTask = Task { () -> Result<BudgetYearly, any Error> in
-            do {
-                return .success(try await app.services.budgets.yearly(year: year))
-            } catch {
-                return .failure(error)
+        let yearlyTask: Task<Result<BudgetYearly, any Error>, Never>? = familyScope
+            ? Task { () -> Result<BudgetYearly, any Error> in
+                do {
+                    return .success(try await app.services.budgets.yearly(year: year))
+                } catch {
+                    return .failure(error)
+                }
             }
-        }
-        defer {
+            : nil
+        // 取消传播：父任务被取消时两路请求立刻停（成员维度只有对比一路）
+        var compareOutcome: Result<YearCompare, any Error>?
+        var yearlyOutcome: Result<BudgetYearly, any Error>?
+        await withTaskCancellationHandler {
+            compareOutcome = await compareTask.value
+            if let yearlyTask {
+                yearlyOutcome = await yearlyTask.value
+            }
+        } onCancel: {
             compareTask.cancel()
-            yearlyTask.cancel()
+            yearlyTask?.cancel()
         }
-        let compareOutcome = await compareTask.value
-        let yearlyOutcome = await yearlyTask.value
-        guard request == extrasGeneration else { return }
+        guard request == extrasGeneration, let compareOutcome else { return }
 
         let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearExtrasCacheFile.self, key: $0)?.data }
         var compareSucceeded = false
@@ -391,17 +447,33 @@ extension StatisticsModel {
             if (err as? APIError)?.isCancelled != true {
                 compare = cachedFallback?.compare
                 rebuildCompareVisible()
+                // 无缓存兜底才算失败：面板给出错误态与重试口径，而不是消失
+                if compare == nil {
+                    compareError = APIError.message(err)
+                }
             }
         }
 
-        switch yearlyOutcome {
-        case let .success(yearly):
-            yearlyBudget = yearly
-            yearlySucceeded = true
-        case let .failure(err):
-            if (err as? APIError)?.isCancelled != true {
-                yearlyBudget = cachedFallback?.yearlyBudget
+        if let yearlyOutcome {
+            switch yearlyOutcome {
+            case let .success(yearly):
+                yearlyBudget = yearly
+                yearlySucceeded = true
+                if let familyId {
+                    app.offlineCache.save(yearly, key: yearlyBudgetCacheKey(familyId),
+                                          group: "stats-year-budget:\(String(familyId)):",
+                                          maxGroupEntries: 6)
+                }
+            case let .failure(err):
+                if (err as? APIError)?.isCancelled != true, let familyId,
+                   let cached = app.offlineCache.load(BudgetYearly.self, key: yearlyBudgetCacheKey(familyId)) {
+                    yearlyBudget = cached.data
+                }
             }
+        } else {
+            // 成员维度不拉家庭年预算：内存值一并清掉，杜绝家庭数值被成员视图复用（面板同维度隐藏）
+            yearlyBudget = nil
+            yearlySucceeded = true
         }
 
         // 仅在两路全部成功时锁定 extrasLoadedKey，半失败保留下次自动重试机会
@@ -409,15 +481,13 @@ extension StatisticsModel {
             extrasLoadedKey = key
             extrasHydratedKey = key
         }
-        // 写盘合并旧缓存字段：半失败时不用 nil 覆写掉另一路已有的历史缓存
-        if (compareSucceeded || yearlySucceeded), let familyId, let cacheKey {
-            let mergedCompare = compareSucceeded ? compare : cachedFallback?.compare
-            let mergedYearly = yearlySucceeded ? yearlyBudget : cachedFallback?.yearlyBudget
+        // 写盘：对比缓存只含对比字段，半成功时不动旧盘（另一路的历史缓存不再有覆写风险）
+        if compareSucceeded, let familyId, let cacheKey {
             app.offlineCache.save(
-                YearExtrasCacheFile(compare: mergedCompare, yearlyBudget: mergedYearly),
+                YearExtrasCacheFile(compare: compare),
                 key: cacheKey,
                 group: "stats-year-extras:\(String(familyId)):",
-                maxGroupEntries: 2
+                maxGroupEntries: 6
             )
         }
     }
@@ -436,6 +506,14 @@ extension StatisticsModel {
         }
         visualsGeneration += 1
         let request = visualsGeneration
+        isLoadingVisuals = true
+        heatError = ""
+        flowError = ""
+        defer {
+            if request == visualsGeneration {
+                isLoadingVisuals = false
+            }
+        }
         let familyId = app.session.family?.id
         let cacheKey = familyId.map { "stats-year-visuals:\(String($0)):\(key)" }
         if let familyId {
@@ -457,13 +535,17 @@ extension StatisticsModel {
                 return .failure(error)
             }
         }
-        defer {
+        // 取消传播：父任务被取消时两路请求立刻停
+        var heatOutcome: Result<HeatmapResponse, any Error>?
+        var flowOutcome: Result<FundFlowResponse, any Error>?
+        await withTaskCancellationHandler {
+            heatOutcome = await heatTask.value
+            flowOutcome = await flowTask.value
+        } onCancel: {
             heatTask.cancel()
             flowTask.cancel()
         }
-        let heatOutcome = await heatTask.value
-        let flowOutcome = await flowTask.value
-        guard request == visualsGeneration else { return }
+        guard request == visualsGeneration, let heatOutcome, let flowOutcome else { return }
 
         let cachedFallback = cacheKey.flatMap { app.offlineCache.load(YearVisualsCacheFile.self, key: $0)?.data }
         var heatSucceeded = false
@@ -478,6 +560,10 @@ extension StatisticsModel {
             if (err as? APIError)?.isCancelled != true {
                 heat = cachedFallback?.heat
                 rebuildHeatGrid()
+                // 无缓存兜底才算失败：面板给出错误态，而不是「没有记录」假空态
+                if heat == nil {
+                    heatError = APIError.message(err)
+                }
             }
         }
 
@@ -488,6 +574,9 @@ extension StatisticsModel {
         case let .failure(err):
             if (err as? APIError)?.isCancelled != true {
                 flow = cachedFallback?.flow
+                if flow == nil {
+                    flowError = APIError.message(err)
+                }
             }
         }
 
@@ -508,17 +597,34 @@ extension StatisticsModel {
         }
     }
 
+    /// 两年对比加载失败后的手动重试入口（面板错误态的「重新加载」按钮）
+    func retryYearExtras(_ app: AppModel) async {
+        extrasLoadedKey = ""
+        compareError = ""
+        await loadYearExtras(app)
+    }
+
+    /// 热力图 / 资金流向加载失败后的手动重试入口（面板错误态的「重新加载」按钮）
+    func retryVisuals(_ app: AppModel) async {
+        visualsLoadedKey = ""
+        heatError = ""
+        flowError = ""
+        await loadVisuals(app)
+    }
+
     /// 刷新统计（导航栏「刷新统计」/ 下拉刷新）：预算 + 主统计 + 走势 + 年面板并发强刷
     func refresh(_ app: AppModel) async {
         let budgetTask = Task { await app.session.loadBudget(force: true) }
         let reloadTask = Task { await reloadAll(app) }
-        defer {
+        // 取消传播同 onAppear：刷新被取消时两路立刻停
+        await withTaskCancellationHandler {
+            await budgetTask.value
+            await reloadTask.value
+            rebuildBudgetPct(app.session.budgetCategories)
+        } onCancel: {
             budgetTask.cancel()
             reloadTask.cancel()
         }
-        await budgetTask.value
-        await reloadTask.value
-        rebuildBudgetPct(app.session.budgetCategories)
     }
 
     // MARK: - 查询构建

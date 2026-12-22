@@ -106,26 +106,28 @@ final class ReviewModel {
             } else {
                 healthTask = nil
             }
-            defer {
+            // 取消传播：重新生成是 10~60s 的长请求，切月 / 关页时父任务一取消就立刻停，不再等它跑完
+            try await withTaskCancellationHandler {
+                let next = try await reviewTask.value
+                guard gate.isCurrent(request) else { return }
+                data = next
+                loadedMonth = targetMonth
+                summaryMeta = Self.summaryMetaText(for: next)
+                if regenerate {
+                    if next.summary != nil {
+                        successTick += 1
+                        app.toast.success("摘要已重新生成")
+                    } else {
+                        errorTick += 1
+                        app.toast.show(next.summaryError ?? "摘要生成失败，请稍后重试")
+                    }
+                }
+                if let healthTask {
+                    await healthTask.value
+                }
+            } onCancel: {
                 reviewTask.cancel()
                 healthTask?.cancel()
-            }
-            let next = try await reviewTask.value
-            guard gate.isCurrent(request) else { return }
-            data = next
-            loadedMonth = targetMonth
-            summaryMeta = Self.summaryMetaText(for: next)
-            if regenerate {
-                if next.summary != nil {
-                    successTick += 1
-                    app.toast.success("摘要已重新生成")
-                } else {
-                    errorTick += 1
-                    app.toast.show(next.summaryError ?? "摘要生成失败，请稍后重试")
-                }
-            }
-            if let healthTask {
-                await healthTask.value
             }
         } catch {
             guard gate.isCurrent(request) else { return }

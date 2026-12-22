@@ -35,7 +35,8 @@ private final class HeatmapHitBox {
     @State private var selectedExpense: Decimal = 0
     @State private var hitBox = HeatmapHitBox()
 
-    /// 半区分片 + 摘要统计缓存：网格不变时跨渲染复用，避免逐帧重复过滤 / 遍历 371 格
+    /// 半区分片 + 摘要统计缓存：init 与 onChange(of: grid) 各重建一次，
+    /// 渲染路径不再逐帧做 grid 相等性比较 / 遍历 371 格
     private final class DerivedCache {
         var grid: [[HeatCell]] = []
         var halves: [HeatmapHalf] = []
@@ -43,7 +44,14 @@ private final class HeatmapHitBox {
         var peak = Decimal(0)
     }
 
-    @State private var derived = DerivedCache()
+    @State private var derived: DerivedCache
+
+    init(grid: [[HeatCell]], year: Int, totalExpense: Decimal) {
+        self.grid = grid
+        self.year = year
+        self.totalExpense = totalExpense
+        _derived = State(initialValue: Self.makeDerived(grid))
+    }
 
     private let weekdayGutter: CGFloat = 18
     private let monthLabelHeight: CGFloat = 15
@@ -59,7 +67,6 @@ private final class HeatmapHitBox {
     }
 
     var body: some View {
-        ensureDerived()
         let halves = derived.halves
         let stats = (activeDays: derived.activeDays, peak: derived.peak)
         return VStack(alignment: .leading, spacing: 10) {
@@ -67,21 +74,22 @@ private final class HeatmapHitBox {
             matrixCanvas(halves: halves)
             legend
         }
-        .onChange(of: grid) { _, _ in
+        .onChange(of: grid) { _, newGrid in
             selectedDate = nil
             selectedExpense = 0
+            derived = Self.makeDerived(newGrid)
         }
         .sensoryFeedback(.selection, trigger: selectedDate)
     }
 
-    /// 网格变化时重建分片与摘要（类属性变更不触发观察，渲染路径内刷新安全）
-    private func ensureDerived() {
-        if derived.grid == grid { return }
-        derived.grid = grid
-        derived.halves = splitHalves(grid)
+    /// 网格 → 半区分片 + 摘要统计（static：init 里也要用，不读实例状态）
+    private static func makeDerived(_ source: [[HeatCell]]) -> DerivedCache {
+        let cache = DerivedCache()
+        cache.grid = source
+        cache.halves = splitHalves(source)
         var active = 0
         var peak = Decimal(0)
-        for week in grid {
+        for week in source {
             for cell in week where cell.inYear && cell.expense > 0 {
                 active += 1
                 if cell.expense > peak {
@@ -89,8 +97,9 @@ private final class HeatmapHitBox {
                 }
             }
         }
-        derived.activeDays = active
-        derived.peak = peak
+        cache.activeDays = active
+        cache.peak = peak
+        return cache
     }
 
     // MARK: - 顶部健康风摘要
@@ -256,8 +265,8 @@ private final class HeatmapHitBox {
         var labeledMonths: Set<Int> = []
         var lastLabelX: CGFloat = -100
         for (weekIndex, week) in half.weeks.enumerated() {
-            if let firstMonth = week.first(where: { isCellActive($0, in: half.monthRange) })
-                .map({ monthOf($0.date) }),
+            if let firstMonth = week.first(where: { Self.isCellActive($0, in: half.monthRange) })
+                .map({ Self.monthOf($0.date) }),
                !labeledMonths.contains(firstMonth) {
                 labeledMonths.insert(firstMonth)
                 let x = originX + CGFloat(weekIndex) * step
@@ -276,7 +285,7 @@ private final class HeatmapHitBox {
         let radius = Swift.min(cellSize * 0.28, 2.8)
         for (weekIndex, week) in half.weeks.enumerated() {
             for (dayIndex, cell) in week.enumerated() {
-                guard isCellActive(cell, in: half.monthRange) else { continue }
+                guard Self.isCellActive(cell, in: half.monthRange) else { continue }
                 let rect = CGRect(
                     x: originX + CGFloat(weekIndex) * step,
                     y: gridTopY + CGFloat(dayIndex) * step,
@@ -309,7 +318,7 @@ private final class HeatmapHitBox {
             let week = metrics.half.weeks[weekIndex]
             guard dayIndex >= 0, dayIndex < week.count else { continue }
             let cell = week[dayIndex]
-            guard isCellActive(cell, in: metrics.half.monthRange) else { continue }
+            guard Self.isCellActive(cell, in: metrics.half.monthRange) else { continue }
             if selectedDate == cell.date {
                 selectedDate = nil
                 selectedExpense = 0
@@ -323,7 +332,7 @@ private final class HeatmapHitBox {
 
     // MARK: - 数据切片与派生
 
-    private func splitHalves(_ source: [[HeatCell]]) -> [HeatmapHalf] {
+    private static func splitHalves(_ source: [[HeatCell]]) -> [HeatmapHalf] {
         let firstHalfRange = 1...6
         let secondHalfRange = 7...12
         let firstWeeks = source.filter { week in
@@ -338,12 +347,12 @@ private final class HeatmapHitBox {
         ]
     }
 
-    private func isCellActive(_ cell: HeatCell, in monthRange: ClosedRange<Int>) -> Bool {
+    private static func isCellActive(_ cell: HeatCell, in monthRange: ClosedRange<Int>) -> Bool {
         cell.inYear && monthRange.contains(monthOf(cell.date))
     }
 
     /// yyyy-MM-dd → 月份整数（1–12）
-    private func monthOf(_ date: String) -> Int {
+    private static func monthOf(_ date: String) -> Int {
         guard date.count >= 7 else { return 0 }
         let start = date.index(date.startIndex, offsetBy: 5)
         let end = date.index(start, offsetBy: 2)

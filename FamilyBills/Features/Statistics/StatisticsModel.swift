@@ -97,6 +97,12 @@ final class StatisticsModel {
     var flow: FundFlowResponse?
     var lastYearExpense: Decimal?
     var previousRangeExpense: Decimal?
+    /// 年模式附加面板在途 / 错误标志：面板据此显示骨架与错误态，不再闪「没有记录」假空态或静默消失
+    var isLoadingExtras = false
+    var compareError = ""
+    var isLoadingVisuals = false
+    var heatError = ""
+    var flowError = ""
 
     // —— 派生缓存（数据到达时重建一次，渲染零排序 / 零重复查找）——
     /// 排行（按消费口径 net，缺失回退 amount，降序）
@@ -141,6 +147,8 @@ final class StatisticsModel {
     @ObservationIgnored var trendsHydratedKey = ""
     @ObservationIgnored var extrasHydratedKey = ""
     @ObservationIgnored var visualsHydratedKey = ""
+    /// 年预算按年预填过的键（年预算是家庭维度全量数据，与维度无关，单独追踪）
+    @ObservationIgnored var yearlyBudgetHydratedKey = ""
 
     init() {
         #if DEBUG
@@ -280,7 +288,7 @@ final class StatisticsModel {
         let before = monthExpenseLookup[month - 1] ?? 0
         guard before > 0 else { return nil }
         if now == before { return StatDelta(flat: true, pct: 0, up: false) }
-        let pct = Int(((now - before) / before * 100).rounded(toPlaces: 0).doubleValue)
+        let pct = safeInt((now - before) / before * 100)
         // 舍入后 0% 也按持平显示：0.4% 的实际变动渲染成「↑ 0%」自相矛盾
         if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > before)
@@ -293,7 +301,7 @@ final class StatisticsModel {
         let now = monthExpenseLookup[month] ?? 0
         guard lastYearExpense > 0 else { return nil }
         if now == lastYearExpense { return StatDelta(flat: true, pct: 0, up: false) }
-        let pct = Int(((now - lastYearExpense) / lastYearExpense * 100).rounded(toPlaces: 0).doubleValue)
+        let pct = safeInt((now - lastYearExpense) / lastYearExpense * 100)
         if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > lastYearExpense)
     }
@@ -304,7 +312,7 @@ final class StatisticsModel {
         let now = current.totals.expense
         guard previousRangeExpense > 0 else { return nil }
         if now == previousRangeExpense { return StatDelta(flat: true, pct: 0, up: false) }
-        let pct = Int(((now - previousRangeExpense) / previousRangeExpense * 100).rounded(toPlaces: 0).doubleValue)
+        let pct = safeInt((now - previousRangeExpense) / previousRangeExpense * 100)
         if pct == 0 { return StatDelta(flat: true, pct: 0, up: false) }
         return StatDelta(flat: false, pct: pct, up: now > previousRangeExpense)
     }
@@ -422,5 +430,12 @@ final class StatisticsModel {
     func monthValue(_ values: [Decimal], index: Int) -> Decimal {
         guard values.indices.contains(index) else { return 0 }
         return values[index]
+    }
+
+    /// Decimal → Int 安全取整：NaN / 无穷 / 越界返回 fallback（Int(Double) 遇 NaN 或超范围直接崩溃）
+    func safeInt(_ value: Decimal, fallback: Int = 0) -> Int {
+        let double = value.doubleValue
+        guard double.isFinite, double.magnitude <= 2_000_000_000 else { return fallback }
+        return Int(double.rounded())
     }
 }

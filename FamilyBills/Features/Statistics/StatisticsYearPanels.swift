@@ -126,6 +126,7 @@ import SwiftUI
 
 /// 年预算进度面板（年模式）
 @MainActor struct StatisticsYearlyBudgetPanel: View {
+    @Environment(AppModel.self) private var app
     let model: StatisticsModel
     let yearly: BudgetYearly
     let total: Decimal
@@ -139,11 +140,15 @@ import SwiftUI
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
                     .privacyRedacted()
+                // 隐私模式下进度比例与超支预警色都算敏感信息：条画成中性无进度，VoiceOver 一并跳过（同 BudgetBar）
+                let privacyOn = app.settings.privacyOn
+                let pct = model.yearPct ?? 0
                 ProgressBar(
-                    progress: Double(model.yearPct ?? 0) / 100,
-                    tint: (model.yearPct ?? 0) >= 100 ? Theme.danger : Theme.primary,
+                    progress: privacyOn ? 0 : Double(pct) / 100,
+                    tint: privacyOn ? Theme.textMuted : (pct >= 100 ? Theme.danger : Theme.primary),
                     height: 10
                 )
+                .accessibilityHidden(privacyOn)
                 miniMonthBars
             }
         }
@@ -194,6 +199,7 @@ import SwiftUI
 
 /// 两年分类支出对比面板（年模式）
 @MainActor struct StatisticsComparePanel: View {
+    @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: StatisticsModel
 
@@ -203,7 +209,19 @@ import SwiftUI
             caption: "分类支出 · 资金流口径",
             action: compareDeltaChip
         ) {
-            compareTable
+            if !model.compareVisible.isEmpty {
+                compareTable
+            } else if model.isLoadingExtras {
+                SkeletonListView(rows: 3)
+            } else if !model.compareError.isEmpty {
+                AsyncStateView(kind: .error, title: "两年对比暂时没加载出来", message: model.compareError,
+                               actionTitle: "重新加载",
+                               action: { Task { await model.retryYearExtras(app) } })
+            } else {
+                Text("这两年还没有可比的分类支出。")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textMuted)
+            }
         }
     }
 
@@ -217,10 +235,12 @@ import SwiftUI
                     .monospacedDigit()
                     .foregroundColor(Theme.textMuted)
             } else {
-                Text((pct > 0 ? "↑ +" : "↓ ") + String(pct) + "%")
+                // 箭头已表达方向，百分比取绝对值：不再出现「↓ -15%」的双重负号；涨幅占比也是敏感信息
+                Text((pct > 0 ? "↑ +" : "↓ ") + String(abs(pct)) + "%")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundColor(pct > 0 ? Theme.danger : Theme.income)
+                    .privacyRedacted()
             }
         }
     }
@@ -334,8 +354,7 @@ import SwiftUI
     @ViewBuilder
     private func compareDeltaCell(_ category: YearCompareCategory) -> some View {
         if category.lastYear > 0 {
-            let pct = Int(((category.thisYear - category.lastYear) / category.lastYear * 100)
-                .rounded(toPlaces: 0).doubleValue)
+            let pct = safePctInt((category.thisYear - category.lastYear) / category.lastYear * 100)
             if pct == 0 {
                 // 舍入后 0%：显示「持平」，不渲染「↑ 0%」这种自相矛盾的涨跌
                 Text("持平")
@@ -371,37 +390,64 @@ import SwiftUI
             .minimumScaleFactor(0.78)
             .frame(maxWidth: .infinity, alignment: alignment)
     }
+
+    /// Decimal 占比 → Int 安全取整：NaN / 无穷 / 越界按 0 处理（Int(Double) 遇 NaN 直接崩溃）
+    private func safePctInt(_ value: Decimal) -> Int {
+        let double = value.doubleValue
+        guard double.isFinite, double.magnitude <= 2_000_000_000 else { return 0 }
+        return Int(double.rounded())
+    }
 }
 
 /// 全年记账热力图面板（年模式）
 @MainActor struct StatisticsHeatmapPanel: View {
+    @Environment(AppModel.self) private var app
     let model: StatisticsModel
 
     var body: some View {
         PanelCard(title: "全年记账热力图",
                   caption: "按日支出深浅") {
-            if model.heatGrid.isEmpty {
-                Text("这一年还没有支出记录。")
-                    .font(.subheadline)
-                    .foregroundColor(Theme.textMuted)
-            } else {
+            if !model.heatGrid.isEmpty {
                 HeatmapView(grid: model.heatGrid,
                             year: model.trendYear,
                             totalExpense: model.heatTotal)
+            } else if model.isLoadingVisuals {
+                // 在途显示骨架：不再闪「这一年还没有支出记录」的假空态
+                SkeletonListView(rows: 3)
+            } else if !model.heatError.isEmpty {
+                AsyncStateView(kind: .error, title: "热力图暂时没加载出来", message: model.heatError,
+                               actionTitle: "重新加载",
+                               action: { Task { await model.retryVisuals(app) } })
+            } else {
+                Text("这一年还没有支出记录。")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textMuted)
             }
         }
     }
 }
 
-/// 资金流向面板（年模式）
+/// 资金流向面板（年模式）：自行按模型状态选择内容，加载 / 失败不再静默消失
 @MainActor struct StatisticsFundFlowPanel: View {
-    let flow: FundFlowResponse
-    let year: Int
+    @Environment(AppModel.self) private var app
+    let model: StatisticsModel
 
     var body: some View {
         PanelCard(title: "资金流向",
                   caption: "收入分类 → 账户 → 支出分类 · 全年") {
-            FundFlowView(flow: flow, year: year)
+            if let flow = model.flow, !flow.links.isEmpty {
+                FundFlowView(flow: flow, year: model.trendYear)
+            } else if model.isLoadingVisuals {
+                SkeletonListView(rows: 3)
+            } else if !model.flowError.isEmpty {
+                AsyncStateView(kind: .error, title: "资金流向暂时没加载出来", message: model.flowError,
+                               actionTitle: "重新加载",
+                               action: { Task { await model.retryVisuals(app) } })
+            } else {
+                Text("这一年还没有收支流水。")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textMuted)
+            }
         }
     }
 }

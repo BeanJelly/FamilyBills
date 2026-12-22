@@ -115,20 +115,24 @@ final class ReportModel {
     @ObservationIgnored private var shareTask: Task<Void, Never>?
 
     init(year: Int) {
-        let upper = max(2000, LedgerDate.currentYear())
-        self.year = (2000...upper).contains(year) ? year : upper
+        // 下界 1900 与统计页翻页下界一致：来自统计页的有效 1900…1999 年份不再被静默改写成当前年；
+        // 越界年份（极端时钟 / 外部传参）收敛到最近的合法边界
+        let lower = 1900
+        let upper = max(lower, LedgerDate.currentYear())
+        self.year = min(max(year, lower), upper)
     }
 
-    /// 并发加载年度报告与月度对账状态（支持父任务取消传播）
+    /// 并发加载年度报告与月度对账状态（父任务取消时两路立刻取消，不再等各自跑完）
     func loadAll(_ app: AppModel) async {
         let reportTask = Task { await load(app) }
         let statementsTask = Task { await prepareStatements(app) }
-        defer {
+        await withTaskCancellationHandler {
+            await reportTask.value
+            await statementsTask.value
+        } onCancel: {
             reportTask.cancel()
             statementsTask.cancel()
         }
-        await reportTask.value
-        await statementsTask.value
     }
 
     func load(_ app: AppModel) async {
@@ -146,15 +150,18 @@ final class ReportModel {
         do {
             let currentTask = Task { try await app.services.statistics.report(year: year) }
             let lastTask = Task { try await app.services.statistics.report(year: year - 1) }
-            defer {
+            // 取消传播：父任务被取消时今年 / 去年两路请求立刻停
+            let outcomes = try await withTaskCancellationHandler {
+                let current = try await currentTask.value
+                let last = try? await lastTask.value
+                return (current, last)
+            } onCancel: {
                 currentTask.cancel()
                 lastTask.cancel()
             }
-            let current = try await currentTask.value
-            let last = try? await lastTask.value
             guard loadGate.isCurrent(token) else { return }
-            data = current
-            previous = last
+            data = outcomes.0
+            previous = outcomes.1
             rebuildDerived()
         } catch {
             guard loadGate.isCurrent(token) else { return }
@@ -173,7 +180,8 @@ final class ReportModel {
         guard statementsEnabled else { return }
         let rows = (try? await app.services.statements.list()) ?? []
         guard statementGate.isCurrent(token) else { return }
-        statements = rows.filter { $0.yearMonth.hasPrefix(String(year)) }
+        // 带上「-」后缀再前缀匹配：杜绝 yearMonth 日期串误匹配同年号前缀的极端情况
+        statements = rows.filter { $0.yearMonth.hasPrefix(String(year) + "-") }
         rebuildDerived()
     }
 

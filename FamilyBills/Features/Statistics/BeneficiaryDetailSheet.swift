@@ -12,6 +12,7 @@ final class BeneficiaryDetailModel {
     @ObservationIgnored private var page = 1
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
+    private(set) var hasAttemptedLoad = false
     private(set) var error = ""
     var sort: EntrySort = .amountDesc
 
@@ -34,6 +35,7 @@ final class BeneficiaryDetailModel {
         defer {
             if request == generation {
                 isLoading = false
+                hasAttemptedLoad = true
             }
         }
         await fetch(app, selection: selection, start: start, end: end, memberID: memberID,
@@ -187,6 +189,7 @@ final class BeneficiaryDetailModel {
                 .monospacedDigit()
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
+                .privacyRedacted()
         }
         .padding(.bottom, 8)
     }
@@ -235,7 +238,8 @@ final class BeneficiaryDetailModel {
 
     @ViewBuilder
     private var content: some View {
-        if model.isLoading && model.items.isEmpty {
+        if !model.hasAttemptedLoad || (model.isLoading && model.items.isEmpty) {
+            // .task(id:) 启动前的首帧也保持骨架态，不再闪一帧「没有对应的支出记录」假空态
             SkeletonListView(rows: 4)
         } else if !model.error.isEmpty && model.items.isEmpty {
             AsyncStateView(kind: .error, title: "明细加载失败", message: model.error,
@@ -286,7 +290,9 @@ final class BeneficiaryDetailModel {
                 if model.canLoadMore {
                     loadMoreButton
                 }
-                if model.items.count >= BeneficiaryDetailModel.maxItems {
+                if model.items.count >= BeneficiaryDetailModel.maxItems
+                    && model.total > BeneficiaryDetailModel.maxItems {
+                    // 渲染上限与总数一致（正好 200 笔）时不提示，避免「已显示前 200 笔」的虚假截断感
                     Text("已显示前 \(String(BeneficiaryDetailModel.maxItems)) 笔，可在账单页查看更多。")
                         .font(.caption)
                         .foregroundColor(Theme.textMuted)

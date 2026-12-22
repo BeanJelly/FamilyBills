@@ -239,7 +239,7 @@ private struct TrendMonthsSummary {
             }
         }
         .chartYAxis {
-            // 仅保留极浅横向细线 + 紧凑中文刻度，去掉竖向网格噪点；隐私模式下金额刻度打码
+            // 仅保留极浅横向细线 + 紧凑中文刻度，去掉竖向网格噪点；隐私模式下金额刻度打码且不进读屏
             AxisMarks(position: .leading, values: yTicks) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: ChartStyle.gridLineWidth))
                     .foregroundStyle(Theme.chartGrid)
@@ -250,12 +250,17 @@ private struct TrendMonthsSummary {
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
                             .redacted(reason: privacyOn ? .placeholder : [])
+                            .accessibilityHidden(privacyOn)
                     }
                 }
             }
         }
         .chartXSelection(value: $selectedMonth)
         .chartLegend(.hidden)
+        // 隐私模式下图表金额（刻度 / 月均注释）不进读屏
+        .accessibilityHidden(privacyOn)
+        // 最上面那个刻度紧贴标题小字，读起来像小字折了行：和标题留出一段空隙（同分类走势抽屉）
+        .padding(.top, 10)
         .frame(height: 214)
         .frame(maxWidth: .infinity)
     }
@@ -324,13 +329,16 @@ private struct TrendMonthsSummary {
 
         if let month = focusMonth {
             let values = breakdown ?? []
+            // 明细只有正数段（柱子同口径）：标题按「分类支出」口径播报，
+            // 不再写「净支出」误导（退款反超的月份净额与画出来的柱子对不上）
             let sum = values.reduce(Decimal(0)) { $0 + $1.value }
-            kicker = "\(String(month)) 月分类净支出"
+            kicker = "\(String(month)) 月分类支出"
             headlineAmount = sum
             subline = topBreakdownText(values, total: sum)
         } else {
+            // 全年小计同样只取正数月份（柱子画什么，合计就是什么），退款反超的月份不再把构成压小
             let totals = series.map { item -> (name: String, total: Decimal) in
-                (item.name, item.monthly.reduce(Decimal(0)) { $0 + $1 })
+                (item.name, item.monthly.reduce(Decimal(0)) { $0 + Swift.max($1, 0) })
             }.filter { $0.total > 0 }.sorted { $0.total > $1.total }
             let sum = totals.reduce(Decimal(0)) { $0 + $1.total }
             kicker = "\(String(year)) 年分类构成"
@@ -420,7 +428,8 @@ private struct TrendMonthsSummary {
         let privacyOn = app.settings.privacyOn
         let step = ChartStyle.tickStep(yTicks)
         return HStack(alignment: .top, spacing: 6) {
-            // 左侧紧凑 Y 轴刻度（自顶向下排布）；刻度是纯金额，隐私模式下打码（分类名在图例与明细卡，不受影响）
+            // 左侧紧凑 Y 轴刻度（自顶向下排布）；刻度是纯金额，隐私模式下打码且不进读屏
+            //（分类名在图例与明细卡，不受影响）；宽度放宽到 40 并允许缩字，四位数千位标签不再折行
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(Array(yTicks.reversed().enumerated()), id: \.offset) { index, tick in
                     if index > 0 {
@@ -430,10 +439,13 @@ private struct TrendMonthsSummary {
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .redacted(reason: privacyOn ? .placeholder : [])
+                        .accessibilityHidden(privacyOn)
                 }
             }
-            .frame(width: 32, height: chartHeight, alignment: .trailing)
+            .frame(width: 40, height: chartHeight, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottom) {
@@ -476,10 +488,12 @@ private struct TrendMonthsSummary {
     private func column(_ month: Int, ceiling: Double, focusMonth: Int?) -> some View {
         let values = segmentValues(month)
         let nonZero = values.filter { $0.value > 0 }
-        let total = values.reduce(Decimal(0)) { $0 + $1.value }
+        // 合计 / 读屏播报 / 占位判断都按画出来的正数小计走，负数（退款反超）不混进来
+        let total = nonZero.reduce(Decimal(0)) { $0 + $1.value }
         let isFocused = focusMonth == nil || focusMonth == month
         let gapTotal = CGFloat(Swift.max(nonZero.count - 1, 0)) * ChartStyle.stackedSegmentGap
-        let usableHeight = Swift.max(chartHeight - 6 - gapTotal, 10)
+        // 不再预留顶部 6pt：满格柱的顶端与最上面的横向网格线对齐
+        let usableHeight = Swift.max(chartHeight - gapTotal, 10)
         // 各段比例之和可能超过 1（堆叠总和超过 Y 轴天花板，ceiling 只保证与均值等可比）：
         // 超出时按总和再归一化一次，柱子整体绝不溢出可用高度
         let rawFractionSum = ceiling > 0
@@ -507,7 +521,7 @@ private struct TrendMonthsSummary {
                 .fill(seriesColor(entry.series))
                 .frame(height: max(CGFloat(fraction) * usableHeight, 2.5))
             }
-            if total <= 0 {
+            if nonZero.isEmpty {
                 RoundedRectangle(cornerRadius: 1, style: .continuous)
                     .fill(Theme.subtleBackground)
                     .frame(height: 2)
@@ -637,12 +651,13 @@ private struct TrendMonthsSummary {
     }
 
     private var yAxisTicks: [Double] {
+        // 峰值按「画出来的正数段」取：柱子只画 value > 0 的段，把负数也加进月度总和
+        // 会把 Y 轴压扁（+5000 / −4000 的月份被压到 1000 的天花板，正数段全被压缩）
         var peak = Decimal(0)
-        for month in 1...12 {
-            let total = series.reduce(Decimal(0)) { value, segment in
-                value + (month <= segment.monthly.count ? segment.monthly[month - 1] : 0)
+        for segment in series {
+            for value in segment.monthly where value > peak {
+                peak = value
             }
-            peak = Swift.max(peak, total)
         }
         return ChartStyle.amountTicks(min: 0, max: peak.doubleValue, baselineAtZero: true)
     }

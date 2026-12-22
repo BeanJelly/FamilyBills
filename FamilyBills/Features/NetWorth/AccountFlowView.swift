@@ -42,6 +42,8 @@ final class AccountFlowModel {
     private(set) var entryTotals: Totals?
     private(set) var transferIn: Decimal = 0
     private(set) var transferOut: Decimal = 0
+    /// 转账超过单页 100 条：转入 / 转出合计只算了已列出的部分，四格与脚注要如实标「≥」
+    private(set) var transferSumTruncated = false
     private(set) var isTruncated = false
     private(set) var isLoading = false
     private(set) var loadError = ""
@@ -83,6 +85,7 @@ final class AccountFlowModel {
             entryTotals = nil
             transferIn = 0
             transferOut = 0
+            transferSumTruncated = false
             isTruncated = false
         }
         defer {
@@ -167,8 +170,14 @@ final class AccountFlowModel {
         for transfer in transfers.items {
             let isIn = transfer.inAccountId == accountID
             let isOut = transfer.outAccountId == accountID
-            if isIn { sumIn += transfer.amount }
-            if isOut { sumOut += transfer.amount + (transfer.feeAmount ?? 0) }
+            let isSelfTransfer = isIn && isOut
+            if isSelfTransfer {
+                // 自转（转入转出是同一账户）：净效果只有手续费，金额不再同时虚增进出两栏合计
+                sumOut += transfer.feeAmount ?? 0
+            } else {
+                if isIn { sumIn += transfer.amount }
+                if isOut { sumOut += transfer.amount + (transfer.feeAmount ?? 0) }
+            }
             let joined = [transfer.note, transfer.memberNickname]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
@@ -179,17 +188,22 @@ final class AccountFlowModel {
                 key: "t\(transfer.id)",
                 date: transfer.occurredOn,
                 time: time,
-                label: isOut ? "转至 " + transfer.inAccountName : "来自 " + transfer.outAccountName,
+                label: isSelfTransfer
+                    ? "账户内转账"
+                    : (isOut ? "转至 " + transfer.inAccountName : "来自 " + transfer.outAccountName),
                 sub: formatSub(joined.isEmpty ? fallback : joined, time: time),
                 icon: nil,
                 color: nil,
-                amount: isOut ? transfer.amount + (transfer.feeAmount ?? 0) : transfer.amount,
-                positive: isIn,
+                amount: isSelfTransfer
+                    ? (transfer.feeAmount ?? 0)
+                    : (isOut ? transfer.amount + (transfer.feeAmount ?? 0) : transfer.amount),
+                positive: isIn && !isSelfTransfer,
                 isTransfer: true
             ))
         }
         transferIn = sumIn
         transferOut = sumOut
+        transferSumTruncated = transfers.total > transfers.items.count
         // 日期倒序、同日按时刻倒序
         rows.sort { lhs, rhs in
             if lhs.date != rhs.date {
@@ -308,6 +322,14 @@ struct AccountFlowView: View {
             }
             // 余额文字已单独脱敏：账户名与标签保持可读
             summaryGrid
+            if model.transferSumTruncated {
+                // 转账超 100 条：转入 / 转出合计只计已列出的部分，脚注如实说明不再静默少算
+                Text("转账较多，转入 / 转出合计仅计前 100 笔转账。")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(16)
         .cardSurface()
@@ -320,8 +342,8 @@ struct AccountFlowView: View {
         let cells: [(String, String, Color)] = [
             ("本月支出", model.entryTotals == nil ? dash : "¥" + Money.format(model.entryTotals?.expense ?? 0), Theme.text),
             ("本月收入", model.entryTotals == nil ? dash : "¥" + Money.format(model.entryTotals?.income ?? 0), Theme.income),
-            ("本月转入", model.entryTotals == nil ? dash : "+¥" + Money.format(model.transferIn), Theme.income),
-            ("本月转出", model.entryTotals == nil ? dash : "−¥" + Money.format(model.transferOut), Theme.text),
+            ("本月转入", model.entryTotals == nil ? dash : transferCellText(positive: true), Theme.income),
+            ("本月转出", model.entryTotals == nil ? dash : transferCellText(positive: false), Theme.text),
         ]
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 8) {
@@ -340,6 +362,14 @@ struct AccountFlowView: View {
                 }
             }
         }
+    }
+
+    /// 转入 / 转出格子文本：超过 100 条时合计前缀「≥」，如实表达「至少这么多」
+    private func transferCellText(positive: Bool) -> String {
+        let prefix = model.transferSumTruncated ? "≥" : ""
+        let sign = positive ? "+¥" : "−¥"
+        let value = positive ? model.transferIn : model.transferOut
+        return prefix + sign + Money.format(value)
     }
 
     private func summaryCell(_ label: String, value: String, color: Color) -> some View {
@@ -416,7 +446,7 @@ struct AccountFlowView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Text((row.positive ? "+" : "−") + Money.format(row.amount))
+            Text((row.positive ? "+" : "−") + Money.format(row.amount.absolute))
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundColor(row.positive ? Theme.income : Theme.text)

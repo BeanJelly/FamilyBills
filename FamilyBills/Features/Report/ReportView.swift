@@ -7,6 +7,8 @@ struct ReportView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ReportModel
+    /// 隐私模式下的分享确认：分享长图不打码金额，生成前先问一次
+    @State private var confirmUnredactedShare = false
 
     private var reportRevisionKey: String {
         String(app.revisions.entries) + ":"
@@ -82,6 +84,16 @@ struct ReportView: View {
         }) { file in
             ReportShareSheet(file: file)
         }
+        // 分享长图同 Web 端不打码：隐私模式开着时先确认，不再一键把完整金额渲染成图片带出去
+        .confirmationDialog("分享图不打码", isPresented: $confirmUnredactedShare,
+                            titleVisibility: .visible) {
+            Button("仍要生成分享图") {
+                model.startShare(app)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("隐私模式开着。年度账单图片会完整显示金额，确认继续生成？")
+        }
         .sensoryFeedback(.success, trigger: model.shareTick)
     }
 
@@ -89,7 +101,11 @@ struct ReportView: View {
 
     private var shareButton: some View {
         Button {
-            model.startShare(app)
+            if app.settings.privacyOn {
+                confirmUnredactedShare = true
+            } else {
+                model.startShare(app)
+            }
         } label: {
             HStack(spacing: 6) {
                 if model.isSharing {
@@ -163,8 +179,10 @@ struct ReportView: View {
                 direction: incomePct > 0 ? .positive : (incomePct < 0 ? .negative : .neutral)
             ))
         }
+        // 结余的 ± 号按舍入到分后的符号：−0.004 不再渲染成「−¥0.00」
+        let balanceNegative = deltas.balanceDelta.rounded(toPlaces: 2) < 0
         chips.append(ReportDeltaChip(
-            text: "结余 " + (deltas.balanceDelta >= 0 ? "+¥" : "−¥")
+            text: "结余 " + (balanceNegative ? "−¥" : "+¥")
                 + Money.format(deltas.balanceDelta.absolute),
             direction: deltas.balanceDelta > 0 ? .positive
                 : (deltas.balanceDelta < 0 ? .negative : .neutral)
@@ -220,12 +238,14 @@ struct ReportView: View {
     }
 
     private func totalCardView(_ card: ReportTotalCard) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        // 负号按舍入到分后的有效负值判断：−0.004 显示「¥0.00」，不再出现「−¥0.00」
+        let negative = card.value.rounded(toPlaces: 2) < 0
+        return VStack(alignment: .leading, spacing: 4) {
             Text(card.label)
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                if card.value < 0 {
+                if negative {
                     Text("−")
                         .font(.body.weight(.semibold))
                         .foregroundColor(card.color)
@@ -294,7 +314,8 @@ struct ReportView: View {
     // MARK: - 钱花在哪里（TOP5）
 
     private func rankingPanel(_ categories: [ReportData.TopCategory]) -> some View {
-        let topAmount = max(categories.first?.amount ?? 0, 1)
+        // 进度条基准取全部候选里的最大金额（接口顺序不保证降序），无正数金额时为 0（比例一律 0）
+        let topAmount = max(categories.map(\.amount).max() ?? 0, 0)
         let rows = categories.prefix(5).enumerated().map { row in
             ReportRankRow(index: row.offset, category: row.element)
         }
@@ -439,7 +460,17 @@ struct ReportView: View {
         let rows = members.enumerated().map { row in
             ReportMemberRow(index: row.offset, member: row.element)
         }
-        return PanelCard(title: "两个人的贡献", caption: "按成员统计的全年收支") {
+        // 成员数自适应标题（与分享长图同口径）：一人 / 两人 / 一家人不再一律写「两个人」
+        let title: String
+        switch members.count {
+        case ..<2:
+            title = "这一年的贡献"
+        case 2:
+            title = "两个人的贡献"
+        default:
+            title = "一家人的贡献"
+        }
+        return PanelCard(title: title, caption: "按成员统计的全年收支") {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(rows) { row in
                     memberRow(row.index, row.member)
