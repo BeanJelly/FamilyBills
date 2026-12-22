@@ -17,7 +17,7 @@ enum AppConfig {
     /// 网页写入协议版本（请求头 X-Ledger-Client-Protocol）
     static let clientProtocol = "2"
     /// 应用版本（读构建注入的 CFBundleShortVersionString；拿不到时回退兜底值）
-    static let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.8"
+    static let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.9"
 
     /// 规范化构建期注入的默认服务器地址；空串、未展开占位符（`$(...)`）或非法 http(s) URL 回退到兜底值
     static func resolveDefaultServerURL(
