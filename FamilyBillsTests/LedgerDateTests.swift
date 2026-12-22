@@ -73,6 +73,59 @@ struct LedgerDateTests {
         #expect(LedgerDate.string(from: date) == "2026-12-10")
     }
 
+    @Test("shiftMonth：向早年月翻、四位年份补零、极端 offset 不溢出")
+    func shiftMonthEdges() {
+        // 跨多年负偏移：1900-01 往前一个月是 1899-12（四位补零由 paddedYear 保证）
+        #expect(LedgerDate.shiftMonth("1900-01", -1) == "1899-12")
+        // 千位以内年份照常补足四位（字典序比较依赖它）
+        #expect(LedgerDate.shiftMonth("0999-01", 1) == "0999-02")
+        // 极端 offset 先收敛再计算：不整型溢出，结果收敛到 1…9999 年的边界
+        #expect(LedgerDate.shiftMonth("2026-12", Int.max) == "9999-12")
+        #expect(LedgerDate.shiftMonth("2026-12", Int.min) == "0001-12")
+        // 非法年月原样返回
+        #expect(LedgerDate.shiftMonth("bad", 1) == "bad")
+    }
+
+    @Test("isValidDate 下限与 monthRange 非法输入")
+    func validityAndRangeBounds() {
+        #expect(!LedgerDate.isValidDate("1899-12-31"))
+        #expect(LedgerDate.isValidDate("1900-01-01"))
+        #expect(!LedgerDate.isValidDate("1899-02-29"))
+        // 非法年月不产出垃圾边界：起止都是空串
+        #expect(LedgerDate.monthRange("bad") == (start: "", end: ""))
+        #expect(LedgerDate.monthRange("2026-13") == (start: "", end: ""))
+        #expect(LedgerDate.monthRange("1899-12") == (start: "", end: ""))
+    }
+
+    @Test("shanghaiClockTime 固定两位 HH:mm（上海时区口径）")
+    func shanghaiClockTimeIsStable() {
+        guard let utc = TimeZone(identifier: "UTC") else {
+            Issue.record("无法构造 UTC 时区")
+            return
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        // UTC 16:30 = 上海次日 00:30：两位补零不依赖设备设置
+        guard let beforeMidnight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 16, minute: 30)),
+              let afternoon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 6, minute: 5)) else {
+            Issue.record("无法构造测试日期")
+            return
+        }
+        #expect(LedgerDate.shanghaiClockTime(beforeMidnight) == "00:30")
+        #expect(LedgerDate.shanghaiClockTime(afternoon) == "14:05")
+    }
+
+    @Test("timeLabel 按冒号切段：一位时刻不截破，异常输入原样返回")
+    func timeLabelSplitsOnColon() {
+        #expect(LedgerDate.timeLabel("9:05:00") == "9:05")
+        #expect(LedgerDate.timeLabel("09:05") == "09:05")
+        #expect(LedgerDate.timeLabel("23:59:59") == "23:59")
+        #expect(LedgerDate.timeLabel("") == "")
+        #expect(LedgerDate.timeLabel(nil) == "")
+        // 没有冒号：原样返回（不猜格式）
+        #expect(LedgerDate.timeLabel("9") == "9")
+    }
+
     @Test("clockTime 固定输出 HH:mm 两位数（24 小时制，不足补零）")
     func clockTimeIsAlwaysHourColonMinute() {
         // 与 clockTime 同用当前日历构造，断言不受设备时区 / 12 小时制设置影响

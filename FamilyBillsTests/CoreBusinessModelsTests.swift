@@ -102,6 +102,22 @@ struct CoreBusinessModelsTests {
     func compactFormattedMoney() {
         #expect(Money.compactFormatted(1200) == "1,200")
         #expect(Money.compactFormatted(Decimal(string: "1234.50", locale: nil) ?? 0) == "1,234.50")
+        // 0 与小数值：".00" 一律剥掉，非整小数位原样保留
+        #expect(Money.compactFormatted(0) == "0")
+        #expect(Money.compactFormatted(Decimal(string: "0.004", locale: nil) ?? 0) == "0")
+        #expect(Money.compactFormatted(Decimal(string: "-0.004", locale: nil) ?? 0) == "0")
+        #expect(Money.compactFormatted(Decimal(string: "12.5", locale: nil) ?? 0) == "12.50")
+        // 负数：负号在千分位串之前，整数负数同样剥掉 ".00"
+        #expect(Money.compactFormatted(Decimal(string: "-1234.5", locale: nil) ?? 0) == "-1,234.50")
+        #expect(Money.compactFormatted(-1200) == "-1,200")
+        // 四舍五入口径（NSDecimalRound .plain：正好一半远离零）在格式化之前发生
+        #expect(Money.compactFormatted(Decimal(string: "1234.567", locale: nil) ?? 0) == "1,234.57")
+        #expect(Money.compactFormatted(Decimal(string: "2.675", locale: nil) ?? 0) == "2.68")
+        #expect(Money.compactFormatted(Decimal(string: "-2.675", locale: nil) ?? 0) == "-2.68")
+        // 千分位分组在大数值上照常工作
+        #expect(Money.compactFormatted(1234567) == "1,234,567")
+        // NaN 兜底成 0（roundedParts 对 NaN / 无穷返回 0 串）
+        #expect(Money.compactFormatted(Decimal.nan) == "0")
     }
 
     @Test("余额文本严格解析：千分位 / 科学计数法 / nan / 多位小数一律拒绝，防静默截断")

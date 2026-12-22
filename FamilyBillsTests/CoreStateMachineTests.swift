@@ -57,18 +57,25 @@ private func makeStateTestSession(userID: Int = 1, familyID: Int = 10) -> Sessio
     )
 }
 
-/// 每个用例独立的临时目录 + UserDefaults suite：AppModel 的会话 / 快速记账 / 离线缓存
+/// 每个用例独立的临时目录 + UserDefaults suite：AppModel 的会话 / 快速记账 / 离线缓存 / 设置
 /// 不再共用 Application Support 与 UserDefaults.standard，避免并行 / 重复运行互相污染。
+/// settings / api / 离线队列目录也注入独立实例：测试全程不读不写 UserDefaults.standard，
+/// bootstrap 不清全局临时目录（cleanupTempOnBootstrap: false）。
 @MainActor
 private func makeIsolatedApp() -> (app: AppModel, directory: URL, suite: String) {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("fb-state-test-" + UUID().uuidString, isDirectory: true)
     let suite = "fb-state-test-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite) ?? UserDefaults.standard
     let app = AppModel(
         offlineCache: OfflineCache(directory: directory.appendingPathComponent("cache", isDirectory: true)),
         sessionDirectory: directory.appendingPathComponent("session", isDirectory: true),
         quickEntryDirectory: directory.appendingPathComponent("quick-entry", isDirectory: true),
-        quickEntryLegacyDefaults: UserDefaults(suiteName: suite)
+        quickEntryLegacyDefaults: defaults,
+        settings: AppSettings(defaults: defaults),
+        api: APIClient(baseURL: URL(string: "http://127.0.0.1:1") ?? URL(fileURLWithPath: "/")),
+        offlineQueueDirectory: directory.appendingPathComponent("offline-queue", isDirectory: true),
+        cleanupTempOnBootstrap: false
     )
     return (app, directory, suite)
 }
@@ -517,10 +524,36 @@ struct AppModelDeepLinkAndBoundaryTests {
         app.handleURL(try #require(joinURL(valid)))
         #expect(app.router.pendingJoinToken == valid)
 
-        // 尾随换行（ICU 正则的 $ 允许 "43位+\\n" 绕过）：token 实为 44 个字符，必须拒绝且不覆盖已暂存的
-        app.handleURL(try #require(joinURL(valid + "\n")))
-        #expect(app.router.pendingJoinToken == valid)
+        // base64url 字母表里的 _ 与 - 都合法；大小写敏感的 token 原样保留
+        let underscores = String(repeating: "_", count: 43)
+        app.handleURL(try #require(joinURL(underscores)))
+        #expect(app.router.pendingJoinToken == underscores)
+        let dashes = String(repeating: "-", count: 43)
+        app.handleURL(try #require(joinURL(dashes)))
+        #expect(app.router.pendingJoinToken == dashes)
+
+        // 指令词大小写不敏感：host 写成 JOIN 也放行（token 本身保持原样）
         app.router.pendingJoinToken = nil
+        var upperComponents = URLComponents(string: "familybills://JOIN")
+        upperComponents?.path = "/" + valid
+        app.handleURL(try #require(upperComponents?.url))
+        #expect(app.router.pendingJoinToken == valid)
+
+        // https 通用链接：域名必须与当前服务器一致（127.0.0.1），/join/<token> 同样进深链表
+        app.router.pendingJoinToken = nil
+        app.handleURL(try #require(URL(string: "https://127.0.0.1:1/join/" + valid)))
+        #expect(app.router.pendingJoinToken == valid)
+        // 别的域发的 https 链接不进深链表（防钓鱼）
+        app.handleURL(try #require(URL(string: "https://evil.example.com/join/" + valid)))
+        #expect(app.router.pendingJoinToken == nil)
+        app.router.pendingJoinToken = nil
+
+        // 已登录时 join 直接弹邀请 Sheet（不再暂存 pendingJoinToken）
+        app.session.setSession(makeStateTestSession(userID: 1, familyID: 10))
+        let signedInToken = String(repeating: "b", count: 43)
+        app.handleURL(try #require(joinURL(signedInToken)))
+        #expect(app.router.pendingJoinToken == nil)
+        #expect(app.sheets.current == .join(token: signedInToken))
     }
 
     @Test("report 深链：年份越界或缺参回退当前年，正常年份照用")
@@ -537,8 +570,16 @@ struct AppModelDeepLinkAndBoundaryTests {
         #expect(app.router.selectedTab == .statistics)
         #expect(app.router.paths[.statistics]?.last == .report(year: 1999))
 
-        // 99999 / 1899 / 缺年份参数：收敛到当前年，不渲染荒诞年报
+        // 合法边界 1900 / 2100：照用，不回退当前年
+        app.handleURL(try #require(URL(string: "familybills://report/1900")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: 1900))
+        app.handleURL(try #require(URL(string: "familybills://report/2100")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: 2100))
+
+        // 99999 / 2101 / 1899 / 缺年份参数：收敛到当前年，不渲染荒诞年报
         app.handleURL(try #require(URL(string: "familybills://report/99999")))
+        #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))
+        app.handleURL(try #require(URL(string: "familybills://report/2101")))
         #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))
         app.handleURL(try #require(URL(string: "familybills://report/1899")))
         #expect(app.router.paths[.statistics]?.last == .report(year: currentYear))

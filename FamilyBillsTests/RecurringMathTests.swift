@@ -159,4 +159,71 @@ struct RecurringMathTests {
         #expect(RecurringMath.recurringDues(for: yearly, in: "2026-08", today: "2026-08-01") == ["2026-08-20"])
         #expect(RecurringMath.recurringDues(for: yearly, in: "2026-07", today: "2026-07-01").isEmpty)
     }
+
+    @Test("扣款日 29–31 在短月收敛到月末（平年 2 月 28 天、闰年 29 天）")
+    func monthEndDayClamping() {
+        let day31 = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 31)
+        // 4 月只有 30 天：日历里 31 号收敛到 4-30；nextDue 同口径
+        #expect(RecurringMath.recurringDues(for: day31, in: "2026-04", today: "2026-03-01") == ["2026-04-30"])
+        #expect(RecurringMath.nextDue(day31, today: "2026-04-01") == "2026-04-30")
+        // 平年 2 月收敛到 28，闰年（2024）收敛到 29
+        let day29 = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 29)
+        #expect(RecurringMath.recurringDues(for: day29, in: "2026-02", today: "2026-01-01") == ["2026-02-28"])
+        #expect(RecurringMath.recurringDues(for: day29, in: "2024-02", today: "2024-01-01") == ["2024-02-29"])
+        // 年频的 2 月 29 日在平年收敛到 2-28
+        let yearlyLeapDay = makeRule(frequency: APIConstants.frequencyYearly, dayOfMonth: 29, monthOfYear: 2)
+        #expect(RecurringMath.recurringDues(for: yearlyLeapDay, in: "2026-02", today: "2026-01-01") == ["2026-02-28"])
+        #expect(RecurringMath.recurringDues(for: yearlyLeapDay, in: "2024-02", today: "2024-01-01") == ["2024-02-29"])
+    }
+
+    @Test("includeToday：今天这期按需计入（严格晚于今天 vs 含今天）")
+    func recurringDuesIncludeToday() {
+        let rule = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 15)
+        // 默认严格晚于今天：恰好在扣款日当天的这期不算
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-05", today: "2026-05-15").isEmpty)
+        // includeToday = true：今天这期收进来（财务日历与「即将扣款」同口径）
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-05", today: "2026-05-15", includeToday: true) == ["2026-05-15"])
+        // 已经过去的日子两种口径都不算
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-05", today: "2026-05-16", includeToday: true).isEmpty)
+    }
+
+    @Test("空串起始 / 截止按「没有配置」处理：日历照常列出，状态是生效中")
+    func emptyStartAndEndDatesAreUnbounded() {
+        let rule = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 15,
+                            startDate: "", endDate: "")
+        #expect(RecurringMath.recurringDues(for: rule, in: "2026-05", today: "2026-05-01") == ["2026-05-15"])
+        #expect(RecurringMath.status(rule, today: "2026-05-10") == .active)
+        #expect(RecurringMath.nextDue(rule, today: "2026-05-16") == "2026-06-15")
+    }
+
+    @Test("frequencyLabel 的越界与畸形参数收敛到合法展示")
+    func frequencyLabelClamping() {
+        // 间隔天数 0 / 负数按 1 天兜底，缺省（nil）显示「每 2 天」（与旧契约一致）
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyInterval, intervalDays: 0)) == "每 1 天")
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyInterval, intervalDays: -5)) == "每 1 天")
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyInterval)) == "每 2 天")
+        // 周几越界（0 / 8）落到「每周一」，不数组越界
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 0)) == "每周一")
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 9)) == "每周一")
+        #expect(RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 3)) == "每周三")
+    }
+
+    @Test("remainingDuration：1–2 周按周说，不足 1 个月不出「约 0 个月」")
+    func remainingDurationForShortPeriods() {
+        let weekly = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 1)
+        // 1 期 × 7 天 / 30.4 = 0.23 个月 → 0 个月 →「约 1 周」
+        #expect(RecurringMath.remainingDuration(weekly, remainingPeriods: 1) == "约 1 周")
+        #expect(RecurringMath.remainingDuration(weekly, remainingPeriods: 2) == "约 2 周")
+        // 4 期 × 7 / 30.4 = 0.92 → 1 个月 →「约 1 个月」
+        #expect(RecurringMath.remainingDuration(weekly, remainingPeriods: 4) == "约 1 个月")
+        // 月频剩余 1 期就是「约 1 个月」；0 期「不足 1 个月」
+        let monthly = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 1)
+        #expect(RecurringMath.remainingDuration(monthly, remainingPeriods: 1) == "约 1 个月")
+        #expect(RecurringMath.remainingDuration(monthly, remainingPeriods: 0) == "不足 1 个月")
+        // 年频与间隔频各自的折算
+        let yearly = makeRule(frequency: APIConstants.frequencyYearly, dayOfMonth: 1, monthOfYear: 1)
+        #expect(RecurringMath.remainingDuration(yearly, remainingPeriods: 1) == "约 1 年")
+        let interval = makeRule(frequency: APIConstants.frequencyInterval, intervalDays: 5)
+        #expect(RecurringMath.remainingDuration(interval, remainingPeriods: 2) == "约 10 天")
+    }
 }

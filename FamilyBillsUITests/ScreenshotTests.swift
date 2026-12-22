@@ -86,28 +86,53 @@ final class ScreenshotTests: XCTestCase {
 
     @MainActor private func shootScenes(_ scenes: [Scene]) throws {
         let environment = ProcessInfo.processInfo.environment
-        let directory = environment["SCREENSHOT_DIR"] ?? NSTemporaryDirectory() + "/screenshots"
+        let directoryURL = URL(fileURLWithPath: environment["SCREENSHOT_DIR"]
+            ?? NSTemporaryDirectory() + "/screenshots", isDirectory: true)
         let only = environment["SCREENSHOT_ONLY"] ?? ""
         let selected = scenes.filter { only.isEmpty || $0.name.contains(only) }
         guard !selected.isEmpty else { return }
-        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: directoryURL.path, withIntermediateDirectories: true)
         // 每个场景 1 张首屏 + swipes 张滑动截图：期望张数可以精确算出来，写少了一张就是失败
         let expected = selected.reduce(0) { $0 + 1 + $1.swipes }
         var written = 0
+        // 失败明细按场景名记下来，最后一个断言一次性报出，日志里能直接定位是哪个场景坏了
+        var foregroundFailures: [String] = []
+        var fixtureMisses: [String] = []
 
         for scene in selected {
             let app = XCUIApplication()
             app.launchArguments = scene.arguments
             app.launch()
-            // 等首屏数据到位（假数据是同步回答的，主要是等动画和自动弹出的 Sheet）
+            // 等首屏渲染到位（假数据是同步回答的，主要是等动画和自动弹出的 Sheet）：
+            // 等待有 30 秒上限，超时再给一次 10 秒的短机会，不再盲睡固定秒数
             let hasSheet = scene.sheet != nil || scene.extraArgs.contains("-uitest-stats-trend-sheet")
-            sleep(hasSheet ? 6 : 4)
-            if shoot(scene.name, to: directory) { written += 1 }
+            let anyElement = app.descendants(matching: .any).firstMatch
+            if !anyElement.waitForExistence(timeout: 30) {
+                _ = anyElement.waitForExistence(timeout: 10)
+            }
+            guard app.state == .runningForeground else {
+                foregroundFailures.append(scene.name)
+                XCTFail("场景 " + scene.name + " 启动后没有进入前台（state=\(String(describing: app.state))，"
+                    + "多半是模拟器偶发卡住；其它场景继续）")
+                app.terminate()
+                sleep(1)
+                continue
+            }
+            // 假数据缺这条路由时接口回 404，App 把「截图假数据没有这个接口：…」渲染成错误文案：
+            // 截图照样截（人要看坏在哪），但场景名记进失败汇总，任务不再静默带病通过
+            let missingFixture = app.staticTexts.containing(
+                NSPredicate(format: "label CONTAINS %@", "截图假数据没有这个接口")).firstMatch
+            if missingFixture.waitForExistence(timeout: hasSheet ? 3 : 1) {
+                fixtureMisses.append(scene.name)
+            }
+            // 渲染完成后的动画缓冲：固定短等待，给转场 / 弹层动画留时间
+            sleep(hasSheet ? 4 : 2)
+            if shoot(scene.name, to: directoryURL) { written += 1 }
             if scene.swipes > 0 {
                 for index in 1...scene.swipes {
                     app.swipeUp()
                     sleep(1)
-                    if shoot(scene.name + "-" + String(index), to: directory) { written += 1 }
+                    if shoot(scene.name + "-" + String(index), to: directoryURL) { written += 1 }
                 }
             }
             app.terminate()
@@ -116,16 +141,28 @@ final class ScreenshotTests: XCTestCase {
         }
         XCTAssertGreaterThan(written, 0, "一张截图都没有写出来")
         XCTAssertEqual(written, expected, "应有 \(String(expected)) 张截图，实际写出 \(String(written)) 张")
+        XCTAssertTrue(foregroundFailures.isEmpty,
+                      "以下场景没有进入前台：" + foregroundFailures.joined(separator: ", "))
+        XCTAssertTrue(fixtureMisses.isEmpty,
+                      "以下场景的界面出现了「缺假数据」的 404 错误文案（去 tools/gen_uitest_fixtures.py 补路由）："
+                      + fixtureMisses.joined(separator: ", "))
     }
 
     @MainActor
     @discardableResult
-    private func shoot(_ name: String, to directory: String) -> Bool {
+    private func shoot(_ name: String, to directory: URL) -> Bool {
         let png = XCUIScreen.main.screenshot().pngRepresentation
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-        return FileManager.default.createFile(atPath: directory + "/" + name + ".png", contents: png)
+        let fileURL = directory.appendingPathComponent(name + ".png")
+        do {
+            try png.write(to: fileURL)
+            return true
+        } catch {
+            XCTFail("截图 " + name + " 写入失败（" + String(describing: error) + "）")
+            return false
+        }
     }
 }

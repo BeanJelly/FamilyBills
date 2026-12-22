@@ -74,4 +74,56 @@ struct ChartStyleTests {
         #expect(ChartStyle.compactDecimalValue(68.5) == "68.5")
         #expect(ChartStyle.compactDecimalValue(68.2) == "68.2")
     }
+
+    @Test("金额刻度小量级：数据区间不足 1 元时用小数步长，不整条压平")
+    func amountTicksBelowOneYuan() {
+        // 0–0.8 元：0.2 元步长、5 个刻度（浮点乘加的尾巴不做字面量相等比较，按结构断言）
+        let baseline = ChartStyle.amountTicks(min: 0, max: 0.8, baselineAtZero: true)
+        #expect(baseline.count == 5)
+        #expect(baseline.first == 0)
+        #expect(baseline.count > 1 && baseline[1] == 0.2)
+        if let last = baseline.last {
+            #expect(last >= 0.8)
+        }
+
+        // 折线图留白后同样落到小数步长：首刻度 ≤ 数据下界，末刻度 ≥ 数据上界
+        let lineTicks = ChartStyle.amountTicks(min: 0.2, max: 0.9, baselineAtZero: false)
+        #expect(lineTicks.count == 5)
+        if let first = lineTicks.first, let last = lineTicks.last {
+            #expect(first <= 0.2)
+            #expect(last >= 0.9)
+        }
+    }
+
+    @Test("Y 轴刻度文字：小数步长（step < 1）补足精度")
+    func axisAmountLabelWithFractionalStep() {
+        #expect(ChartStyle.axisAmountLabel(0.05, step: 0.01) == "0.05")
+        #expect(ChartStyle.axisAmountLabel(1.05, step: 0.01) == "1.05")
+        #expect(ChartStyle.axisAmountLabel(2.5, step: 0.5) == "2.5")
+        #expect(ChartStyle.axisAmountLabel(0.3, step: 0.1) == "0.3")
+        #expect(ChartStyle.axisAmountLabel(-1.2, step: 0.5) == "−1.2")
+    }
+
+    @Test("极端量级（1e15 及以上）不崩溃，兜底成可读的描述")
+    func extremeMagnitudesStaySafe() {
+        // 步长在 3×10¹⁴ 收敛：5 个刻度正好盖住 1e15（这些值都是可精确表示的 Double，可逐值比较）
+        #expect(ChartStyle.amountTicks(min: 0, max: 1e15, baselineAtZero: true)
+            == [0, 3e14, 6e14, 9e14, 1.2e15])
+        // 亿级紧凑写法走完整分支：不崩、不出现科学计数法
+        #expect(ChartStyle.compactAxisAmount(999.6) == "1千")
+        #expect(ChartStyle.compactAxisAmount(1e15) == "10000000亿")
+        #expect(ChartStyle.axisAmountLabel(1e15, step: 1000) == "10000000亿")
+        #expect(ChartStyle.compactAxisAmount(1e20) != "")
+        #expect(ChartStyle.compactDecimalValue(1e20) != "")
+    }
+
+    @Test("niceRangeTicks 数据在零下时 floorAtZero 不硬钳到 0")
+    func niceRangeTicksWithNegativeDataAndFloorAtZero() {
+        // 全负区间：柱状图的 floorAtZero 口径不把负数据钳平
+        #expect(ChartStyle.niceRangeTicks(min: -3.2, max: -1.1) == [-4, -3, -2, -1, 0])
+        // 跨零区间：下界按数据延伸，不从 0 起步
+        #expect(ChartStyle.niceRangeTicks(min: -0.8, max: 2.4) == [-2, 0, 2, 4])
+        // 单点负值：以该值为中心上下各留 1
+        #expect(ChartStyle.niceRangeTicks(min: -65, max: -65) == [-66, -65, -64])
+    }
 }

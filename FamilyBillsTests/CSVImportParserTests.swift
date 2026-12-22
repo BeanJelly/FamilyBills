@@ -131,4 +131,97 @@ struct CSVImportParserTests {
         #expect(alipay.rows[1].isSkipped)
         #expect(alipay.rows[1].skipReason == "中性资金流转")
     }
+
+    @Test("LF / CRLF / 裸 CR 三种换行一遍扫出完全相同的结果")
+    func parsesAllLineEndingsInOnePass() {
+        let header = "日期,类型,分类,金额,账户,备注"
+        let line1 = "2026-06-01,支出,餐饮,45.00,招商银行,午饭"
+        let line2 = "2026-06-02,收入,工资,100.00,微信钱包,工资"
+        var reference: ImportParseResult?
+        for separator in ["\r\n", "\r", "\n"] {
+            let result = CSVImportParser.parse(header + separator + line1 + separator + line2)
+            #expect(result.format == .generic, separator)
+            #expect(result.rows.count == 2, separator)
+            #expect(result.skipped == 0, separator)
+            #expect(result.rows.map(\.occurredOn) == ["2026-06-01", "2026-06-02"], separator)
+            if let reference {
+                #expect(result == reference, separator)
+            } else {
+                reference = result
+            }
+        }
+    }
+
+    @Test("引号未闭合到文件尾：已收集内容按普通单元格收尾，不吞行不崩溃")
+    func unclosedQuoteEndsAtEof() {
+        // 结尾不带换行：引号一直吃到 EOF，内容按普通单元格收尾
+        let csv = "日期,类型,分类,金额,账户,备注\n2026-06-01,支出,餐饮,45.00,招商银行,\"未闭合直到文件结尾"
+        let result = CSVImportParser.parse(csv)
+        #expect(result.format == .generic)
+        #expect(result.rows.count == 1)
+        #expect(result.rows[0].type == .expense)
+        #expect(result.rows[0].note == "未闭合直到文件结尾")
+    }
+
+    @Test("单元格开头允许空白前缀的引号（Excel 写法），内容不 trim")
+    func quotedCellWithLeadingSpace() {
+        let csv = """
+        日期,类型,分类,金额,账户,备注
+        2026-06-01,支出,餐饮, 45.00 ,招商银行, "午饭 加班餐"
+        """
+        let result = CSVImportParser.parse(csv)
+        #expect(result.rows.count == 1)
+        #expect(result.rows[0].amount == "45.00")
+        #expect(result.rows[0].note == "午饭 加班餐")
+    }
+
+    @Test("日期 / 金额里的前导加号与非 ASCII 数字一律拒绝进 skipped")
+    func rejectsPlusSignAndNonAsciiDigits() {
+        // 日期带前导 +：asciiNumber 拒绝，行进 skipped（金额或日期无法识别）
+        let plusDate = """
+        日期,类型,分类,金额,账户,备注
+        +2026-06-01,支出,餐饮,45.00,招商银行,午饭
+        """
+        let plusResult = CSVImportParser.parse(plusDate)
+        #expect(plusResult.rows.count == 1)
+        #expect(plusResult.rows[0].isSkipped)
+        #expect(plusResult.skipped == 1)
+
+        // 全角数字日期：Int(string:) 会吃掉它们，解析器必须拦下
+        let wideDate = """
+        日期,类型,分类,金额,账户,备注
+        ２０２６-０６-０１,支出,餐饮,45.00,招商银行,午饭
+        """
+        let wideResult = CSVImportParser.parse(wideDate)
+        #expect(wideResult.rows.count == 1)
+        #expect(wideResult.rows[0].isSkipped)
+        #expect(wideResult.skipped == 1)
+
+        // 全角数字金额：cleanAmount 只认 ASCII [0-9]，同样跳过
+        let wideAmount = """
+        日期,类型,分类,金额,账户,备注
+        2026-06-01,支出,餐饮,４５.００,招商银行,午饭
+        """
+        let amountResult = CSVImportParser.parse(wideAmount)
+        #expect(amountResult.rows.count == 1)
+        #expect(amountResult.rows[0].isSkipped)
+    }
+
+    @Test("列数不足 3 的行没法找出三要素：计入 skipped，不再静默丢弃")
+    func shortRowsCountedAsSkipped() {
+        let csv = """
+        日期,类型,分类,金额,账户,备注
+        2026-06-01,支出,餐饮,45.00,招商银行,午饭
+        2026-06-02,支出
+        ,,
+        """
+        let result = CSVImportParser.parse(csv)
+        #expect(result.format == .generic)
+        // 完整行正常入列；",," 恰好 3 个空单元格，走类型未知跳过（进 rows 但标 skipped）
+        #expect(result.rows.count == 2)
+        #expect(result.rows[0].occurredOn == "2026-06-01")
+        #expect(result.rows[1].isSkipped)
+        // 短行（2 列）不进 rows，只计一次 skipped
+        #expect(result.skipped == 2)
+    }
 }

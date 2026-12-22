@@ -137,6 +137,53 @@ struct APIClientTests {
         #expect(try APIClient.encodePathSegment("a#b") == "a%23b")
         #expect(try APIClient.encodePathSegment("12345") == "12345")
         #expect(try APIClient.encodePathSegment("备份-2026_12") == "%E5%A4%87%E4%BB%BD-2026_12")
+        // urlPathAllowed 白名单之外的字符（空格 / 分号 / 百分号）同样单层编码
+        #expect(try APIClient.encodePathSegment("a b") == "a%20b")
+        #expect(try APIClient.encodePathSegment("a;b") == "a%3Bb")
+        #expect(try APIClient.encodePathSegment("50%") == "50%25")
+    }
+
+    @Test("encodePathSegment 的产物放进 url(for:) 不被二次编码")
+    func encodedSegmentStaysSingleEncodedInURL() throws {
+        let client = makeClient()
+        let segment = try APIClient.encodePathSegment("票据 备份%1;b.jpg")
+        #expect(segment == "%E7%A5%A8%E6%8D%AE%20%E5%A4%87%E4%BB%BD%251%3Bb.jpg")
+        let built = client.url(for: "chat/attachments/" + segment + "/content")
+        // percentEncodedPath 原样拼接：已有的 % 不再变成 %25（双重编码接口必然 404）
+        #expect(built.absoluteString
+            == "https://example.test/api/chat/attachments/%E7%A5%A8%E6%8D%AE%20%E5%A4%87%E4%BB%BD%251%3Bb.jpg/content")
+    }
+
+    @Test("APIError.isCancelled：取消只来自网络层（status 0），服务端 400 不算")
+    func cancelledErrorClassification() {
+        let cancelled = APIError(status: 0, code: "CANCELLED", message: "已取消", existing: nil)
+        #expect(cancelled.isCancelled)
+        #expect(!cancelled.isNetworkError)
+        // 服务端永远不会返回 CANCELLED：400 带同名码也不算取消
+        let fromServer = APIError(status: 400, code: "CANCELLED", message: "服务端", existing: nil)
+        #expect(!fromServer.isCancelled)
+        let network = APIError.network(writing: true)
+        #expect(!network.isCancelled)
+        #expect(network.isNetworkError)
+    }
+
+    @Test("MultipartBody：头字段里的反斜杠 / 引号 / CR / LF 转义成 %5C / %22 / %0D / %0A")
+    func multipartEscapesHeaderValues() {
+        let body = MultipartBody.build(
+            boundary: "TESTBOUNDARY",
+            fields: ["note": "a\\b\"c"],
+            fileField: "fi\\le",
+            fileName: "na\"me\r\n.txt",
+            mimeType: "image/jpeg",
+            fileData: Data([1, 2, 3])
+        )
+        let text = String(decoding: body, as: UTF8.self)
+        // 头字段统一转义：不会提前闭合引号、不会伪造头部行
+        #expect(text.contains("Content-Disposition: form-data; name=\"fi%5Cle\"; filename=\"na%22me%0D%0A.txt\"\r\n"))
+        // 普通字段「值」不在头部行里，原样传输
+        #expect(text.contains("a\\b\"c\r\n"))
+        #expect(text.contains("Content-Type: image/jpeg\r\n"))
+        #expect(text.hasSuffix("\r\n--TESTBOUNDARY--\r\n"))
     }
 
     @Test("非 2xx 响应体：existing 畸形不影响 code / message 被读出")

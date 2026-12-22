@@ -370,6 +370,69 @@ struct OfflineQueueTests {
         #expect(queue.failures.contains { $0.item.requestId == "bad" })
     }
 
+    @Test("失败卡按作用域各自轮换：B 攒卡挤掉的是 B 自己的，不碰 A 的历史卡")
+    func perScopeFailureRotation() async throws {
+        let scopes = makeScopes()
+        var currentScope = scopes.userA
+        let (queue, queueDir) = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }
+        defer { removeTempDir(queueDir) }
+        queue.scopeProvider = { currentScope }
+
+        // 第一轮（A）：攒 19 张 A 的失败卡（离上限 20 还差 1 张）
+        for index in 0..<19 {
+            try queue.enqueue(write("a" + String(index), scope: scopes.userA))
+        }
+        let aResult = await queue.replay()
+        #expect(aResult.synced == 0)
+        #expect(queue.failures.count == 19)
+
+        // 第二轮（B）：B 的 3 条全部永久失败。B 作用域里没有历史卡，3 张远不到上限——
+        // 不触发轮换，A 的 19 张原样保留（B 的失败不能挤占 A 的失败卡）
+        currentScope = scopes.userB
+        for index in 0..<3 {
+            try queue.enqueue(write("b" + String(index), scope: scopes.userB))
+        }
+        let bResult = await queue.replay()
+        #expect(bResult.synced == 0)
+        #expect(queue.failures.count == 22)
+        let aCards = queue.failures.filter { $0.item.enqueuerId == scopes.userA.userId }
+        let bCards = queue.failures.filter { $0.item.enqueuerId == scopes.userB.userId }
+        #expect(aCards.count == 19)
+        #expect(bCards.map(\.item.requestId) == ["b0", "b1", "b2"])
+
+        // 第三轮（回到 A）：再失败 2 条触发 A 的轮换。挤掉的必须是 A 自己的卡（a18），
+        // B 的 3 张一张不动
+        currentScope = scopes.userA
+        try queue.enqueue(write("a19", scope: scopes.userA))
+        try queue.enqueue(write("a20", scope: scopes.userA))
+        let again = await queue.replay()
+        #expect(again.synced == 0)
+        #expect(queue.failures.count == 22)
+        let aAfter = queue.failures.filter { $0.item.enqueuerId == scopes.userA.userId }
+        #expect(aAfter.count == 19)
+        #expect(!aAfter.contains { $0.item.requestId == "a18" })
+        #expect(aAfter.contains { $0.item.requestId == "a0" })
+        #expect(aAfter.contains { $0.item.requestId == "a20" })
+        #expect(queue.failures.filter { $0.item.enqueuerId == scopes.userB.userId }.map(\.item.requestId)
+            == ["b0", "b1", "b2"])
+    }
+
+    @Test("403 / 404 / 405：权限或路径问题停在队列里保队，不进失败卡")
+    func authzAndRoutingErrorsPauseAndKeep() async throws {
+        for status in [403, 404, 405] {
+            let (queue, queueDir) = makeQueue { _ in throw apiError(status, "NOT_ALLOWED") }
+            defer { removeTempDir(queueDir) }
+            try queue.enqueue(write("first"))
+            try queue.enqueue(write("second"))
+            let outcome = await queue.replay()
+            // 重放必然再失败：停止保队而不是刷失败卡——升级客户端 / 换回有权限的账号后还能同步
+            #expect(outcome.synced == 0, "status \(String(status))")
+            #expect(outcome.failures.isEmpty, "status \(String(status))")
+            #expect(queue.pendingCount == 2, "status \(String(status))")
+            #expect(queue.failures.isEmpty, "status \(String(status))")
+        }
+    }
+
     @Test("没有历史失败卡时一次重放里 25 条全部永久失败：只留最新 20 张，轮换掉的是最旧的 5 张")
     func rotationKeepsNewestWhenNoStoredFailures() async throws {
         let (queue, queueDir) = makeQueue { _ in throw apiError(400, "CATEGORY_NOT_FOUND") }

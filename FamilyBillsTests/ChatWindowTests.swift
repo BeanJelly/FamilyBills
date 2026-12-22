@@ -183,6 +183,19 @@ struct ChatMessageRowItemTests {
         #expect(!rows[0].isGroupedWithNext)
         #expect(!rows[1].showsTimeHeader)
     }
+
+    @Test("时钟偏差（gap < 0，乱序到达）不分组，也不误加时间头")
+    func negativeGapDoesNotGroup() {
+        // 第二条的时间戳比第一条还早 30 秒：设备间时钟偏差 / 消息乱序插入
+        let rows = ChatMessageRowItem.buildRows([
+            message("1", offset: 0),
+            message("2", offset: -30),
+        ])
+        #expect(!rows[1].isGroupedWithPrevious)
+        #expect(!rows[0].isGroupedWithNext)
+        // 同一日、间隔为负不是「超过 5 分钟」：不重新显示时间头
+        #expect(!rows[1].showsTimeHeader)
+    }
 }
 
 /// 左滑显示时刻的位移钳制（ChatMessageRow.swift 里的 ChatTimeRevealState.clampedOffset：

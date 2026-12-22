@@ -63,4 +63,47 @@ struct ChatSSEParserTests {
         let events = parser.feed(Data(payload.utf8))
         #expect(events == ["chat.ready", "chat.changed"])
     }
+
+    @Test("只有空白字符的行不是帧边界：事件名继续等真正的空行")
+    func whitespaceOnlyLineIsNotBoundary() {
+        var parser = ChatSSEParser()
+        // 行 2 只有空格：是普通字段行，不算空行；行 3 的真空行才触发
+        let events = parser.feed(Data("event: chat.ready\n \n\ndata: {}\n\n".utf8))
+        #expect(events == ["chat.ready"])
+
+        // 只有空白的行不会把还没等到空行的事件名提前发出去
+        var pending = ChatSSEParser()
+        #expect(pending.feed(Data("event: chat.a\n \n".utf8)).isEmpty)
+        #expect(pending.feed(Data("\n".utf8)) == ["chat.a"])
+    }
+
+    @Test("行首带空格的 \" event:\" 不是 event 字段，不算事件名")
+    func leadingSpaceMakesFieldUnknown() {
+        var parser = ChatSSEParser()
+        let events = parser.feed(Data(" event: chat.evil\n\nevent: chat.ok\n\n".utf8))
+        // 第一行不是 event 字段：事件名为空，空行不触发；第二个帧正常触发
+        #expect(events == ["chat.ok"])
+    }
+
+    @Test("event 值至多剥一个前导空格，其余空白原样保留")
+    func stripsSingleLeadingSpaceOnly() {
+        var parser = ChatSSEParser()
+        // "event:  ready"（两个空格）：剥一个后事件名是 " ready"
+        let events = parser.feed(Data("event:  ready\n\n".utf8))
+        #expect(events == [" ready"])
+
+        var trailing = ChatSSEParser()
+        // 值内部的 / 尾部的空白不再动
+        let trailingEvents = trailing.feed(Data("event: chat.a b \n\n".utf8))
+        #expect(trailingEvents == ["chat.a b "])
+    }
+
+    @Test("第一条就是超长行：整行丢弃，后续帧照常解析")
+    func oversizedFirstLineDropped() {
+        var parser = ChatSSEParser()
+        let oversized = String(repeating: "x", count: ChatSSEParser.maxLineBytes + 5)
+        let payload = oversized + "\nevent: chat.ok\n\n"
+        let events = parser.feed(Data(payload.utf8))
+        #expect(events == ["chat.ok"])
+    }
 }

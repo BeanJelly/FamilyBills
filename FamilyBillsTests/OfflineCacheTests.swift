@@ -101,9 +101,47 @@ struct OfflineCacheTests {
         let cache = OfflineCache(directory: dir)
         cache.save(OfflineCacheSamplePayload(name: "过期校验", amount: 10), key: "ttl:1")
         await cache.flushForTesting()
+        // TTL 判定需要真实流逝的时间：这个睡眠是语义要求，不是等待后台任务
         try? await Task.sleep(for: .milliseconds(30))
 
         #expect(cache.load(OfflineCacheSamplePayload.self, key: "ttl:1", maxAge: 0.001) == nil)
+    }
+
+    @Test("epoch 持久化：kill 后重启 / 登出重登的新实例拒绝旧代数文件")
+    func epochPersistsAcrossInstances() async {
+        let dir = makeTempDir()
+        // epoch 的持久化键按缓存目录路径区分（OfflineCache.epochDefaultsKey）：
+        // 唯一临时目录 → 唯一键，测完移除，不污染其它键
+        let epochKey = "familybills.offlinecache.epoch." + dir.path
+        defer {
+            UserDefaults.standard.removeObject(forKey: epochKey)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        // 第一段生命周期：写入数据（代数 0），随后登出触发 clearAll（代数 +1 并写回 UserDefaults）
+        let first = OfflineCache(directory: dir)
+        first.save(OfflineCacheSamplePayload(name: "登出前的旧数据", amount: 1), key: "ledger:1:2026-06")
+        await first.flushForTesting()
+        first.clearAll()
+
+        // kill-after-logout：进程被杀后重启，新实例从 UserDefaults 恢复代数 1，
+        // 登出前的旧代数文件即使还躺在磁盘上也读不出来
+        let restarted = OfflineCache(directory: dir)
+        #expect(restarted.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06") == nil)
+
+        // logout/re-login：重启后的实例用新代数重写同一键，trimMemory 后只走磁盘，
+        // 读到的必须是新值——旧文件不能因为「磁盘上还在」而复活
+        let fresh = OfflineCacheSamplePayload(name: "重登后的新数据", amount: 2)
+        restarted.save(fresh, key: "ledger:1:2026-06")
+        await restarted.flushForTesting()
+        restarted.trimMemory()
+        #expect(restarted.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06")?.data == fresh)
+
+        #expect(UserDefaults.standard.integer(forKey: epochKey) >= 1)
+
+        // 再开一个实例（相当于又一次冷启动）：epoch 仍是持久化后的值，磁盘上的新文件照常可读
+        let again = OfflineCache(directory: dir)
+        #expect(again.load(OfflineCacheSamplePayload.self, key: "ledger:1:2026-06")?.data == fresh)
     }
 
     @Test("trimMemory 仅清空内存缓存层，保留磁盘快照供后续按需回填")

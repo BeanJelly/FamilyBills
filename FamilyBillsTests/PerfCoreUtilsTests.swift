@@ -251,3 +251,53 @@ struct PerfCoreUtilsTests {
         #expect(AppSheet.entryDetail(entryA).id != AppSheet.entryDetail(entryB).id)
     }
 }
+
+/// 文件读取上限的报错文案（FileReadingError）与图片格式识别（ImageCompression 字节签名）
+@Suite("文件与图片工具")
+struct FileAndImageUtilityTests {
+    @Test("FileReadingError.tooLarge：不足 1 MB 显示 KB，1 MB 起显示 MB")
+    func tooLargeErrorText() {
+        #expect(FileReadingError.tooLarge(maxBytes: 512 * 1024).errorDescription == "文件超过 512 KB 上限")
+        #expect(FileReadingError.tooLarge(maxBytes: 1).errorDescription == "文件超过 1 KB 上限")
+        #expect(FileReadingError.tooLarge(maxBytes: 1024 * 1024).errorDescription == "文件超过 1 MB 上限")
+        #expect(FileReadingError.tooLarge(maxBytes: 20 * 1024 * 1024).errorDescription == "文件超过 20 MB 上限")
+    }
+
+    @Test("ArithmeticEvaluator：正则之前先卡原始长度上限；数字之间的空白不放行")
+    func evaluatorRawLengthCapAndInnerSpaces() {
+        // 超过 512 字符的原始输入直接拒绝（不做任何正则扫描）
+        let oversized = String(repeating: "1+", count: 300) // 600 字符 > 512
+        #expect(oversized.count > ArithmeticEvaluator.maxRawInputLength)
+        #expect(ArithmeticEvaluator.evaluate(oversized) == nil)
+        // "1 2 + 3"：数字之间的空白不是排版空格，原样保留交给正则拒绝（不会静默变成 12 + 3）
+        #expect(ArithmeticEvaluator.evaluate("1 2 + 3") == nil)
+        // 对照：紧挨运算符的排版空格照常剥掉
+        #expect(ArithmeticEvaluator.evaluate("1 + 2") == "3.00")
+    }
+
+    @Test("ImageCompression.mimeType：按字节签名认 GIF / WebP / BMP / TIFF")
+    func magicByteMimeDetection() {
+        #expect(ImageCompression.mimeType(of: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])) == "image/png")
+        #expect(ImageCompression.mimeType(of: Data("GIF89a".utf8)) == "image/gif")
+        #expect(ImageCompression.mimeType(of: Data("GIF87a more".utf8)) == "image/gif")
+        var webp = Data("RIFF".utf8)
+        webp.append(contentsOf: [0x24, 0x00, 0x00, 0x00])
+        webp.append(Data("WEBP".utf8))
+        #expect(ImageCompression.mimeType(of: webp) == "image/webp")
+        #expect(ImageCompression.mimeType(of: Data("BM".utf8) + Data(repeating: 0, count: 8)) == "image/bmp")
+        #expect(ImageCompression.mimeType(of: Data([0x49, 0x49, 0x2A, 0x00, 0x08])) == "image/tiff")
+        #expect(ImageCompression.mimeType(of: Data([0x4D, 0x4D, 0x00, 0x2A, 0x08])) == "image/tiff")
+    }
+
+    @Test("ImageCompression.fileExtension(forMime:)：常见图片格式各有扩展名，未知回退 jpg")
+    func fileExtensionForMime() {
+        #expect(ImageCompression.fileExtension(forMime: "image/png") == "png")
+        #expect(ImageCompression.fileExtension(forMime: "image/gif") == "gif")
+        #expect(ImageCompression.fileExtension(forMime: "image/webp") == "webp")
+        #expect(ImageCompression.fileExtension(forMime: "image/bmp") == "bmp")
+        #expect(ImageCompression.fileExtension(forMime: "image/tiff") == "tiff")
+        #expect(ImageCompression.fileExtension(forMime: "image/heic") == "heic")
+        #expect(ImageCompression.fileExtension(forMime: "image/jpeg") == "jpg")
+        #expect(ImageCompression.fileExtension(forMime: "application/pdf") == "jpg")
+    }
+}
