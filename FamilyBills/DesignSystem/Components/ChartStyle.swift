@@ -47,12 +47,18 @@ enum ChartStyle {
 
     // MARK: - 紧凑中文坐标刻度
 
-    /// 坐标轴金额紧凑写法：0 → "0"；5000 → "5千"；15000 → "1.5万"；40000 → "4万"
+    /// 坐标轴金额紧凑写法：0 → "0"；5000 → "5千"；15000 → "1.5万"；40000 → "4万"。
+    /// 量级阈值先按整数四舍五入再判断：999.6 是「1千」，不是 "1000"；9,999.6 是「1万」
     static func compactAxisAmount(_ value: Double) -> String {
         guard value.isFinite else { return "0" }
-        let magnitude = abs(value)
+        let magnitude = abs(value).rounded()
         if magnitude < 0.5 { return "0" }
         let sign = value < 0 ? "−" : ""
+        if magnitude >= 100_000_000 {
+            // 亿：0.1 亿步进的写法仍读得顺；更长的小数由 compactDecimal 收敛到一位
+            let yi = (magnitude / 100_000_000 * 10).rounded() / 10
+            return sign + compactDecimal(yi) + "亿"
+        }
         if magnitude >= 10_000 {
             let wan = (magnitude / 10_000 * 10).rounded() / 10
             return sign + compactDecimal(wan) + "万"
@@ -64,7 +70,7 @@ enum ChartStyle {
             }
             return sign + compactDecimal(qian) + "千"
         }
-        return sign + String(safeInt(magnitude.rounded(), fallback: 0))
+        return sign + String(safeInt(magnitude, fallback: 0))
     }
 
     /// 去掉整数末尾的 ".0"（1.0 → "1"；1.5 → "1.5"）
@@ -111,15 +117,17 @@ enum ChartStyle {
         let hi = Swift.max(minValue, maxValue)
         let span = hi - lo
 
-        // 单点或全程无波动：以该值为中心上下各留 1 单位，避免 Y 轴塌缩
+        // 单点或全程无波动：以该值为中心上下各留 1 单位，避免 Y 轴塌缩。
+        // floorAtZero 只压非负数据：数据本身在零下（floorAtZero 是柱状图的口径，不是硬钳到 0）时
+        // 再钳 0 会把曲线压出显示区
         if span < 0.01 {
             let center = (lo * 2).rounded() / 2
-            let lower = floorAtZero ? Swift.max(center - 1, 0) : center - 1
+            let lower = floorAtZero && lo >= 0 ? Swift.max(center - 1, 0) : center - 1
             return [cleanFloat(lower), cleanFloat(lower + 1), cleanFloat(lower + 2)]
         }
 
         let pad = Swift.max(span * 0.06, 0.25)
-        let paddedLo = floorAtZero ? Swift.max(lo - pad, 0) : lo - pad
+        let paddedLo = floorAtZero && lo >= 0 ? Swift.max(lo - pad, 0) : lo - pad
         let paddedHi = hi + pad
         let limit = Swift.max(maxIntervals, 2)
 
@@ -182,8 +190,10 @@ enum ChartStyle {
 
         // 步长从 1 元起按 1 → 2 → 3 → 4 → 5 → 10 → 20 → 30 → 40 → 50 … 逐级放大，直到上下界之间放得下。
         // 3 和 4 也算整洁步长（刻度文字 3千 / 9千 / 1.2万 都读得顺）：只有 1 / 2 / 5 时，峰值落在两档之间
-        // 会让图上方空出三分之一（2026-12-21 看截图后加的）
-        var power = 1.0
+        // 会让图上方空出三分之一（2026-12-21 看截图后加的）。
+        // 数据区间整体不足 1 元时从 0.01 元起步（0.01 → 0.05 → 0.1 → 0.5 → 1 …）：
+        // 几毛钱的波动按 1 元步长会整条压平
+        var power = (rangeHi - rangeLo) > 0 && (rangeHi - rangeLo) < 1 ? 0.01 : 1.0
         var factor = 1.0
         var step = 1.0
         var lower = 0.0
@@ -194,18 +204,23 @@ enum ChartStyle {
             lower = (rangeLo / step).rounded(.down) * step
             upper = (rangeHi / step).rounded(.up) * step
             intervals = ((upper - lower) / step).rounded()
-            // 第二个条件只是保险：金额到不了 10¹⁵ 元，防的是异常数据
-            if intervals <= Double(limit) || power >= 1_000_000_000_000_000 { break }
+            // 放得下就停；区间异常溢出成 ±inf / NaN 也停（再放大只会产出 inf 步长）。
+            // 不再给 power 设 10¹⁵ 上限后硬截断：截断时 upper 远低于数据峰值，图顶直接溢出
+            if !intervals.isFinite || !upper.isFinite || intervals <= Double(limit) { break }
             if factor < 5 {
                 factor += 1
             } else {
                 factor = 1
                 power *= 10
+                // 步长再往上就盖不住 Double 量级的异常数据了：按当前步长收敛，不再放大
+                if power.isInfinite { break }
             }
         }
-        let fitted = Swift.min(intervals, Double(limit))
+        // Swift.min(NaN, limit) 会原样返回 NaN，Int(NaN) 直接崩溃：先做有限性防御
+        let fitted = intervals.isFinite ? Swift.min(intervals, Double(limit)) : Double(limit)
         let safeCount = Swift.max(Int(fitted), 1)
         let count = Swift.min(safeCount, limit)
+        guard lower.isFinite, step.isFinite else { return [0] }
         return (0...count).map { lower + Double($0) * step }
     }
 
@@ -217,11 +232,29 @@ enum ChartStyle {
 
     /// Y 轴刻度的金额文字：在 compactAxisAmount 的基础上按步长补足精度，相邻刻度不会显示成同一个数
     ///（步长 200 时 10,200 → "1.02万"，不会和 10,000 一样显示成 "1万"；步长 50 时 1,050 → "1050"，不会压成 "1千"）。
+    /// 步长不足 1 元（amountTicks 在数据区间 < 1 时生成 0.01…0.5 步长）按步长位数显示 1–2 位小数，
+    /// 否则 0.4 / 0.6 会被 compactAxisAmount 一起压成 "0"。
     /// 图里的注释胶囊（「月均 4千」）要的是约数，仍用 compactAxisAmount。
     static func axisAmountLabel(_ value: Double, step: Double) -> String {
         guard value.isFinite, step.isFinite, step > 0 else { return compactAxisAmount(value) }
         let magnitude = abs(value)
         let sign = value < 0 ? "−" : ""
+        if step < 1 {
+            // 小数步长：0.01–0.05 两位小数、0.1–0.5 一位小数；整数部分按步长位数取整
+            let decimals = step < 0.1 ? 2 : 1
+            let multiplier = decimals == 1 ? 10.0 : 100.0
+            let units = (magnitude * multiplier).rounded()
+            guard units.isFinite, units < 9_000_000_000_000_000 else { return compactAxisAmount(value) }
+            let whole = Int(units) / Int(multiplier)
+            let rest = Int(units) % Int(multiplier)
+            if rest == 0 { return sign + String(whole) }
+            var fraction = String(rest)
+            if decimals == 2, rest < 10 { fraction = "0" + fraction }
+            while fraction.count > 1, fraction.hasSuffix("0") {
+                fraction = String(fraction.dropLast())
+            }
+            return sign + String(whole) + "." + fraction
+        }
         if magnitude >= 10_000, step < 100 {
             // 万位但步长不到 100：两位小数的「万」仍会撞车（步长 25 时 10,000 与 10,025
             // 都显示成 "1万"），直接写整数保证相邻刻度不重标签

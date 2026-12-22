@@ -22,6 +22,8 @@ final class SettingsHomeModel {
     var profileError = ""
     var successTick = 0
     var errorTick = 0
+    /// 入口计数最近一轮请求失败（且无缓存可显）：行尾从「加载中」换成失败提示，不再永远转圈
+    var countsLoadFailed = false
     @ObservationIgnored private var loadedOnce = false
     /// 上次拉计数的领域版本键（accounts:recurring）：无关领域变化不重复发起两笔计数请求
     @ObservationIgnored private var loadedCountsKey: String?
@@ -93,8 +95,11 @@ final class SettingsHomeModel {
                 )
             }
             if recurringList == nil || accountList == nil {
-                // 任一失败（含被取消）：放开版本记号，下个周期重试
+                // 任一失败（含被取消）：放开版本记号，下个周期重试；行尾提示改为失败而不是永远「加载中」
                 loadedCountsKey = nil
+                countsLoadFailed = true
+            } else {
+                countsLoadFailed = false
             }
         }
         await categoriesTask?.value
@@ -193,21 +198,27 @@ final class SettingsHomeModel {
                 Section("账号与安全") {
                     navigationRow(.security, icon: "checkmark.shield", title: "修改密码与 API 令牌", value: nil)
                 }
-                Section {
-                    Button {
-                        showLogoutConfirm = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            sectionIcon("rectangle.portrait.and.arrow.right")
-                            Text(model.isLoggingOut ? "正在退出…" : "退出登录")
-                        }
-                        .foregroundStyle(Theme.danger)
-                    }
-                    .disabled(model.isLoggingOut)
-                } footer: {
-                    Text("小家账本 · v" + AppConfig.appVersion)
-                }
             }
+            // 退出登录不放在 family != nil 里面：被移出家庭 / 家庭解散后（family 为 nil）
+            // 用户仍要能退出当前账号重新登录，而不是被卡死在这页
+            Section {
+                Button {
+                    showLogoutConfirm = true
+                } label: {
+                    HStack(spacing: 10) {
+                        sectionIcon("rectangle.portrait.and.arrow.right")
+                        Text(model.isLoggingOut ? "正在退出…" : "退出登录")
+                    }
+                    .foregroundStyle(Theme.danger)
+                }
+                .disabled(model.isLoggingOut)
+            } footer: {
+                Text("小家账本 · v" + AppConfig.appVersion)
+            }
+        }
+        .refreshable {
+            // 计数请求失败后（行尾显示「加载失败」）下拉即可重试
+            await model.load(app)
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
@@ -274,9 +285,11 @@ final class SettingsHomeModel {
                 withAnimation(.snappy) {
                     profileOpen.toggle()
                 }
-                // 展开编辑器时把草稿同步成当前昵称：上次改到一半关掉留下的脏草稿不残留
+                // 展开编辑器时把草稿同步成当前昵称：上次改到一半关掉留下的脏草稿不残留；
+                // 上次保存失败的报错也一并清掉，重新展开是干净的表单
                 if profileOpen {
                     model.nickname = displayName
+                    model.profileError = ""
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -417,17 +430,20 @@ final class SettingsHomeModel {
         if let count = model.recurringCount {
             return String(count) + " 笔"
         }
-        return "加载中"
+        return model.countsLoadFailed ? "加载失败，下拉重试" : "加载中"
     }
 
     private var accountText: String {
         if let count = model.accountCount {
             return String(count) + " 个"
         }
-        return "加载中"
+        return model.countsLoadFailed ? "加载失败，下拉重试" : "加载中"
     }
 
     private var notificationSummaryText: String {
+        // 权限被拒 / 未询问时提醒一条都发不出去：直接写「未授权」，
+        // 不再数「N 项已开启」误导用户以为提醒在工作
+        guard app.notifications.isAuthorized else { return "未授权" }
         let settings = app.settings
         var enabled = 0
         if settings.dailyLedgerReminderEnabled { enabled += 1 }

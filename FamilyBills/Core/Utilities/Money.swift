@@ -74,11 +74,6 @@ enum Money {
         return Decimal(string: trimmed, locale: nil)
     }
 
-    /// value < 0 → "−"，否则 ""
-    static func minusSign(_ value: Decimal) -> String {
-        value < 0 ? minusPrefix : ""
-    }
-
     // MARK: - 内部实现
 
     /// "12" / "12.5" / "12.34"：1–8 位 ASCII 整数 + 可选 1–2 位小数；allowNegative 时允许一个前导 "-"
@@ -145,13 +140,15 @@ enum Money {
         return (negative, digitsText, "")
     }
 
-    /// 溢出兜底：不做 10^scale 乘法，直接按舍入后数值的十进制描述串拆出整数与小数部分
+    /// 溢出兜底：不做 10^scale 乘法，直接按舍入后数值的十进制描述串拆出整数与小数部分；
+    /// 描述串若带科学计数法（"1.5E+20"），按 10 的幂展开成固定位数再拆
     private static func splitMagnitude(_ magnitude: Decimal, scale: Int, negative: Bool)
         -> (negative: Bool, whole: String, fraction: String) {
         let text = String(describing: magnitude)
-        // 科学计数法描述串拆不出固定位数的小数：按 0 展示，不带负号（正常金额不会走到这里）
-        if text.contains("E") || text.contains("e") {
-            return (false, "0", String(repeating: "0", count: scale))
+        if let eIndex = text.firstIndex(where: { $0 == "E" || $0 == "e" }) {
+            return splitScientific(mantissaText: String(text[..<eIndex]),
+                                   exponentText: String(text[text.index(after: eIndex)...]),
+                                   scale: scale, negative: negative)
         }
         if let dot = text.firstIndex(of: ".") {
             let whole = String(text[..<dot])
@@ -165,6 +162,46 @@ enum Money {
             return (negative, whole.isEmpty ? "0" : whole, fraction)
         }
         return (negative, text, String(repeating: "0", count: scale))
+    }
+
+    /// "1.5E+20" → 尾数 "1.5" + 指数 20：把小数点位置按指数平移后拆出整数与小数（scale 位封顶补零）
+    private static func splitScientific(mantissaText: String, exponentText: String,
+                                        scale: Int, negative: Bool)
+        -> (negative: Bool, whole: String, fraction: String) {
+        let zeros = String(repeating: "0", count: scale)
+        guard let exponent = Int(exponentText) else { return (false, "0", zeros) }
+        var digits = ""
+        var digitsBeforeDot = 0
+        var sawDot = false
+        for character in mantissaText {
+            if character == "." {
+                sawDot = true
+                continue
+            }
+            guard let digit = character.wholeNumberValue,
+                  character >= "0", character <= "9", digit >= 0, digit <= 9 else {
+                return (false, "0", zeros)
+            }
+            if !sawDot { digitsBeforeDot += 1 }
+            digits.append(character)
+        }
+        // 小数点在 digits 里的新位置 = 原位置 + 指数；左移越过首位时整数部分为 0
+        let position = digitsBeforeDot + exponent
+        guard position >= 0 else {
+            var fraction = String(repeating: "0", count: -position) + digits
+            if fraction.count > scale { fraction = String(fraction.prefix(scale)) }
+            while fraction.count < scale { fraction += "0" }
+            return (negative, "0", fraction)
+        }
+        var padded = digits
+        if padded.count < position {
+            padded += String(repeating: "0", count: position - padded.count)
+        }
+        let whole = position == 0 ? "0" : String(padded.prefix(position))
+        var fraction = position >= padded.count ? "" : String(padded.dropFirst(position))
+        if fraction.count > scale { fraction = String(fraction.prefix(scale)) }
+        while fraction.count < scale { fraction += "0" }
+        return (negative, whole.isEmpty ? "0" : whole, fraction)
     }
 
     /// 整数部分每 3 位插一个千分位逗号（单趟 UTF-8 字节拼装）
@@ -191,7 +228,16 @@ enum Money {
 
 extension Decimal {
     var doubleValue: Double { NSDecimalNumber(decimal: self).doubleValue }
-    var intValue: Int { NSDecimalNumber(decimal: self).intValue }
+
+    /// Int 换算：NaN / 无穷按 0，超出 Int 表示范围收敛到边界——
+    /// NSDecimalNumber.intValue 的越界行为未定义（高位截断出毫无意义的数），先卡边界再转换
+    var intValue: Int {
+        guard !isNaN, !isInfinite else { return 0 }
+        let double = NSDecimalNumber(decimal: self).doubleValue
+        if double >= Double(Int.max) { return Int.max }
+        if double <= Double(Int.min) { return Int.min }
+        return NSDecimalNumber(decimal: self).intValue
+    }
 
     /// 四舍五入到指定小数位（plain 舍入，同 Web 端展示口径）
     func rounded(toPlaces places: Int = 2) -> Decimal {

@@ -17,6 +17,8 @@ struct StatementCategory: Codable, Hashable, Sendable, Identifiable {
     let name: String
     let amount: Decimal
 
+    /// id = 分类名：对账单快照里 TOP5 分类名唯一（服务端按分类聚合），StatementSheet / W5 的
+    /// 列表身份与动画都锚在这个稳定 id 上，不要改成别的键
     var id: String { name }
 }
 

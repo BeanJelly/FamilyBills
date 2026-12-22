@@ -5,13 +5,15 @@ import SwiftUI
 
 @MainActor struct ToastOverlay: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             if let toast = app.toast.current {
                 capsule(for: toast)
                     .padding(.horizontal, 16)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    // 减弱动态效果时只做淡入淡出：不再从顶部滑入
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     .task(id: toast.id) {
                         try? await Task.sleep(for: .seconds(toast.duration))
                         if !Task.isCancelled, app.toast.current?.id == toast.id {

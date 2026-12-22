@@ -12,8 +12,10 @@ enum RecoveryOrigin: String, Codable, Hashable, Sendable {
     case unknown
 
     init(from decoder: Decoder) throws {
-        let raw = try? decoder.singleValueContainer().decode(String.self)
-        self = RecoveryOrigin(rawValue: raw ?? "") ?? .unknown
+        // 值必须是字符串：类型不对（数字 / 结构）要如实抛错让调用方看到坏数据；
+        // 未知字符串才映射为 unknown（服务端未来新增来源时不至于整条记录解码失败）
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RecoveryOrigin(rawValue: raw) ?? .unknown
     }
 }
 

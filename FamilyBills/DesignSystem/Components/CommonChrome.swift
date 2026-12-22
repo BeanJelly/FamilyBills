@@ -49,8 +49,9 @@ import SwiftUI
                             .controlSize(.small)
                             .tint(Theme.onPrimary)
                     }
+                    // 不显式指定 foregroundStyle：glassProminent 自带的前景色在禁用态
+                    // 会被系统正确压暗，硬钉 onPrimary 会让深色模式下的禁用保存钮亮成可点的样子
                     Text(saveTitle)
-                        .foregroundStyle(Theme.onPrimary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
             }

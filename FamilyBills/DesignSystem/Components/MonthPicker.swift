@@ -221,7 +221,8 @@ enum MonthPickerMath {
             }
         }
         .padding(16)
-        .frame(width: 280)
+        // 弹性最小宽度：大字号 / 长年份时允许浮层长开，不再把内容裁掉
+        .frame(minWidth: 280)
         .sensoryFeedback(.selection, trigger: draftYear)
     }
 
@@ -365,7 +366,8 @@ enum MonthPickerStyle: Hashable, Sendable {
         }
     }
 
-    /// 紧凑箭头钮：在导航栏有限宽度内留足中间日期显示空间，不再把「12月」挤成「1...」。
+    /// 紧凑箭头钮：触控目标放大到接近 44pt（视觉箭头大小不变，命中区整块外扩），
+    /// 导航栏里左右点「上 / 下个月」不再经常点空。
     /// 禁用态必须显式用 Theme.textFaint（.buttonStyle(.plain) 不会自动弱化禁用外观）
     private func stepButton(_ systemImage: String, label: String, disabled: Bool,
                             action: @escaping () -> Void) -> some View {
@@ -373,7 +375,7 @@ enum MonthPickerStyle: Hashable, Sendable {
             Image(systemName: systemImage)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(disabled ? Theme.textFaint : Theme.text)
-                .frame(width: style == .inline ? 34 : 28, height: style == .inline ? 36 : 34)
+                .frame(width: style == .inline ? 40 : 44, height: style == .inline ? 40 : 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -394,8 +396,10 @@ enum MonthPickerStyle: Hashable, Sendable {
         LedgerDate.currentMonth()
     }
 
-    /// 当年显示「N月」，跨年显示「yyyy年N月」
+    /// 当年显示「N月」，跨年显示「yyyy年N月」；畸形年月（外部写坏绑定值）显示「--」，
+    /// 不再把 monthNumber(of:) 的 0 兜底渲染成「0月」
     private var labelText: String {
+        guard LedgerDate.isValidMonth(month) else { return "--" }
         let number = String(LedgerDate.monthNumber(of: month)) + "月"
         let year = LedgerDate.year(of: month)
         return year == LedgerDate.currentYear() ? number : String(year) + "年" + number

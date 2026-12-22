@@ -84,6 +84,10 @@ final class NotificationSettingsModel {
     @State private var model = NotificationSettingsModel()
     /// 提醒时间防抖首挂载跳过标志：task(id:) 挂上时也会跑一次，那一次不该触发排期
     @State private var reminderTimeArmed = false
+    /// 300ms 防抖窗口里还没来得及同步排期：离开页面（onDisappear）时补一次同步
+    @State private var reminderTimePending = false
+    /// 每个开关的最新请求代数：快速连点时，上一轮授权弹窗的回拨 / 排期不再覆盖新一轮
+    @State private var toggleGenerations: [String: Int] = [:]
 
     var body: some View {
         @Bindable var settings = app.settings
@@ -94,7 +98,7 @@ final class NotificationSettingsModel {
                     icon: "square.and.pencil",
                     title: "每日记账提醒",
                     isEnabled: reminderToggle(
-                        \.dailyLedgerReminderEnabled,
+                        "dailyLedger", \.dailyLedgerReminderEnabled,
                         onEnabled: { await app.notifications.syncDailyReminders(settings: app.settings) },
                         onDisabled: { await app.notifications.syncDailyReminders(settings: app.settings) }),
                     minutes: $settings.dailyLedgerReminderMinutes)
@@ -102,7 +106,7 @@ final class NotificationSettingsModel {
                     icon: "scalemass",
                     title: "每日体重提醒",
                     isEnabled: reminderToggle(
-                        \.dailyWeightReminderEnabled,
+                        "dailyWeight", \.dailyWeightReminderEnabled,
                         onEnabled: { await app.notifications.syncDailyReminders(settings: app.settings) },
                         onDisabled: { await app.notifications.syncDailyReminders(settings: app.settings) }),
                     minutes: $settings.dailyWeightReminderMinutes)
@@ -113,17 +117,27 @@ final class NotificationSettingsModel {
             }
             Section {
                 toggleRow(icon: "repeat.circle", title: "到期账单提醒", isOn: reminderToggle(
-                    \.billDueReminderEnabled,
+                    "billDue", \.billDueReminderEnabled,
                     onEnabled: { await app.syncNotifications(forceBills: true) },
                     onDisabled: { await app.syncNotifications(forceBills: true) }))
                 toggleRow(icon: "wallet.pass", title: "预算预警", isOn: reminderToggle(
-                    \.budgetAlertEnabled,
+                    "budgetAlert", \.budgetAlertEnabled,
                     onEnabled: { await app.syncNotifications() },
                     onDisabled: { }))
                 toggleRow(icon: "bubble.left.and.bubble.right", title: "家庭消息横幅", isOn: reminderToggle(
-                    \.chatNotificationEnabled,
+                    "chatNotification", \.chatNotificationEnabled,
                     onEnabled: { },
                     onDisabled: { }))
+                if !app.notifications.isAuthorized {
+                    // 权限被拒后这些开关仍能记录偏好，但不会产生任何提醒：
+                    // 明确提示出来，不再「看着开着、其实一条都收不到」
+                    HStack(spacing: 10) {
+                        sectionIcon("bell.slash")
+                        Text("通知权限未开启，这些提醒不会送达")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.warning)
+                    }
+                }
             } header: {
                 Text("财务与聊天")
             } footer: {
@@ -173,17 +187,30 @@ final class NotificationSettingsModel {
                 reminderTimeArmed = true
                 return
             }
+            reminderTimePending = true
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
+            reminderTimePending = false
             await app.notifications.syncDailyReminders(settings: app.settings)
+        }
+        .onDisappear {
+            // 防抖窗口还没走完就离开页面（滚完时间立刻返回上一页是高频操作）：
+            // 取消的睡眠不会补同步，这里补一次，最后一次改动不丢
+            if reminderTimePending {
+                reminderTimePending = false
+                Task { await app.notifications.syncDailyReminders(settings: app.settings) }
+            }
         }
     }
 
     // MARK: - 受控开关绑定（同 SecuritySettingsView.biometricLockBinding 的模式）
     // 开关的全部副作用收进 setter：开 = 先落 true 再请求授权 / 排期，被拒由 revert 写回 false；
-    // 不再经过 onChange，回滚也不会二次触发排期逻辑——5 个 *Reverting 旗子由此省掉
+    // 不再经过 onChange，回滚也不会二次触发排期逻辑——5 个 *Reverting 旗子由此省掉。
+    // 每个 key 持有请求代数：授权弹窗悬着时用户快速连点开关，旧请求被否决后
+    // 迟到的 revert / onAuthorized 不再覆盖新一轮的状态与排期
 
     private func reminderToggle(
+        _ key: String,
         _ keyPath: ReferenceWritableKeyPath<AppSettings, Bool>,
         onEnabled: @escaping @MainActor () async -> Void,
         onDisabled: @escaping @MainActor () async -> Void
@@ -192,14 +219,23 @@ final class NotificationSettingsModel {
             get: { app.settings[keyPath: keyPath] },
             set: { next in
                 guard app.settings[keyPath: keyPath] != next else { return }
+                let token = (toggleGenerations[key] ?? 0) + 1
+                toggleGenerations[key] = token
                 app.settings[keyPath: keyPath] = next
                 Task {
                     if next {
                         await model.enableReminder(
                             app: app,
-                            revert: { app.settings[keyPath: keyPath] = false },
-                            onAuthorized: onEnabled)
+                            revert: {
+                                guard toggleGenerations[key] == token else { return }
+                                app.settings[keyPath: keyPath] = false
+                            },
+                            onAuthorized: {
+                                guard toggleGenerations[key] == token else { return }
+                                await onEnabled()
+                            })
                     } else {
+                        guard toggleGenerations[key] == token else { return }
                         await onDisabled()
                     }
                 }
@@ -249,6 +285,7 @@ final class NotificationSettingsModel {
                     Text("前往系统设置开启")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .buttonStyle(.glass)
             }
         } header: {
             Text("权限")

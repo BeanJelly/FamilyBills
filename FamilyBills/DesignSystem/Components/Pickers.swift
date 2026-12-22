@@ -198,7 +198,10 @@ import SwiftUI
         .environment(\.calendar, LedgerDate.shanghaiCalendar)
         .environment(\.timeZone, LedgerDate.shanghai)
         .onChange(of: date) { _, newValue in
-            let text = LedgerDate.clockTime(newValue)
+            // 用上海日历取回时:分：DatePicker 注入的是上海日历/时区，取值口径必须一致——
+            // 走设备时区的 clockTime 会在非 UTC+8 设备上把 14:05 读成 06:05，
+            // 回写绑定值后再转回 Date 就来回震荡（永远停不下来）
+            let text = LedgerDate.shanghaiClockTime(newValue)
             if text != time.wrappedValue {
                 time.wrappedValue = text
             }
