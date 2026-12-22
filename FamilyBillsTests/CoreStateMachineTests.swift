@@ -291,18 +291,11 @@ struct StatisticsModelStateMachineTests {
         // 排行按消费口径净支出降序：日用(600) > 餐饮(300)
         #expect(model.rankedCategories.map(\.categoryId) == [2, 1])
         #expect(model.categoryDenominator == 900)
-        #expect(model.categoryBudgetPct(categoryID: 2) == 120)
-        #expect(model.categoryBudgetPct(categoryID: 1) == nil)
         // 月环比：(1000 - 800) / 800 = +25%
         #expect(model.monthDelta == StatDelta(flat: false, pct: 25, up: true))
         // 占比条保持接口顺序，图例按金额降序
         #expect(model.beneficiarySegmentList.map(\.key) == ["HOME", "CHILD"])
         #expect(model.beneficiaryLegendList.map(\.key) == ["CHILD", "HOME"])
-
-        // 切成员维度后预算 chip 清空（仅 月 + 家庭 有预算进度）
-        model.scope = .member(1)
-        model.rebuildBudgetPct([CategoryBudget(categoryId: 2, amount: 500)])
-        #expect(model.categoryBudgetPct(categoryID: 2) == nil)
 
         // 结构序列：6 个分类聚合为 TOP5 + 「其他」
         model.trends = (1...6).map { idx in
@@ -331,6 +324,25 @@ struct StatisticsModelStateMachineTests {
         model.rebuildHeatGrid()
         #expect(model.heatGrid.count >= 52 && model.heatGrid.count <= 54)
         #expect(model.heatGrid.allSatisfy { $0.count == 7 })
+
+        // 预算只配当月：历史月份（2026-06）的排行不显示预算 chip
+        #expect(model.categoryBudgetPct(categoryID: 2) == nil)
+        #expect(model.categoryBudgetPct(categoryID: 1) == nil)
+
+        // 切到当月后预算 chip 出现：日用净支出 600 / 预算 500 = 120%，餐饮没配预算
+        model.period = LedgerDate.currentMonth()
+        model.loadedKey = model.queryKey
+        model.rebuildDerived(
+            members: [Member(id: 1, username: "alice", nickname: "小爱")],
+            budgets: [CategoryBudget(categoryId: 2, amount: 500)]
+        )
+        #expect(model.categoryBudgetPct(categoryID: 2) == 120)
+        #expect(model.categoryBudgetPct(categoryID: 1) == nil)
+
+        // 切成员维度后预算 chip 清空（仅 月 + 家庭 有预算进度）
+        model.scope = .member(1)
+        model.rebuildBudgetPct([CategoryBudget(categoryId: 2, amount: 500)])
+        #expect(model.categoryBudgetPct(categoryID: 2) == nil)
     }
 }
 
@@ -543,9 +555,14 @@ struct AppModelDeepLinkAndBoundaryTests {
         app.router.pendingJoinToken = nil
         app.handleURL(try #require(URL(string: "https://127.0.0.1:1/join/" + valid)))
         #expect(app.router.pendingJoinToken == valid)
-        // 别的域发的 https 链接不进深链表（防钓鱼）
+        // 别的域发的 https 链接不进深链表（防钓鱼）：清空后喂 evil 域名仍是 nil，
+        // 已有 token 时 evil 域名也不能覆盖它
+        app.router.pendingJoinToken = nil
         app.handleURL(try #require(URL(string: "https://evil.example.com/join/" + valid)))
         #expect(app.router.pendingJoinToken == nil)
+        app.router.pendingJoinToken = valid
+        app.handleURL(try #require(URL(string: "https://evil.example.com/join/" + valid)))
+        #expect(app.router.pendingJoinToken == valid)
         app.router.pendingJoinToken = nil
 
         // 已登录时 join 直接弹邀请 Sheet（不再暂存 pendingJoinToken）

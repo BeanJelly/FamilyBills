@@ -188,7 +188,7 @@ enum RecurringMath {
         case APIConstants.frequencyWeekly:
             let iso = (item.dayOfWeek ?? 1) - 1
             let name = weekdayNames.indices.contains(iso) ? weekdayNames[iso] : weekdayNames[0]
-            return "每周" + name
+            return "每" + name
         case APIConstants.frequencyYearly:
             return "每年 \(String(item.monthOfYear ?? 1)) 月 \(String(item.dayOfMonth ?? 1)) 日"
         case APIConstants.frequencyInterval:

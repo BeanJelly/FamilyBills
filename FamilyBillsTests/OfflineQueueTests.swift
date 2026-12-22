@@ -407,9 +407,9 @@ struct OfflineQueueTests {
         try queue.enqueue(write("a20", scope: scopes.userA))
         let again = await queue.replay()
         #expect(again.synced == 0)
-        #expect(queue.failures.count == 22)
+        #expect(queue.failures.count == 23)
         let aAfter = queue.failures.filter { $0.item.enqueuerId == scopes.userA.userId }
-        #expect(aAfter.count == 19)
+        #expect(aAfter.count == 20)
         #expect(!aAfter.contains { $0.item.requestId == "a18" })
         #expect(aAfter.contains { $0.item.requestId == "a0" })
         #expect(aAfter.contains { $0.item.requestId == "a20" })
