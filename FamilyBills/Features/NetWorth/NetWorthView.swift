@@ -306,23 +306,35 @@ private struct NetWorthTrendInteractiveChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
                     .foregroundStyle(by: .value("系列", "负债"))
             }
+
+            // X 轴月份标签：挂透明标线的底部注释上，按标线水平居中（原因见 ChartMonthLabel 的说明）
+            ForEach(xTicks, id: \.self) { tick in
+                let index = Int(tick)
+                let label = points.indices.contains(index) ? points[index].label : ""
+                RuleMark(x: .value("月份标签", tick))
+                    .foregroundStyle(Color.clear)
+                    .annotation(
+                        position: .bottom,
+                        alignment: .center,
+                        spacing: ChartStyle.xLabelSpacing,
+                        overflowResolution: .init(x: .disabled, y: .disabled)
+                    ) {
+                        Text(label)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                    }
+            }
         }
         .chartForegroundStyleScale(["净资产": Theme.primary, "资产": Theme.income, "负债": Theme.danger])
         .chartLegend(.hidden)
         .chartXScale(domain: xDomain)
         .chartYScale(domain: yLow...yHigh)
-        .chartXAxis {
-            AxisMarks(values: xTicks) { value in
-                // anchor: .top = 标签顶边中点对齐刻度：连续数值 X 轴默认左对齐会把标签推到数据点右侧
-                AxisValueLabel(anchor: .top) {
-                    if let index = value.as(Double.self), points.indices.contains(Int(index)) {
-                        Text(points[Int(index)].label)
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                }
-            }
+        // X 轴标签由 Chart 里透明标线的底部注释画（见上）：系统轴标签收掉，
+        // 绘图区底部留出标签行的高度，注释正好落在这段留白里
+        .chartXAxis(.hidden)
+        .chartPlotStyle { plotArea in
+            plotArea.padding(.bottom, ChartStyle.xLabelAreaHeight)
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: yTicks) { value in

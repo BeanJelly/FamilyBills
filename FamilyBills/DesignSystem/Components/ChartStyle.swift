@@ -13,6 +13,10 @@ enum ChartStyle {
     static let stackedSegmentGap: CGFloat = 2
     static let gridLineWidth: CGFloat = 0.5
     static let lineWidth: CGFloat = 2.2
+    /// X 轴标签挂在透明标线的底部注释上（做法见 ChartMonthLabel 的说明）：注释与绘图区底边的间距
+    static let xLabelSpacing: CGFloat = 9
+    /// 标签行在图表内占的高度（间距 + 16pt 高的选中月胶囊），用 chartPlotStyle 的底部留白留出来
+    static let xLabelAreaHeight: CGFloat = 25
 
     /// 均值 / 参考虚线样式（计算属性，避免 Swift 6 严格并发全局非 Sendable 存储告警）
     static var referenceLineStyle: StrokeStyle {
@@ -343,6 +347,31 @@ enum ChartStyle {
             .background(
                 Capsule().fill(Theme.chartCapsuleBackground)
             )
+    }
+}
+
+/// X 轴月份标签：选中月是高对比胶囊，其余是灰色数字（统计页月度趋势、分类走势抽屉共用）
+///
+/// 不走系统轴的 `AxisValueLabel`：数值轴的系统标签是从刻度处起向右排的——左缘在刻度右侧约 5pt，
+/// 换多长的文字都不变，`anchor: .top` 不起作用（运行 #71 / #72 的截图逐像素相同）；域右边界容不下
+/// 的最后一个标签整条不显示（分类走势抽屉因此没有「12」）。现在每个刻度画一条透明的 `RuleMark(x:)`，
+/// 标签挂它的 `.annotation(position: .bottom, alignment: .center)` 上：注释按标线水平居中，正好对准
+/// 数据点。系统轴用 `.chartXAxis(.hidden)` 收掉，标签行的高度用 `chartPlotStyle` 的底部留白留出
+///（`ChartStyle.xLabelSpacing` / `xLabelAreaHeight`）。注释要写 `overflowResolution: .init(x: .disabled,
+/// y: .disabled)`：默认的自动处理会把超出绘图区的注释挪回绘图区里。
+@MainActor struct ChartMonthLabel: View {
+    let month: Int
+    let isActive: Bool
+
+    var body: some View {
+        if isActive {
+            ChartMonthCapsule(month: month)
+        } else {
+            Text(String(month))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textMuted)
+        }
     }
 }
 
