@@ -11,7 +11,8 @@
 没抢到 runner 的表现是某个任务（build 或 UI screenshots，运行 #69 / #73 / #75 各遇到过一次）自己
 cancelled、排队约 15 分钟、没有任何步骤，其余任务照常完成，代码没问题。
 遇到这种情况时，「Retry when no runner」工作流会在整轮运行结束后自动重跑那个任务（编译任务、截图任务
-都管，最多 2 次）——所以本脚本打印 failure 之后，运行可能过一两分钟又回到 in_progress，再跑一次本脚本确认。
+都管，最多试到第 48 次、约 12 小时）——所以本脚本打印 failure 之后，运行可能过一两分钟又回到 in_progress，
+再跑一次本脚本确认；最终结果那一行写着「第 N 次尝试」，没到第 48 次就不算终局。
 只认「Build IPA」这一个工作流的运行：同一个提交还会触发「Retry when no runner」，别把它自己的 success
 当成了构建成功。
 空提交（--allow-empty）不会触发带 paths-ignore 的 push 工作流，重触发请改任意非忽略文件。"""
@@ -55,7 +56,7 @@ def summary(run_id):
                 if job.get("conclusion") == "skipped":
                     say("  （被跳过：它依赖的任务失败或被取消了）")
                 else:
-                    say("  （没有任何步骤执行——没抢到 runner；自动重试工作流会在一两分钟后重跑它，最多 2 次）")
+                    say("  （没有任何步骤执行——没抢到 runner；自动重试工作流会在一两分钟后重跑它，最多试到第 48 次）")
             if job.get("conclusion") not in ("success", "skipped", None):
                 failed_jobs.append(job)
         # 失败任务的注释逐个取（不只取排在最前面的那个）：真正的报错往往在编译任务里，
