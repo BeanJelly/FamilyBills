@@ -153,9 +153,10 @@ struct WeightSettingsView: View {
         }
     }
 
-    /// 指标格：小标题 + 数值（隐私模式打码）+ 可选的补充说明
+    /// 指标格：小标题 + 数值（隐私模式打码）+ 可选的补充说明；
+    /// redactDetail = 补充说明也是敏感信息（体脂分级「偏高 / 正常」），隐私模式一并打码
     private func metricCell(_ title: String, value: String, detail: String? = nil,
-                            detailTint: Color? = nil) -> some View {
+                            detailTint: Color? = nil, redactDetail: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption)
@@ -173,6 +174,7 @@ struct WeightSettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(detailTint ?? Theme.textMuted)
                         .lineLimit(1)
+                        .redacted(reason: redactDetail && app.settings.privacyOn ? .placeholder : [])
                 }
             }
         }
@@ -183,8 +185,10 @@ struct WeightSettingsView: View {
     @ViewBuilder
     private func fatCell(_ summary: WeightMemberSummary) -> some View {
         if let fat = summary.fat {
+            // 分级结论（偏高 / 偏低 / 正常）属健康隐私：隐私模式下与数值一起打码
             metricCell("体脂", value: Money.compact(fat) + "%",
-                       detail: summary.fatBand?.label, detailTint: summary.fatBand?.color)
+                       detail: summary.fatBand?.label, detailTint: summary.fatBand?.color,
+                       redactDetail: true)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)
@@ -241,9 +245,10 @@ struct WeightSettingsView: View {
                     Image(systemName: "trash")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("删除 " + item.recordedOn + " 的体重记录")
             } else {
                 Color.clear

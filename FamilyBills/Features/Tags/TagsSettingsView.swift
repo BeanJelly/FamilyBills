@@ -13,6 +13,9 @@ final class TagsModel {
     var busy = false
     var errorTick = 0
     var successTick = 0
+    /// 已带着最新数据返回时的 tags 版本号：本页写操作后就地重载并同步它，
+    /// task(id:) 因 dataChanged 重触发时比对跳过，不再为同一次变更连拉两遍
+    @ObservationIgnored private(set) var loadedRevision = -1
 
     /// 使在途 load 过期（重命名 / 删除后的重拉与旧响应不得互相覆盖）
     @ObservationIgnored private var generation = 0
@@ -20,6 +23,7 @@ final class TagsModel {
     @MainActor func load(_ app: AppModel) async {
         generation += 1
         let request = generation
+        let targetRevision = app.revisions.tags
         isLoading = true
         loadError = ""
         defer {
@@ -31,6 +35,7 @@ final class TagsModel {
             let list = try await app.services.entries.tags()
             guard request == generation else { return }
             tags = list
+            loadedRevision = targetRevision
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
@@ -148,8 +153,10 @@ struct TagsSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Route.tags.title)
         .navigationBarTitleDisplayMode(.inline)
-        // 标签领域变化（账单页新建标签 / 别处改名）时重拉列表，不再只在进页时加载一次
+        // 标签领域变化（账单页新建标签 / 别处改名）时重拉列表，不再只在进页时加载一次；
+        // 本页写操作已就地重载并同步 loadedRevision，重触发直接跳过
         .task(id: app.revisions.tags) {
+            guard model.loadedRevision != app.revisions.tags else { return }
             await model.load(app)
         }
         .sensoryFeedback(.success, trigger: model.successTick)
@@ -204,9 +211,10 @@ struct TagsSettingsView: View {
                             Image(systemName: "pencil")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.textSecondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
                         .disabled(model.busy)
                         .accessibilityLabel("重命名标签 " + item.name)
                         Button {
@@ -215,9 +223,10 @@ struct TagsSettingsView: View {
                             Image(systemName: "trash")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.danger)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
                         .disabled(model.busy)
                         .accessibilityLabel("删除标签 " + item.name)
                     }
@@ -274,21 +283,27 @@ private struct TagEditRow: View {
             .onSubmit {
                 submit()
             }
-            Button("保存") {
+            Button {
                 submit()
+            } label: {
+                Text("保存")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.primary)
             .buttonStyle(.plain)
-            .frame(minHeight: 44)
             .disabled(model.busy)
-            Button("取消") {
+            Button {
                 onCancel()
+            } label: {
+                Text("取消")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .font(.footnote)
             .foregroundStyle(Theme.textSecondary)
             .buttonStyle(.plain)
-            .frame(minHeight: 44)
         }
         .padding(.vertical, 6)
         .task {

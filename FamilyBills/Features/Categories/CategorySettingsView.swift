@@ -20,8 +20,11 @@ final class CategoriesModel {
     /// task(id:) 重触发比对它跳过，不再重复拉取
     @ObservationIgnored var loadedRevision = -1
 
-    @MainActor func load(_ app: AppModel) async {
+    /// true = 拿到在线新数据且仍是最新一代请求；失败 / 被顶掉 → false（调用方不盖版本号，让 task(id:) 重试）
+    @discardableResult
+    @MainActor func load(_ app: AppModel) async -> Bool {
         let token = gate.next()
+        let targetRevision = app.revisions.categories
         isLoading = true
         loadError = ""
         refreshError = ""
@@ -32,32 +35,39 @@ final class CategoriesModel {
         }
         do {
             let list = try await app.services.entries.categories()
-            guard gate.isCurrent(token) else { return }
+            guard gate.isCurrent(token) else { return false }
             app.session.setCategories(list)
+            loadedRevision = targetRevision
+            return true
         } catch {
-            guard gate.isCurrent(token) else { return }
-            if (error as? APIError)?.isCancelled == true { return }
+            guard gate.isCurrent(token) else { return false }
+            if (error as? APIError)?.isCancelled == true { return false }
             if app.session.categories.isEmpty {
                 loadError = APIError.message(error)
             } else {
                 refreshError = "分类刷新失败，当前展示的是最近一次缓存"
             }
             errorTick += 1
+            return false
         }
     }
 
-    /// 静默刷新分类列表（删除后调用；失败保留旧值 + 提示，不吞掉删除成功）
-    @MainActor func refreshQuietly(_ app: AppModel) async {
+    /// 静默刷新分类列表（删除后调用；失败保留旧值 + 提示，不吞掉删除成功）。
+    /// true = 刷新成功
+    @discardableResult
+    @MainActor func refreshQuietly(_ app: AppModel) async -> Bool {
         let token = gate.next()
         do {
             let list = try await app.services.entries.categories()
-            guard gate.isCurrent(token) else { return }
+            guard gate.isCurrent(token) else { return false }
             app.session.setCategories(list)
+            return true
         } catch {
-            guard gate.isCurrent(token) else { return }
-            if (error as? APIError)?.isCancelled == true { return }
+            guard gate.isCurrent(token) else { return false }
+            if (error as? APIError)?.isCancelled == true { return false }
             refreshError = "分类列表刷新失败，稍后重新进入本页即可恢复"
             errorTick += 1
+            return false
         }
     }
 
@@ -70,10 +80,12 @@ final class CategoriesModel {
             try await app.services.entries.deleteCategory(id: category.id)
             successTick += 1
             app.toast.success("已删除")
-            await refreshQuietly(app)
+            // 只有刷新确实拿到新数据才盖版本号：失败时 task(id:) 会重拉（旧列表 + 提示条保留）
+            let refreshed = await refreshQuietly(app)
             app.dataChanged(domains: .categories)
-            // dataChanged 刚 bump 过版本号：记录它，task(id:) 的重触发直接跳过
-            loadedRevision = app.revisions.categories
+            if refreshed {
+                loadedRevision = app.revisions.categories
+            }
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             errorTick += 1
@@ -192,9 +204,11 @@ struct CategorySettingsView: View {
             Label("添加", systemImage: "plus")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.primary)
+                // 命中区放 label 内部：点空白处也能触发，读屏框与视觉一致
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel(type == .expense ? "添加支出分类" : "添加收入分类")
     }
 
@@ -215,6 +229,10 @@ struct CategorySettingsView: View {
                     } label: {
                         Label("删除分类", systemImage: "trash")
                     }
+                }
+                // 长按菜单（contextMenu）对读屏不总是可达：给自定义 chip 一个显式的删除辅助操作
+                .accessibilityAction(named: "删除分类") {
+                    deleting = category
                 }
             } else {
                 chipLabel(category, custom: false)

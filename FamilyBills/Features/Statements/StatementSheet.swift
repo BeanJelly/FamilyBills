@@ -240,7 +240,7 @@ final class StatementSheetModel {
                 categoriesSection(model.content.categoryBars)
             }
         }
-        PanelCard(title: "两个人的收支") {
+        PanelCard(title: membersSectionTitle(snapshot)) {
             membersSection(snapshot)
         }
         if snapshot.receivables.openCount > 0 {
@@ -255,6 +255,13 @@ final class StatementSheetModel {
         }
         PanelCard(title: closed ? "已对清" : "等大家确认") {
             confirmSection(closed: closed)
+            if app.features.current == nil {
+                // 功能开关没拿到时确认 / 疑问按钮会被整体隐藏（看起来像没权限）：
+                // 给可重试的横幅，而不是无声消失（同 ReceivableDetailSheet）
+                ErrorBanner(message: "功能开关还没加载，确认与疑问操作暂时隐藏。",
+                            actionTitle: "重新加载",
+                            action: { Task { _ = try? await app.features.get() } })
+            }
             if app.features.current?.statement.confirm == true {
                 actionsSection(closed: closed)
             }
@@ -316,13 +323,20 @@ final class StatementSheetModel {
                 pairCell("笔数", value: Text(String(snapshot.totals.expenseCount)))
             }
             .padding(.top, 10)
+            // 资金流参考把三笔抵扣都列全：报销抵扣缺失时「原始消费 − 退款 ≠ 净支出」对不上账
             Text("资金流参考：原始消费 " + Money.signed(snapshot.totals.grossExpense)
-                    + "，退款已抵 " + Money.signed(snapshot.totals.refundReduction) + "。").privacyRedacted()
+                    + "，退款已抵 " + Money.signed(snapshot.totals.refundReduction)
+                    + "，报销已抵 " + Money.signed(snapshot.totals.reimbursementReduction) + "。").privacyRedacted()
                 .font(.caption2)
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
         }
+    }
+
+    /// 「2 个人的收支」随实际成员数走：三人家庭不再看到写死的「两个人」
+    private func membersSectionTitle(_ snapshot: StatementSnapshot) -> String {
+        String(snapshot.members.count) + " 个人的收支"
     }
 
     private func pairCell(_ label: String, value: Text, negative: Bool = false) -> some View {
@@ -352,7 +366,7 @@ final class StatementSheetModel {
                             .foregroundColor(Theme.text)
                             .lineLimit(1)
                         Spacer(minLength: 8)
-                        Text("¥" + Money.format(bar.category.amount))
+                        Text(Money.signed(bar.category.amount))
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundColor(Theme.textSecondary)
@@ -375,7 +389,7 @@ final class StatementSheetModel {
                         .font(.footnote)
                         .foregroundColor(Theme.text)
                     Spacer(minLength: 12)
-                    Text("支出 ¥" + Money.format(member.expense) + " · 收入 ¥" + Money.format(member.income))
+                    Text("支出 " + Money.signed(member.expense) + " · 收入 " + Money.signed(member.income))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundColor(Theme.textSecondary)

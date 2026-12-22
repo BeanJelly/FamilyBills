@@ -84,7 +84,10 @@ final class AccountsModel {
         rebuildDerived()
     }
 
-    @MainActor func load(_ app: AppModel) async {
+    /// true = 本次拿到了在线新数据（且仍是最新一代请求）；离线降级 / 失败 / 被更新请求顶掉 → false。
+    /// 调用方只有拿到 true 才能盖版本号（loadedRevisionKey），否则 task(id:) 会重试
+    @discardableResult
+    @MainActor func load(_ app: AppModel) async -> Bool {
         generation += 1
         let request = generation
         hydrateFromCache(app)
@@ -100,20 +103,28 @@ final class AccountsModel {
         if let familyId = app.session.family?.id { cacheKey = "accounts:\(String(familyId))" }
         do {
             let nextAccounts = try await app.services.accounts.list()
-            guard request == generation else { return }
+            guard request == generation else { return false }
             var nextBills: [CreditBill] = []
             if nextAccounts.contains(where: { $0.type == .credit }) {
                 do {
                     nextBills = try await app.services.accounts.creditBills()
                 } catch {
-                    if (error as? APIError)?.isCancelled == true { return }
-                    // 账单请求失败不整体降级：沿用缓存里的旧账单（同 Web 端 catch）
+                    if (error as? APIError)?.isCancelled == true { return false }
+                    // 账单请求失败不整体降级：沿用缓存里的旧账单（同 Web 端 catch），
+                    // 但只保留仍有效（未归档）信用卡的账单——已删除 / 已归档卡的旧账单
+                    // 若原样回填并写缓存，会变成永远刷不掉的「僵尸账单」
                     if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
-                        nextBills = cached.data.bills
+                        let activeCreditIDs = Set(nextAccounts
+                            .filter { !$0.archived && $0.type == .credit }
+                            .map(\.id))
+                        let cachedBills = cached.data.bills
+                        nextBills = cachedBills.filter { bill in
+                            activeCreditIDs.contains(bill.accountId)
+                        }
                     }
                 }
             }
-            guard request == generation else { return }
+            guard request == generation else { return false }
             accounts = nextAccounts
             bills = nextBills
             hasData = true
@@ -122,9 +133,10 @@ final class AccountsModel {
             if let cacheKey {
                 app.offlineCache.save(AccountsCacheFile(accounts: nextAccounts, bills: nextBills), key: cacheKey)
             }
+            return true
         } catch {
-            guard request == generation else { return }
-            if (error as? APIError)?.isCancelled == true { return }
+            guard request == generation else { return false }
+            if (error as? APIError)?.isCancelled == true { return false }
             if let cacheKey, let cached = app.offlineCache.load(AccountsCacheFile.self, key: cacheKey) {
                 accounts = cached.data.accounts
                 bills = cached.data.bills
@@ -137,6 +149,7 @@ final class AccountsModel {
                 loadError = APIError.message(error)
                 errorTick += 1
             }
+            return false
         }
     }
 
@@ -151,17 +164,26 @@ final class AccountsModel {
             } else {
                 try await app.services.accounts.delete(id: account.id)
             }
-            await load(app)
+            let refreshed = await load(app)
             app.dataChanged(domains: .accounts)
-            // dataChanged 刚 bump 过 revision：记录当前键，让 task(id:) 的这轮重触发直接跳过
-            loadedRevisionKey = String(app.revisions.accounts) + ":" + String(app.revisions.entries)
+            // dataChanged 刚 bump 过 revision：只有确实带着新数据返回才记录当前键，
+            // 让 task(id:) 的这轮重触发直接跳过；刷新失败时不盖版本号，交给 task(id:) 重试
+            if refreshed {
+                loadedRevisionKey = String(app.revisions.accounts) + ":" + String(app.revisions.entries)
+            }
             successTick += 1
-            if account.archived {
-                app.toast.success("已恢复")
-            } else if accounts.contains(where: { $0.id == account.id && $0.archived }) {
-                app.toast.success("已归档")
+            // 归档 / 删除只能凭「本次刷新成功后的列表」判断：列表还停在旧缓存时
+            // 不再凭旧数据误报「已归档 / 已删除」，改弹中性的刷新失败提示
+            if refreshed {
+                if account.archived {
+                    app.toast.success("已恢复")
+                } else if accounts.contains(where: { $0.id == account.id && $0.archived }) {
+                    app.toast.success("已归档")
+                } else {
+                    app.toast.success("已删除")
+                }
             } else {
-                app.toast.success("已删除")
+                app.toast.show("操作已生效，列表暂时没刷新出来，稍后会自动重试")
             }
         } catch {
             if (error as? APIError)?.isCancelled == true { return }

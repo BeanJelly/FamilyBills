@@ -204,7 +204,8 @@ final class ReceivableDetailModel {
 
     private func hero(_ detail: ReceivableView) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("¥" + Money.format(detail.outstandingAmount))
+            // outstanding 可能算出负数（多收了）：signed 让负号落在 ¥ 前，不再出现 "¥-…"
+            Text(Money.signed(detail.outstandingAmount))
                 .font(.system(size: heroSize, weight: .semibold))
                 .monospacedDigit()
                 .minimumScaleFactor(0.6)

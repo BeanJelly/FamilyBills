@@ -104,6 +104,8 @@ final class GoalsModel {
         }
         guard !busy else { return false }
         busy = true
+        // 开跑即作废在途 load：否则慢一步的旧列表响应会盖掉刚存入的进度
+        gate.invalidate()
         defer { busy = false }
         do {
             let updated = try await app.services.savings.contribute(
@@ -129,6 +131,7 @@ final class GoalsModel {
                                        contribution: SavingsContribution) async {
         guard !busy else { return }
         busy = true
+        gate.invalidate()
         defer { busy = false }
         do {
             let updated = try await app.services.savings.removeContribution(
@@ -146,6 +149,7 @@ final class GoalsModel {
     @MainActor func archive(_ app: AppModel, goal: SavingsGoal) async {
         guard !busy else { return }
         busy = true
+        gate.invalidate()
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.archive(id: goal.id, version: goal.version))
@@ -161,6 +165,7 @@ final class GoalsModel {
     @MainActor func restore(_ app: AppModel, goal: SavingsGoal) async {
         guard !busy else { return }
         busy = true
+        gate.invalidate()
         defer { busy = false }
         do {
             replaceGoal(try await app.services.savings.restore(id: goal.id, version: goal.version))
@@ -177,6 +182,7 @@ final class GoalsModel {
     @MainActor func delete(_ app: AppModel, goal: SavingsGoal) async {
         guard !busy else { return }
         busy = true
+        gate.invalidate()
         defer { busy = false }
         do {
             try await app.services.savings.delete(id: goal.id)
@@ -355,6 +361,8 @@ struct GoalSettingsView: View {
     @ViewBuilder
     private func goalItem(_ row: GoalRowSnapshot) -> some View {
         let goal = row.goal
+        // 未达成时进度显示封顶 99%：99.6% 舍入成 100% 会与「已达成」徽章矛盾
+        let shownPct = row.achieved ? 100 : min(Int(row.progressPct.rounded()), 99)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 8) {
@@ -374,9 +382,10 @@ struct GoalSettingsView: View {
                         Image(systemName: "pencil")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("编辑目标")
                     Button {
                         archiving = goal
@@ -384,9 +393,10 @@ struct GoalSettingsView: View {
                         Image(systemName: "archivebox")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(model.busy)
                     .accessibilityLabel("归档目标")
                 }
@@ -401,7 +411,7 @@ struct GoalSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
                     MoneyText(goal.targetAmount, showsCurrency: true, font: .subheadline)
-                    Text("\(String(Int(row.progressPct.rounded())))%")
+                    Text(String(shownPct) + "%")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
@@ -450,6 +460,7 @@ struct GoalSettingsView: View {
                         .padding(.vertical, 7)
                         .background(Capsule().fill(Theme.primarySoft))
                         .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.primary)
@@ -468,6 +479,7 @@ struct GoalSettingsView: View {
                     }
                     .font(.caption)
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.textSecondary)
@@ -508,9 +520,10 @@ struct GoalSettingsView: View {
                         Image(systemName: "xmark")
                             .font(.caption2)
                             .foregroundStyle(Theme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(model.busy)
                     .accessibilityLabel("撤销存入 " + item.contributedOn)
                 }
@@ -545,9 +558,10 @@ struct GoalSettingsView: View {
                                     Image(systemName: "trash")
                                         .font(.footnote)
                                         .foregroundStyle(Theme.danger)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .frame(minWidth: 44, minHeight: 44)
                                 .disabled(model.busy)
                                 .accessibilityLabel("删除目标")
                                 Button("恢复") {
@@ -557,6 +571,7 @@ struct GoalSettingsView: View {
                                 .foregroundStyle(Theme.primary)
                                 .buttonStyle(.plain)
                                 .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                                 .disabled(model.busy)
                             }
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -576,7 +591,7 @@ struct GoalSettingsView: View {
 
     // MARK: - 派生值
 
-    /// 「目标日期 12 月 31 日 · 还有 n 天 / · 已到期」
+    /// 「目标日期 12 月 31 日 · 还有 n 天 / · 今天到期 / · 已到期」
     private func targetDateLine(_ targetOn: String, days: Int) -> String {
         let parts = targetOn.split(separator: "-")
         let dateText: String
@@ -585,8 +600,11 @@ struct GoalSettingsView: View {
         } else {
             dateText = "目标日期 " + targetOn
         }
-        if days >= 0 {
+        if days > 0 {
             return dateText + " · 还有 \(String(days)) 天"
+        }
+        if days == 0 {
+            return dateText + " · 今天到期"
         }
         return dateText + " · 已到期"
     }
@@ -630,11 +648,12 @@ private struct GoalContributeForm: View {
         _date = State(initialValue: LedgerDate.parse(LedgerDate.today()) ?? Date())
     }
 
-    /// 存入日期可选范围：1900-01-01 … 今天
+    /// 存入日期可选范围：1900-01-01 … 今天。max 兜住系统时钟被拨到 1900 年前的极端情况
+    /// （today < start 时 ClosedRange 构造直接崩溃）
     private var dateRange: ClosedRange<Date> {
         let today = LedgerDate.parse(LedgerDate.today()) ?? Date()
         let start = LedgerDate.parse("1900-01-01") ?? today
-        return start ... today
+        return start ... max(start, today)
     }
 
     var body: some View {
@@ -647,16 +666,24 @@ private struct GoalContributeForm: View {
                 Spacer(minLength: 12)
                 TextField("选填，如这个月的结余", text: $note)
                     .multilineTextAlignment(.trailing)
+                    .onChange(of: note) { _, newValue in
+                        if newValue.count > 200 {
+                            note = String(newValue.prefix(200))
+                        }
+                    }
             }
             HStack(spacing: 10) {
                 Spacer(minLength: 8)
-                Button("取消") {
+                Button {
                     onClose()
+                } label: {
+                    Text("取消")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.textSecondary)
                 .buttonStyle(.plain)
-                .frame(minHeight: 44)
                 .disabled(model.busy)
                 Button {
                     Task {

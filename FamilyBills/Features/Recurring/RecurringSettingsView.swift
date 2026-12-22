@@ -32,7 +32,9 @@ final class RecurringRulesModel {
 
     @ObservationIgnored private var generation = 0
 
-    @MainActor func load(_ app: AppModel) async {
+    /// true = 拿到在线新数据且仍是最新一代请求；失败 / 被顶掉 → false（调用方不盖版本号，让 task(id:) 重试）
+    @discardableResult
+    @MainActor func load(_ app: AppModel) async -> Bool {
         generation += 1
         let request = generation
         let targetRevision = app.revisions.recurring
@@ -45,14 +47,16 @@ final class RecurringRulesModel {
         }
         do {
             let list = try await app.services.recurring.list()
-            guard request == generation else { return }
+            guard request == generation else { return false }
             rebuildRows(list.filter { $0.active })
             loadedRevision = targetRevision
+            return true
         } catch {
-            guard request == generation else { return }
-            if (error as? APIError)?.isCancelled == true { return }
+            guard request == generation else { return false }
+            if (error as? APIError)?.isCancelled == true { return false }
             loadError = APIError.message(error)
             errorTick += 1
+            return false
         }
     }
 
@@ -84,11 +88,13 @@ final class RecurringRulesModel {
         do {
             try await app.services.recurring.generateNow(id: item.id)
             app.usage.track(.recurringAdvance)
-            // 先就地重载再广播 + 同步 loadedRevision：task(id:) 因 dataChanged 重触发时比对跳过，
-            // 同一次变更不再连发两遍列表请求
-            await load(app)
+            // 先就地重载再广播：dataChanged 重触发 task(id:) 时比对 loadedRevision 跳过，
+            // 同一次变更不再连发两遍列表请求；刷新失败不盖版本号，留给 task(id:) 重试
+            let refreshed = await load(app)
             app.dataChanged(domains: .entriesAccountsRecurring)
-            loadedRevision = app.revisions.recurring
+            if refreshed {
+                loadedRevision = app.revisions.recurring
+            }
             successTick += 1
             app.toast.success("已补记本期账目")
         } catch {
@@ -105,10 +111,12 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.skip(id: item.id)
-            // 下期扣款日变了：先就地重载再广播（订阅日历、到期提醒随之刷新）+ 同步 loadedRevision
-            await load(app)
+            // 下期扣款日变了：先就地重载再广播（订阅日历、到期提醒随之刷新）；刷新失败不盖版本号
+            let refreshed = await load(app)
             app.dataChanged(domains: .recurring)
-            loadedRevision = app.revisions.recurring
+            if refreshed {
+                loadedRevision = app.revisions.recurring
+            }
             successTick += 1
             app.toast.success("本期已跳过")
         } catch {
@@ -125,10 +133,12 @@ final class RecurringRulesModel {
         defer { busyRuleID = nil }
         do {
             try await app.services.recurring.disable(id: item.id)
-            // 生效规则数变了：先就地重载再广播（订阅总览、「我的」周期账单计数随之刷新）+ 同步 loadedRevision
-            await load(app)
+            // 生效规则数变了：先就地重载再广播（订阅总览、「我的」周期账单计数随之刷新）；刷新失败不盖版本号
+            let refreshed = await load(app)
             app.dataChanged(domains: .recurring)
-            loadedRevision = app.revisions.recurring
+            if refreshed {
+                loadedRevision = app.revisions.recurring
+            }
             successTick += 1
             app.toast.success("已停用")
         } catch {
@@ -281,7 +291,8 @@ struct RecurringSettingsView: View {
                     Spacer(minLength: 8)
                     amountText(item)
                 }
-                .lineLimit(1)
+                // 不在整行 HStack 上挂 lineLimit(1)：标题已单独限行，整行限行会把
+                // 「收入」徽标 / 状态 chip / 金额一起压成单行裁掉
                 cycleLine(row)
                 datesLine(row)
                 if let progress = row.progress {
@@ -302,7 +313,9 @@ struct RecurringSettingsView: View {
         }
     }
 
-    /// 「立即记账 / 跳过本期」：左滑与长按菜单共用，仅生效中的规则可用
+    /// 「立即记账 / 跳过本期」：左滑与长按菜单共用，仅生效中的规则可用。
+    /// 禁用条件与 manageActions 对齐（busyRuleID != nil，任一行操作中都禁），
+    /// 避免 A 行记账中 B 行还能开跳过确认
     @ViewBuilder
     private func dueActions(_ row: RecurringRowSnapshot, item: Recurring) -> some View {
         if row.status == .active {
@@ -312,14 +325,14 @@ struct RecurringSettingsView: View {
                 Label("立即记账", systemImage: "bolt.fill")
             }
             .tint(Theme.primary)
-            .disabled(model.busyRuleID == item.id)
+            .disabled(model.busyRuleID != nil)
             Button {
                 skipTarget = item
             } label: {
                 Label("跳过本期", systemImage: "forward.end")
             }
             .tint(Theme.warning)
-            .disabled(model.busyRuleID == item.id)
+            .disabled(model.busyRuleID != nil)
         }
     }
 
