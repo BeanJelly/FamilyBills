@@ -160,6 +160,29 @@ struct RecurringMathTests {
         #expect(RecurringMath.recurringDues(for: yearly, in: "2026-07", today: "2026-07-01").isEmpty)
     }
 
+    @Test("周频的下期扣款日落在规则指定的周几上（与 Web 的 nextRecurringDue 同口径）")
+    func weeklyNextDueLandsOnWantedWeekday() {
+        // 2026-06-01 是周一、06-02 是周二
+        let monday = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 1)
+        // 周二看「每周一」：下一次是 6 天后的周一，不是 7 天后的周二
+        #expect(RecurringMath.nextDue(monday, today: "2026-06-02") == "2026-06-08")
+        #expect(RecurringMath.daysUntilNextDue(monday, today: "2026-06-02") == 6)
+        // 今天就是周一：下一期是下周一
+        #expect(RecurringMath.nextDue(monday, today: "2026-06-01") == "2026-06-08")
+        #expect(RecurringMath.daysUntilNextDue(monday, today: "2026-06-01") == 7)
+        // 明天就是周三：下一期是明天
+        let wednesday = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 3)
+        #expect(RecurringMath.nextDue(wednesday, today: "2026-06-02") == "2026-06-03")
+        // 周日（7）的规则从周一算：6 天后的周日
+        let sunday = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 7)
+        #expect(RecurringMath.nextDue(sunday, today: "2026-06-01") == "2026-06-07")
+        // 越界的周几（0 / 9）按周一算，和 frequencyLabel 的收敛一致
+        let tooSmall = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 0)
+        #expect(RecurringMath.nextDue(tooSmall, today: "2026-06-02") == "2026-06-08")
+        let tooLarge = makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 9)
+        #expect(RecurringMath.nextDue(tooLarge, today: "2026-06-02") == "2026-06-08")
+    }
+
     @Test("扣款日 29–31 在短月收敛到月末（平年 2 月 28 天、闰年 29 天）")
     func monthEndDayClamping() {
         let day31 = makeRule(frequency: APIConstants.frequencyMonthly, dayOfMonth: 31)

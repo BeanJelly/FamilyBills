@@ -51,10 +51,14 @@ enum RecurringMath {
         switch item.frequency {
         case APIConstants.frequencyWeekly:
             let isoToday = isoWeekday(of: today)
-            let wanted = item.dayOfWeek ?? 1
-            // 正模（Swift 的 % 对负数取余会保号）：wanted - isoToday ∈ [-6, 6]，
-            // 结果恒为 0…6，gap = 次数 + 1 保证严格晚于今天
-            let gap = ((wanted - isoToday) % 7 + 7) % 7 + 1
+            // 周几越界（0 / 8）按周一算，和 frequencyLabel 的收敛一致
+            let rawWeekday = item.dayOfWeek ?? 1
+            let wanted = (1...7).contains(rawWeekday) ? rawWeekday : 1
+            // 与 Web 的 nextRecurringDue 同式：gap = (wanted - isoToday + 6) % 7 + 1，恒为 1…7，
+            // 既严格晚于今天，又一定落在 wanted 那个周几上（wanted - isoToday + 6 不小于 0，取余不用再正模）。
+            // 2026-12-22 看截图发现以前写成 ((wanted - isoToday) % 7 + 7) % 7 + 1，整体晚一天：
+            // 周二看「每周一」的规则，「下次」给的是下周二，到期提醒也跟着晚一天
+            let gap = (wanted - isoToday + 6) % 7 + 1
             return LedgerDate.shiftDays(today, gap)
         case APIConstants.frequencyYearly:
             let month = min(max(item.monthOfYear ?? 1, 1), 12)
