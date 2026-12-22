@@ -36,6 +36,10 @@ final class EntryDetailModel {
     private(set) var advanceEnabled = false
 
     @ObservationIgnored private var generation = 0
+    /// 附件本地增删代数：并发在途的 loadAttachments 返回时据此不再覆盖新状态
+    @ObservationIgnored private var attachmentsRevision = 0
+    /// 打开时的详情刷新是否失败（失败会关弹层；prepare 里据此取消兄弟任务）
+    @ObservationIgnored private(set) var failedToOpen = false
 
     init(entry: Entry) {
         self.entry = entry
@@ -69,6 +73,12 @@ final class EntryDetailModel {
         }
         await featuresTask.value
         await detailTask.value
+        if failedToOpen {
+            // 详情刷新失败已关弹层：附件 / 结算的兄弟任务一并取消，不再对已关闭的条目发请求
+            attachmentsTask.cancel()
+            settlementTask?.cancel()
+            return
+        }
         await attachmentsTask.value
         await settlementTask?.value
         if showsSettlement, !shouldPreloadSettlement, settlement == nil {
@@ -85,16 +95,20 @@ final class EntryDetailModel {
             entry = latest
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
+            failedToOpen = true
             app.toast.error(APIError.message(error))
             app.sheets.dismiss()
         }
     }
 
-    /// 附件加载失败不阻断详情（同 Web 静默）
+    /// 附件加载失败不阻断详情（同 Web 静默）；返回时若本地已有增删，不再覆盖新状态
     @MainActor func loadAttachments(_ app: AppModel) async {
+        let observed = attachmentsRevision
         attachmentsLoading = true
         defer { attachmentsLoading = false }
-        attachments = (try? await app.services.entries.attachments(entryID: entry.id)) ?? []
+        let list = (try? await app.services.entries.attachments(entryID: entry.id)) ?? []
+        guard attachmentsRevision == observed else { return }
+        attachments = list
     }
 
     @MainActor func loadSettlement(_ app: AppModel) async {
@@ -165,6 +179,9 @@ final class EntryDetailModel {
             if (error as? APIError)?.isCancelled == true { return }
             app.toast.error(APIError.message(error))
             errorTick += 1
+            // 关联失败后候选列表可能已失效（该笔收入可能已被别人关联）：清掉待重载
+            candidates = []
+            candidatesLoaded = false
             await loadSettlement(app)
         }
     }
@@ -184,15 +201,23 @@ final class EntryDetailModel {
         let payload = prepared.data
         // 文件名带唯一后缀：同秒上传两张、或删除后重传同名不被服务端 / 客户端按名覆盖
         let uniqueSuffix = UUID().uuidString.prefix(8)
+        // 压缩失败回传原图时可能是 PNG / HEIC：按真实字节签名定 MIME 与扩展名（同 EntryEditorModel+Saving）
+        let mimeType = prepared.isImage
+            ? ImageCompression.mimeType(of: payload)
+            : "application/octet-stream"
+        let extensionName = prepared.isImage
+            ? ImageCompression.fileExtension(forMime: mimeType)
+            : "bin"
         let fileName = "receipt-" + String(entry.id) + "-" + String(attachments.count + 1)
-            + "-" + uniqueSuffix + (prepared.isImage ? ".jpg" : ".bin")
-        let mimeType = prepared.isImage ? "image/jpeg" : "application/octet-stream"
+            + "-" + uniqueSuffix + "." + extensionName
         do {
             let attachment = try await app.services.entries.uploadAttachment(
                 entryID: entry.id,
                 fileData: payload,
                 fileName: fileName,
                 mimeType: mimeType)
+            // 本地已领先于在途的 loadAttachments：代数 +1，返回时不再覆盖
+            attachmentsRevision += 1
             attachments.append(attachment)
             app.toast.success("票据已挂到这笔账目")
             attachmentTick += 1
@@ -211,6 +236,7 @@ final class EntryDetailModel {
         defer { attachmentsBusy = false }
         do {
             try await app.services.entries.deleteAttachment(id: attachment.id)
+            attachmentsRevision += 1
             attachments.removeAll { $0.id == attachment.id }
             attachmentTick += 1
             app.dataChanged(domains: .entries)
@@ -223,7 +249,7 @@ final class EntryDetailModel {
 
     // MARK: - 操作流
 
-    /// 删除：成功关弹层并通知刷新；失败提示并重载账单
+    /// 删除：成功关弹层并通知刷新；失败保持弹层打开（乐观锁版本可能已过期，用户可重试或先刷新）
     @MainActor func remove(_ app: AppModel) async {
         guard !deleting else { return }
         deleting = true
@@ -236,10 +262,9 @@ final class EntryDetailModel {
             app.toast.success("账目已删除")
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
+            // 瞬时失败不关弹层：用户可以直接重试
             app.toast.error(APIError.message(error))
             errorTick += 1
-            app.sheets.dismiss()
-            app.dataChanged(domains: .entriesAndAccounts)
         }
     }
 
@@ -556,8 +581,9 @@ final class EntryDetailModel {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)
         } else {
-            // 任一操作进行中时三颗按钮一起禁用，避免并发操作同一条账目
+            // 任一操作进行中时三颗按钮一起禁用，避免并发操作同一条账目；附件 / 关联在途也算忙
             let anyBusy = model.deleting || model.isLoadingDetail || model.busy
+                || model.attachmentsBusy || model.linkingID != nil
             AdaptiveHStack(spacing: 10) {
                 AsyncActionButton(
                     title: model.deleting ? "删除中…" : "删除",

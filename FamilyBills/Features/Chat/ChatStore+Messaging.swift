@@ -69,6 +69,35 @@ extension ChatStore {
         }
     }
 
+    /// 关面板 / 退后台的兜底：取消防抖计时器、把「已亲眼看到」的游标落进 readTarget，
+    /// 有未上报的已读就触发一次有界的尽力上报——不依赖 open / active（随后即翻转），
+    /// 代数守卫防换号后拿旧身份上报
+    func suspendReadReporting() {
+        readTimerTask?.cancel()
+        readTimerTask = nil
+        flushVisibleRead()
+        guard !readTask else { return }
+        guard ChatSeq.compare(readTarget, state?.lastReadSeq ?? ChatSeq.zero) > 0 else { return }
+        let rev = generation
+        Task { [weak self] in
+            await self?.flushReadOnSuspend(rev: rev)
+        }
+    }
+
+    /// suspendReadReporting 的上报段：只发一次，失败不再重试（readTarget 保留，下次面板打开 / 轮询再追）
+    private func flushReadOnSuspend(rev: Int) async {
+        guard rev == generation, let userId else { return }
+        guard ChatSeq.compare(readTarget, state?.lastReadSeq ?? ChatSeq.zero) > 0 else { return }
+        do {
+            let next = try await chat.markRead(user: userId, lastReadSeq: readTarget)
+            if rev == generation {
+                try? applyState(next)
+            }
+        } catch {
+            // 尽力而为：失败保留 readTarget，下次 flushRead / 轮询会再试
+        }
+    }
+
     private func scheduleReadRetry() {
         readTimerToken += 1
         let token = readTimerToken
@@ -116,6 +145,10 @@ extension ChatStore {
                                   retryable: true, error: nil)
             pending.append(item)
             draft = ""
+            // 草稿缩略图随发送一起出缓存：draft-<上传ID> 键不再驻留内存
+            for draftItem in attachmentDrafts {
+                ChatImageThumbnail.evictDraftThumbnail(uploadID: draftItem.uploadID)
+            }
             attachmentDrafts = []
         }
         let rev = generation
@@ -155,11 +188,18 @@ extension ChatStore {
             if let index = pendingIndex(of: item.clientMessageId) {
                 pending[index].status = .failed
                 let status = apiError?.status ?? 0
-                pending[index].retryable = ![400, 403, 404, 409].contains(status)
+                // 410 / 413 / 415 / 422 是内容或附件本身的问题（过期 / 超限 / 类型不符 / 校验失败）：
+                // 重发只会再失败一次，直接标记不可重试引导用户重新编辑
+                pending[index].retryable = ![400, 403, 404, 409, 410, 413, 415, 422].contains(status)
+                if apiError?.code == "CHAT_ATTACHMENT_UNAVAILABLE" {
+                    pending[index].retryable = false
+                }
                 pending[index].error = APIError.message(error)
                 setLocalError(apiError?.code == "CHAT_ATTACHMENT_UNAVAILABLE"
                     ? "附件已过期或不可用，请重新选择附件发送"
-                    : "发送结果待确认，请点击消息重试；不会重复发送")
+                    : (pending[index].retryable
+                        ? "发送结果待确认，请点击消息重试；不会重复发送"
+                        : "发送未完成，请长按这条消息重新编辑"))
             }
         }
     }
@@ -189,7 +229,8 @@ extension ChatStore {
     }
 
     /// \r\n / \r → \n 后 trim 首尾（Web 端 draft.replace(/\r\n?/g, '\n').trim()）
-    private func normalizedContent(_ raw: String) -> String {
+    /// internal：canSend（ChatStore.swift）按同一口径判长度
+    func normalizedContent(_ raw: String) -> String {
         let unified = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

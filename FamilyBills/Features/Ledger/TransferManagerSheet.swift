@@ -28,6 +28,11 @@ final class TransferManagerModel {
     @ObservationIgnored private var generation = 0
     /// 删除成功后由 dataChanged 引发的 revision 变化：本地已同步，跳过一次整表重载（保持列表位置）
     @ObservationIgnored private var suppressRevisionReload = false
+    /// 服务端翻页异常兜底：空页 / 净增长为零 / 已翻过 total 时停住，防止无限「加载更多」
+    @ObservationIgnored private var reachedEnd = false
+
+    /// 是否还有下一页（footer 的「查看更多转账」按它显隐）
+    var hasNext: Bool { !reachedEnd && transfers.count < total }
 
     /// 供视图查询并复位：true = 本次 revision 变化来自本页自身的删除
     @MainActor func consumeSuppressedRevisionReload() -> Bool {
@@ -52,7 +57,7 @@ final class TransferManagerModel {
 
     @MainActor func load(_ app: AppModel, more: Bool = false) async {
         if more {
-            guard !isLoading, !isLoadingMore, transfers.count < total else { return }
+            guard !isLoading, !isLoadingMore, !reachedEnd, transfers.count < total else { return }
         }
         generation += 1
         let request = generation
@@ -75,15 +80,41 @@ final class TransferManagerModel {
             let data = try await app.services.accounts.transfers(
                 start: range.start, end: range.end, page: nextPage, size: 20)
             guard request == generation else { return }
-            transfers = more ? OrderedPageMerger.merge(existing: transfers, incoming: data.items) : data.items
+            let growthBase = transfers.count
+            let merged = more ? OrderedPageMerger.merge(existing: transfers, incoming: data.items)
+                              : data.items
+            // 删除后游标归零再续拉、或服务端翻页有偏移时，去重合并会把新页追加到旧顺序后面：
+            // 统一按（发生日期、时刻、id）倒序排回时间线，列表顺序不再依赖页与页的拼接顺序
+            transfers = Self.sortTransfers(merged)
             totalAmount = data.totalAmount
             total = data.total
             page = data.page
+            // 服务端翻页异常兜底：空页、或「已翻过 total 却没有净增长」时标记到头；
+            // 单纯的一页重复项（删除后条目前移补页）不算到头，翻页还能继续
+            if more {
+                if data.items.isEmpty
+                    || (data.page * data.size >= data.total && transfers.count <= growthBase) {
+                    reachedEnd = true
+                }
+            } else {
+                reachedEnd = false
+            }
         } catch {
             guard request == generation else { return }
             if (error as? APIError)?.isCancelled == true { return }
             self.error = APIError.message(error)
             errorTick += 1
+        }
+    }
+
+    /// 纯函数排序：日期降序 → 时刻降序 → id 降序（同刻转账稳定可重复排序）
+    nonisolated static func sortTransfers(_ items: [Transfer]) -> [Transfer] {
+        items.sorted { a, b in
+            if a.occurredOn != b.occurredOn { return a.occurredOn > b.occurredOn }
+            let atime = a.occurredTime ?? ""
+            let btime = b.occurredTime ?? ""
+            if atime != btime { return atime > btime }
+            return a.id > b.id
         }
     }
 
@@ -424,7 +455,7 @@ final class TransferManagerModel {
                 .padding(.vertical, 10)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            if model.transfers.count < model.total {
+            if model.hasNext {
                 Button {
                     Task { await model.load(app, more: true) }
                 } label: {

@@ -129,6 +129,9 @@ final class LedgerModel {
     @ObservationIgnored private var lastLoadedAt = Date.distantPast
     /// 在途整页加载对应的条件键：同键并发触发（onAppear 首载 + queryKey onChange）合并为一次请求
     @ObservationIgnored private var loadingKey = ""
+    /// 服务端翻页异常兜底：空页 / 净增长为零 / 已翻过 total 时置 true，
+    /// 停住「items.count 永远追不上 total」的无限续拉；整页重载成功后复位
+    @ObservationIgnored private var reachedEnd = false
     /// 批量写入 items + result 期间暂缓 didSet，避免每次加载重建两次 dayGroups
     @ObservationIgnored private var isApplyingPage = false
     @ObservationIgnored private var accountOptionsRevision = -1
@@ -200,7 +203,7 @@ final class LedgerModel {
 
     var hasNext: Bool {
         guard let result else { return false }
-        return items.count < result.total && items.count < ledgerMaxLoaded
+        return !reachedEnd && items.count < result.total && items.count < ledgerMaxLoaded
     }
 
     /// 已到列表渲染上限（提示缩小范围）
@@ -372,8 +375,8 @@ final class LedgerModel {
     @MainActor func load(_ app: AppModel, more: Bool = false, force: Bool = false) async {
         var page = 1
         if more {
-            guard !isLoading, !isLoadingMore, let result, items.count < result.total,
-                  items.count < ledgerMaxLoaded else { return }
+            guard !isLoading, !isLoadingMore, let result, !reachedEnd,
+                  items.count < result.total, items.count < ledgerMaxLoaded else { return }
             page = result.page + 1
         }
         let pendingKey = queryKey
@@ -402,16 +405,28 @@ final class LedgerModel {
             if request == generation {
                 isLoading = false
                 isLoadingMore = false
-                hasAttemptedLoad = true
                 loadingKey = ""
             }
         }
         do {
             let data = try await app.services.entries.list(listQuery(page: page))
             guard request == generation else { return }
+            let growthBase = items.count
             let combined = more ? OrderedPageMerger.merge(existing: items, incoming: data.items) : data.items
             let clipped = combined.count > ledgerMaxLoaded ? Array(combined.prefix(ledgerMaxLoaded)) : combined
             applyPage(items: clipped, result: data)
+            // 服务端翻页异常兜底：空页、或「已翻过 total 却没有净增长」时标记到头，
+            // 防止 hasNext 永远为真形成死循环续拉；整页重载成功后复位。
+            // 单纯的一页重复项（删除后条目前移补页）不算到头，翻页还能继续
+            if more {
+                if data.items.isEmpty
+                    || (data.page * data.size >= data.total && clipped.count <= growthBase) {
+                    reachedEnd = true
+                }
+            } else {
+                reachedEnd = false
+            }
+            hasAttemptedLoad = true
             loadedKey = key
             lastLoadedAt = Date()
             offlineSince = nil
@@ -432,12 +447,18 @@ final class LedgerModel {
                let familyId = app.session.family?.id, !isFiltered, sort == .dateDesc, !more,
                let cached = app.offlineCache.load(EntriesPage.self, key: "ledger:\(String(familyId)):\(month)") {
                 applyPage(items: cached.data.items, result: cached.data)
+                reachedEnd = false
+                hasAttemptedLoad = true
                 loadedKey = key
                 offlineSince = cached.savedAt
                 loadError = nil
                 return
             }
             loadError = message
+            // 取消不算「已尝试加载」：初始加载被打断后仍显示待加载态，不再闪一帧假空态
+            if !more, !Task.isCancelled {
+                hasAttemptedLoad = true
+            }
             errorTick += 1
         }
     }
@@ -740,7 +761,8 @@ final class LedgerModel {
         exportedFile = nil
     }
 
-    /// 导出确认弹层里的条件摘要（类型 · 分类 · 成员 · 归属 · 账户 · 标签 · 金额区间 · 关键词）
+    /// 导出确认弹层里的条件摘要（类型 · 分类 · 成员 · 归属 · 账户 · 标签 · 金额区间 · 关键词）。
+    /// 系统弹窗不吃 .privacyRedacted()：隐私模式下金额区间不再回显具体数字
     @MainActor func exportSummary(_ app: AppModel) -> String {
         var pieces: [String] = []
         if let type { pieces.append(type.label) }
@@ -760,8 +782,12 @@ final class LedgerModel {
             pieces.append("#" + tag.name)
         }
         if !appliedAmountMin.isEmpty || !appliedAmountMax.isEmpty {
-            pieces.append("¥" + (appliedAmountMin.isEmpty ? "0" : appliedAmountMin)
-                + "–¥" + (appliedAmountMax.isEmpty ? "∞" : appliedAmountMax))
+            if app.settings.privacyOn {
+                pieces.append("金额区间（已隐藏）")
+            } else {
+                pieces.append("¥" + (appliedAmountMin.isEmpty ? "0" : appliedAmountMin)
+                    + "–¥" + (appliedAmountMax.isEmpty ? "∞" : appliedAmountMax))
+            }
         }
         if !appliedKeyword.isEmpty {
             pieces.append("“" + appliedKeyword + "”")

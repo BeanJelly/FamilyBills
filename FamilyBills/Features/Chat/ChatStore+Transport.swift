@@ -2,16 +2,28 @@ import Foundation
 
 // ChatStore 附件上传队列与 SSE / 轮询传输层扩展（从 ChatStore.swift 拆分，逻辑保持完全一致）
 
+/// ChatStore 的弱引用盒：SSE 读取循环只在处理事件 / 收尾的瞬间临时取用 store，
+/// 不再全程强持有（长连接最长 5 分钟，不能拖住 store 的释放时机）
+struct WeakChatStoreReference {
+    fileprivate weak var base: ChatStore?
+
+    init(_ base: ChatStore?) {
+        self.base = base
+    }
+}
+
 extension ChatStore {
     /// 单附件上限（20MB）：附件入口（ChatAttachmentImport）按它限读，防止超大文件撑爆内存
     static let maxAttachmentBytes = 20 * 1024 * 1024
-    private static let maxMessageAttachmentBytes = 50 * 1024 * 1024
+    /// 单条消息附件总大小上限（50MB）：附件预读（loadPhotos）按它提前止损
+    static let maxMessageAttachmentBytes = 50 * 1024 * 1024
     private static let maxAttachments = 5
 
     // MARK: - 附件
 
     /// 添加待发送附件并串行上传（Web 端 addAttachments）；
-    /// 限制：每条 ≤ 5 个、单个 1 字节–20MB、合计 ≤ 50MB（超限提示文案照 chat.ts）
+    /// 限制：每条 ≤ 5 个、单个 1 字节–20MB、合计 ≤ 50MB（超限提示文案照 chat.ts）。
+    /// 校验后只入队：并发调用共用同一个 FIFO 上传泵，两轮循环不再交错并发
     func addAttachments(files: [(data: Data, fileName: String, mimeType: String)]) async {
         guard userId != nil, attachmentsEnabled, state?.available == true else { return }
         var accepted: [String] = []
@@ -42,32 +54,58 @@ extension ChatStore {
         for uploadID in accepted {
             if rev != generation { break }
             if attachmentDrafts.contains(where: { $0.uploadID == uploadID }) {
-                startUpload(uploadID)
-                if let task = uploadTasks[uploadID] {
-                    await task.value
-                }
+                enqueueUpload(uploadID)
             }
         }
     }
 
-    /// 重试某个失败 / 在途附件的上传（Web 端面板的 chat.uploadAttachment(file)）
+    /// 重试某个失败 / 在途附件的上传（Web 端面板的 chat.uploadAttachment(file)）；同样走串行泵排队
     func retryUpload(id: String) async {
         guard let index = attachmentDrafts.firstIndex(where: { $0.uploadID == id }) else { return }
         guard attachmentDrafts[index].fileData != nil else {
             setLocalError("本地附件数据已释放，请重新选择附件")
             return
         }
-        startUpload(id)
-        if let task = uploadTasks[id] {
-            await task.value
-        }
+        enqueueUpload(id)
     }
 
-    /// 移除待发送附件：中止在途上传并移出草稿
+    /// 移除待发送附件：中止在途上传、移出草稿与上传队列，并清掉它的草稿缩略图缓存
     func removeAttachment(id: String) {
         uploadTasks[id]?.cancel()
         uploadTasks[id] = nil
+        uploadQueue.removeAll { $0 == id }
         attachmentDrafts.removeAll { $0.uploadID == id }
+        ChatImageThumbnail.evictDraftThumbnail(uploadID: id)
+    }
+
+    /// 把附件排进单一 FIFO 上传队列并确保泵在跑
+    private func enqueueUpload(_ uploadID: String) {
+        uploadQueue.append(uploadID)
+        guard uploadPumpTask == nil else { return }
+        uploadPumpToken += 1
+        let token = uploadPumpToken
+        uploadPumpTask = Task { [weak self] in
+            await self?.drainUploadQueue(token: token)
+        }
+    }
+
+    /// 串行上传泵：逐个取出队首附件上传，传完再取下一个
+    private func drainUploadQueue(token: Int) async {
+        defer {
+            if uploadPumpToken == token {
+                uploadPumpTask = nil
+            }
+        }
+        while uploadPumpToken == token, !Task.isCancelled {
+            guard let uploadID = uploadQueue.first else { return }
+            uploadQueue.removeFirst()
+            if attachmentDrafts.contains(where: { $0.uploadID == uploadID }) {
+                startUpload(uploadID)
+                if let task = uploadTasks[uploadID] {
+                    await task.value
+                }
+            }
+        }
     }
 
     private func startUpload(_ uploadID: String) {
@@ -105,6 +143,9 @@ extension ChatStore {
                 user: userId, uploadID: uploadID, fileData: fileData, fileName: fileName,
                 mimeType: mimeType) { [weak self] progress in
                 guard let self, rev == self.generation else { return }
+                // 草稿已被移除 / 已不在上传中：迟到的进度回调不再写 store
+                guard let index = self.attachmentDrafts.firstIndex(where: { $0.uploadID == uploadID }),
+                      self.attachmentDrafts[index].status == .uploading else { return }
                 // 上传中钳在 0.99：100% 只在服务端确认后出现（Web 端 min(99, …)）
                 let clamped = min(progress, 0.99)
                 guard clamped - lastPublished >= 0.03 else { return }
@@ -149,6 +190,7 @@ extension ChatStore {
         streamTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        streamOpenedAt = nil
     }
 
     /// 连接 SSE（Web 端 connect）
@@ -161,34 +203,38 @@ extension ChatStore {
         let clientID = clientId
         setConnection(.connecting)
         streamTask = Task { [weak self] in
-            guard let self else { return }
-            let (streamSession, httpRequest) = self.chat.prepareEventStream(clientID: clientID)
-            await Self.runEventStream(session: streamSession, request: httpRequest,
-                                      rev: rev, token: token, store: self)
+            // 不用 guard let self：那会把强引用一直留到流循环结束。建连只用一次，读完即放，
+            // 之后整个读取循环都走弱引用盒
+            guard let prepared = self?.chat.prepareEventStream(clientID: clientID) else { return }
+            await Self.runEventStream(session: prepared.0, request: prepared.1,
+                                      rev: rev, token: token, weakStore: WeakChatStoreReference(self))
         }
     }
 
     /// 读取一整段 SSE 流；按原始 UTF-8 字节保留空行作为帧边界（服务端每 5 分钟主动断流属正常）。
     /// Session 与 URLRequest 均 Sendable，在非隔离静态方法内直接建连并逐字节喂解析器，
-    /// 既不跨隔离域传递 URLSession.AsyncBytes，也不再逐字节占用主线程
+    /// 既不跨隔离域传递 URLSession.AsyncBytes，也不再逐字节占用主线程。
+    /// store 走弱引用盒：长连接（服务端 5 分钟一断）期间不再全程强持有 ChatStore
     private nonisolated static func runEventStream(session: URLSession, request: URLRequest,
-                                                   rev: Int, token: Int, store: ChatStore) async {
+                                                   rev: Int, token: Int,
+                                                   weakStore: WeakChatStoreReference) async {
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else {
-                await store.handleStreamEnd(rev: rev, token: token)
+                await endStream(rev: rev, token: token, weakStore: weakStore)
                 return
             }
             guard (200..<300).contains(http.statusCode) else {
                 let collected = await APIClient.drainErrorBytes(bytes, limit: 65_536)
                 if Task.isCancelled { return }
-                await store.reportEventStreamFailure(statusCode: http.statusCode, data: collected)
-                await store.handleStreamEnd(rev: rev, token: token)
+                await reportFailure(statusCode: http.statusCode, data: collected,
+                                    rev: rev, token: token, weakStore: weakStore)
+                await endStream(rev: rev, token: token, weakStore: weakStore)
                 return
             }
             let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             guard contentType.contains("text/event-stream") else {
-                await store.handleStreamEnd(rev: rev, token: token)
+                await endStream(rev: rev, token: token, weakStore: weakStore)
                 return
             }
             var parser = ChatSSEParser()
@@ -197,20 +243,39 @@ extension ChatStore {
                 if Task.isCancelled { return }
                 guard let byte = try await iterator.next() else { break }
                 guard let eventName = parser.feed(byte) else { continue }
+                guard let store = weakStore.base else { return }
                 let alive = await Self.handleStreamEvent(eventName, rev: rev, token: token, store: store)
                 if !alive { return }
             }
-            await store.handleStreamEnd(rev: rev, token: token)
+            await endStream(rev: rev, token: token, weakStore: weakStore)
         } catch is CancellationError {
             return
         } catch {
             if Task.isCancelled { return }
-            await store.handleStreamEnd(rev: rev, token: token)
+            await endStream(rev: rev, token: token, weakStore: weakStore)
         }
     }
 
-    /// 把非 2xx SSE 错误交给 APIClient 处理（保留 401 登出联动）
-    fileprivate func reportEventStreamFailure(statusCode: Int, data: Data) {
+    /// 流收尾辅助：store 还活着才调它的 handleStreamEnd（弱引用已释放即无事可做）
+    private nonisolated static func endStream(rev: Int, token: Int,
+                                              weakStore: WeakChatStoreReference) async {
+        guard let store = weakStore.base else { return }
+        await store.handleStreamEnd(rev: rev, token: token)
+    }
+
+    /// 非 2xx SSE 错误交给 APIClient 处理（保留 401 登出联动）；
+    /// 代数 / token / 取消三重守卫：旧账号残留的 SSE 401 不得把新账号登出
+    private nonisolated static func reportFailure(statusCode: Int, data: Data,
+                                                  rev: Int, token: Int,
+                                                  weakStore: WeakChatStoreReference) async {
+        guard let store = weakStore.base else { return }
+        await store.reportEventStreamFailure(statusCode: statusCode, data: data, rev: rev, token: token)
+    }
+
+    /// 把非 2xx SSE 错误交给 APIClient 处理（保留 401 登出联动）。
+    /// 401 可能来自换号前残留的旧流：代数 / token 不匹配或任务已被取消时直接丢弃
+    fileprivate func reportEventStreamFailure(statusCode: Int, data: Data, rev: Int, token: Int) {
+        guard rev == generation, streamToken == token, !Task.isCancelled else { return }
         _ = chat.eventStreamFailure(statusCode: statusCode, data: data)
     }
 
@@ -221,7 +286,11 @@ extension ChatStore {
         guard rev == store.generation, store.streamToken == token else { return false }
         switch event {
         case "chat.ready":
-            store.attempts = 0
+            // 记下流的起点：重连退避只在流稳定保持 ≥ 10 秒后才清零，
+            // ready 即清零会让「连上就断」的服务端抖动打出 1 秒间隔的重连风暴
+            if store.streamOpenedAt == nil {
+                store.streamOpenedAt = Date()
+            }
             store.setConnection(.connected)
             await store.synchronizeNow()
         case "chat.changed":
@@ -239,6 +308,13 @@ extension ChatStore {
         guard rev == generation, streamToken == token, active, !Task.isCancelled else { return }
         // 守卫通过即本收尾仍持有这条流：此刻无 await，streamTask 不会被并发替换
         streamTask = nil
+        // 流稳定保持超过 10 秒才算一次健康连接：清零重连退避；秒连秒断的流让 attempts 继续累加
+        if let openedAt = streamOpenedAt {
+            if Date().timeIntervalSince(openedAt) >= 10 {
+                attempts = 0
+            }
+            streamOpenedAt = nil
+        }
         setConnection(.offline)
         await synchronizeNow()
         guard rev == generation, streamToken == token, active, !Task.isCancelled else { return }

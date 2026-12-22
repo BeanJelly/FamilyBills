@@ -106,6 +106,9 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
                     })
                     .frame(width: 230, height: 180)
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    // 原图按 fill 填进定宽高后可能溢出：显式裁掉，并把点按区收回圆角矩形
+                    .clipped()
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(Theme.borderLight, lineWidth: 0.5)
@@ -210,6 +213,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
                     .contentShape(Rectangle())
                     .foregroundColor(isPrimarySurface ? Theme.onPrimary : Theme.primary)
             }
+            .accessibilityLabel("分享" + file.fileName)
         } else {
             Button {
                 downloadTask = Task { await download(file) }
@@ -230,11 +234,18 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         guard downloadingID == nil else { return }
         downloadingID = file.id
         downloadError = ""
-        defer { downloadingID = nil }
+        defer {
+            downloadingID = nil
+            // 任务结束就清句柄：onDisappear 的取消不再指向一个早已结束的任务
+            downloadTask = nil
+        }
         do {
             let downloadedFile = try await onDownload(file)
+            // 写临时目录是落盘动作：取消后不再写，半途文件也不残留
+            try Task.checkCancellation()
+            // 同秒下载两个 id 前 8 位相同的附件不会被按名覆盖：每次写盘都带唯一前缀
             let url = try await downloadedFile.writeToTempInBackground(
-                prefix: String(file.id.prefix(8)))
+                prefix: UUID().uuidString + "-" + String(file.id.prefix(8)))
             if Task.isCancelled {
                 // 弹层已关：刚落盘的文件立即清掉，不在临时目录残留
                 StorageProtection.removeTemporaryFile(url)
@@ -242,6 +253,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             }
             downloaded[file.id] = url
         } catch {
+            if Task.isCancelled { return }
             if (error as? APIError)?.isCancelled != true {
                 downloadError = APIError.message(error)
             }
@@ -257,17 +269,30 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         cache.totalCostLimit = 60 * 1024 * 1024
         return cache
     }()
+    /// 缓存代数：clear() 时 +1。加载途中发起的旧写入（登出 / 换服务器后才返回）不再污染新一轮缓存
+    private static var generation = 0
 
     static func image(_ key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
     }
 
-    static func store(_ image: UIImage, key: String) {
+    /// 当前代数：调用方在发起加载前记下，写回时经 store(_:key:expectedGeneration:) 校验
+    static var currentGeneration: Int { generation }
+
+    /// 带代数校验的写入：代数不一致即丢弃
+    static func store(_ image: UIImage, key: String, expectedGeneration: Int) {
+        guard expectedGeneration == generation else { return }
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 
+    /// 按 key 移除（草稿缩略图随移除 / 发送出缓存，不再驻留到内存告警）
+    static func evict(key: String) {
+        cache.removeObject(forKey: key as NSString)
+    }
+
     static func clear() {
+        generation += 1
         cache.removeAllObjects()
     }
 }
@@ -288,6 +313,11 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
     /// 登出 / 401 / 切换服务器时清空聊天缩略图内存缓存，防止私密照片驻留
     static func clearCache() {
         ChatThumbnailCache.clear()
+    }
+
+    /// 草稿缩略图出缓存（移除附件 / 发送时调用）：draft-<上传ID> 键不再驻留
+    static func evictDraftThumbnail(uploadID: String) {
+        ChatThumbnailCache.evict(key: "draft-" + uploadID)
     }
 
     private enum Stage {
@@ -337,6 +367,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
 
     private func load() async {
         let key = taskKey
+        let cacheGeneration = ChatThumbnailCache.currentGeneration
         // 命中缓存直接显示：滚动列表时同一张缩略图不再重复下载 + 解码
         if let cached = ChatThumbnailCache.image(key) {
             image = cached
@@ -349,11 +380,11 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             if let decoded = await Self.downsampledImageInBackground(
                 data, maxPixelSize: Self.fullImageMaxPixel) {
                 guard !Task.isCancelled else { return }
-                ChatThumbnailCache.store(decoded, key: key)
+                ChatThumbnailCache.store(decoded, key: key, expectedGeneration: cacheGeneration)
                 image = decoded
             } else if let decoded = await ImageCompression.decodeInBackground(data) {
                 guard !Task.isCancelled else { return }
-                ChatThumbnailCache.store(decoded, key: key)
+                ChatThumbnailCache.store(decoded, key: key, expectedGeneration: cacheGeneration)
                 image = decoded
             } else {
                 guard !Task.isCancelled else { return }
@@ -361,6 +392,8 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             }
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
+            // 视图已随弹层 / 滚动离开：失败占位与 onFailed 不再走
+            if Task.isCancelled { return }
             advanceStage()
         }
         if stage == .failed {
@@ -420,6 +453,7 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
 
     private func load() async {
         let key = "draft-" + uploadID
+        let cacheGeneration = ChatThumbnailCache.currentGeneration
         if let cached = ChatThumbnailCache.image(key) {
             image = cached
             return
@@ -427,8 +461,8 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
         image = nil
         guard let fileData else { return }
         guard let decoded = await ChatImageThumbnail.downsampledImageInBackground(
-            fileData, maxPixelSize: 128) else { return }
-        ChatThumbnailCache.store(decoded, key: key)
+            fileData, maxPixelSize: 128), !Task.isCancelled else { return }
+        ChatThumbnailCache.store(decoded, key: key, expectedGeneration: cacheGeneration)
         image = decoded
     }
 }
@@ -533,6 +567,10 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
                 onRetry()
             }
         }
+        // 整卡点按只对失败卡有动作：读屏也能听到文件名与当前状态
+        .accessibilityLabel(draft.fileName)
+        .accessibilityHint(draft.status == .failed ? "上传失败，点按重试" : statusText)
+        .accessibilityAddTraits(.isButton)
     }
 
     private var removeButton: some View {
@@ -575,12 +613,18 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
     /// 读取失败文案（Web 端 chat.error = '未能读取所选文件，请重新选择'）
     static let readFailure = "未能读取所选文件，请重新选择"
 
-    /// 相册图片批量读取；单张失败跳过，全部失败时回调 onError
+    /// 相册图片批量读取；单张失败跳过，全部失败时回调 onError。
+    /// 读出的每张先过两道上限：单张 ≤ 20MB、累计 ≤ 50MB——超过累计上限立即停读，
+    /// 不把整轮选择全部读进内存后才被 addAttachments 拒收
     static func loadPhotos(_ items: [PhotosPickerItem],
                            onError: (String) -> Void)
         async -> [(data: Data, fileName: String, mimeType: String)] {
         var files: [(data: Data, fileName: String, mimeType: String)] = []
         var failures = 0
+        var totalBytes = 0
+        var sawOversize = false
+        var sawBudgetExceeded = false
+        var sawReadFailure = false
         for item in items {
             let type = item.supportedContentTypes.first
             let mime = type?.preferredMIMEType ?? "image/jpeg"
@@ -588,16 +632,38 @@ typealias ChatAttachmentDownloader = (_ file: ChatAttachment) async throws -> Do
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else {
                     failures += 1
+                    sawReadFailure = true
                     continue
                 }
+                if data.isEmpty || data.count > ChatStore.maxAttachmentBytes {
+                    failures += 1
+                    sawOversize = true
+                    continue
+                }
+                if totalBytes + data.count > ChatStore.maxMessageAttachmentBytes {
+                    // 已经到 50MB 累计上限：这一张收下会超限，剩余的直接停读
+                    failures += 1
+                    sawBudgetExceeded = true
+                    break
+                }
+                totalBytes += data.count
                 let name = "photo-" + String(ChatStore.newRequestID().prefix(8)) + "." + ext
                 files.append((data: data, fileName: name, mimeType: mime))
             } catch {
                 failures += 1
+                sawReadFailure = true
             }
         }
-        if files.isEmpty && failures > 0 {
+        // 原因提示按「最具体的一条」给：尺寸 > 总量 > 读取失败
+        if sawOversize {
+            onError("单个附件须为 1 字节至 20 MB")
+        } else if sawBudgetExceeded {
+            onError("每条消息的附件总大小不能超过 50 MB")
+        } else if files.isEmpty && failures > 0 {
             onError(readFailure)
+        } else if failures > 0 {
+            // 部分读取失败但还有能用的：给一条不拦流程的提示
+            onError("部分照片未能读取，已跳过")
         }
         return files
     }

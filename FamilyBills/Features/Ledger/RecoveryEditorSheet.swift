@@ -19,6 +19,8 @@ final class RecoveryEditorModel {
     var formError = ""
     private(set) var submitting = false
     private(set) var acting = false
+    /// 结算（可退额度）加载失败的原因；非空且结算未就绪时不再按原支出全额兜底
+    private(set) var settlementError = ""
     var confirmDuplicate = false
     /// 待确认撤销 / 解除关联的退款
     var confirmCancel: RefundSummary?
@@ -35,8 +37,12 @@ final class RecoveryEditorModel {
 
     var limit: Decimal { settlement?.availableRefund ?? source.amount }
 
+    /// 保存 / 撤销 / 解除关联互斥：三者同时只允许一个在途
+    var isBusy: Bool { submitting || acting }
+
     var limitLabel: String {
         if settlementLoading { return "正在获取额度…" }
+        if settlement == nil { return "可退额度暂不可用" }
         return "本次最多可退 ¥" + Money.format(max(limit, 0))
     }
 
@@ -70,11 +76,14 @@ final class RecoveryEditorModel {
 
     @MainActor func loadSettlement(_ app: AppModel) async {
         settlementLoading = true
+        settlementError = ""
         defer { settlementLoading = false }
         do {
             settlement = try await app.services.settlement.settlement(entryID: source.id)
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
+            // 失败不再静默按原支出全额兜底：展示错误并拦住提交，用户可重试
+            settlementError = APIError.message(error)
             app.toast.error(APIError.message(error))
         }
     }
@@ -91,7 +100,7 @@ final class RecoveryEditorModel {
     // MARK: - 保存
 
     @MainActor func submit(_ app: AppModel, force: Bool) async {
-        guard !submitting else { return }
+        guard !isBusy else { return }
         formError = ""
         let trimmed = amount.trimmingCharacters(in: .whitespaces)
         let parsed = Money.parse(trimmed)
@@ -103,6 +112,19 @@ final class RecoveryEditorModel {
             formError = "金额最多两位小数"
             return
         }
+        // 额度必须来自结算视图：加载失败时不再按原支出全额兜底放行
+        guard let settlement else {
+            formError = settlementError.isEmpty ? "可退额度还没加载出来，请稍后再试" : settlementError
+            return
+        }
+        guard settlement.availableRefund > 0 else {
+            formError = "这笔支出已经没有可退额度了"
+            return
+        }
+        if (parsed ?? 0) > settlement.availableRefund {
+            formError = "退款金额不能超过可退额度 ¥" + Money.format(settlement.availableRefund)
+            return
+        }
         submitting = true
         defer { submitting = false }
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -110,7 +132,7 @@ final class RecoveryEditorModel {
             _ = try await app.services.settlement.createRefund(
                 sourceEntryID: source.id,
                 RefundRequest(
-                    sourceVersion: settlement?.sourceVersion ?? source.version,
+                    sourceVersion: settlement.sourceVersion,
                     amount: trimmed,
                     occurredOn: LedgerDate.string(from: occurredDate),
                     occurredTime: nil,
@@ -151,7 +173,7 @@ final class RecoveryEditorModel {
     // MARK: - 撤销 / 解除关联
 
     @MainActor func cancelRefund(_ app: AppModel, refund: RefundSummary) async {
-        guard !acting else { return }
+        guard !isBusy else { return }
         acting = true
         defer { acting = false }
         do {
@@ -172,7 +194,7 @@ final class RecoveryEditorModel {
     }
 
     @MainActor func unlinkRefund(_ app: AppModel, refund: RefundSummary) async {
-        guard !acting else { return }
+        guard !isBusy else { return }
         acting = true
         defer { acting = false }
         do {
@@ -349,6 +371,25 @@ final class RecoveryEditorModel {
 
     private var formSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !model.settlementError.isEmpty && model.settlement == nil {
+                // 可退额度加载失败：行内展示原因并给重试入口，不再按原支出全额放行
+                HStack(alignment: .center, spacing: 10) {
+                    Text(model.settlementError)
+                        .font(.footnote)
+                        .foregroundColor(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button("重试") {
+                        Task { await model.loadSettlement(app) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.primary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .disabled(model.settlementLoading || model.isBusy)
+                }
+            }
             AmountField("退款金额", text: $model.amount, placeholder: model.limitLabel)
             if !model.formError.isEmpty {
                 Text(model.formError)
@@ -393,7 +434,8 @@ final class RecoveryEditorModel {
         AsyncActionButton(
             title: model.submitting ? "正在保存…" : "保存退款",
             busy: model.submitting,
-            disabled: model.settlementLoading
+            // 撤销 / 解除关联进行中同样禁用：三者互斥
+            disabled: model.isBusy || model.settlementLoading
         ) {
             Task { await model.submit(app, force: false) }
         }
@@ -435,11 +477,12 @@ final class RecoveryEditorModel {
             }
             .buttonStyle(.plain)
             .font(.footnote.weight(.semibold))
-            // 撤销 / 解除关联是破坏性操作：用危险色而非品牌绿，44pt 热区好点准
+            // 撤销 / 解除关联是破坏性操作：用危险色而非品牌绿，44pt 热区好点准；
+            // 保存提交中同样禁用（isBusy 互斥）
             .foregroundColor(Theme.danger)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .disabled(model.acting)
+            .disabled(model.isBusy || model.settlementLoading)
         }
         .padding(.vertical, 2)
     }

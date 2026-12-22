@@ -384,7 +384,6 @@ final class EntryEditorModel {
         }
         // 分类列表变化会影响组合胶囊的「分类已删」过滤
         refreshTemplates()
-        formError = ""
     }
 
     @MainActor func loadAccounts(_ app: AppModel) async {
@@ -393,14 +392,18 @@ final class EntryEditorModel {
             accounts = loaded
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
-            formError = APIError.message(error)
+            // 账户列表拉取失败只在没有更重要的错误时展示：不能用一个次要错误覆盖保存报错
+            if formError.isEmpty {
+                formError = APIError.message(error)
+            }
         }
     }
 
     // MARK: - 表单填充与快照
 
-    /// 极速记账：按使用频次取该类型的默认分类（分类可能已被删，需存在性校验）
-    private func preferredCategory(_ target: EntryType) -> Int? {
+    /// 极速记账：按使用频次取该类型的默认分类（分类可能已被删，需存在性校验）。
+    /// internal：EntryEditorModel+Assist 的识别回填兜底也要用
+    func preferredCategory(_ target: EntryType) -> Int? {
         guard let preferred = app.quickEntry.topCategory(target),
               app.session.categories(of: target).contains(where: { $0.id == preferred }) else { return nil }
         return preferred

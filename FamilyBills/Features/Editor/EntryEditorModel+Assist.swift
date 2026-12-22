@@ -58,12 +58,12 @@ extension EntryEditorModel {
         templateRevision += 1
     }
 
-    /// 高频备注胶囊：追加到备注；重复点同一标签提示
+    /// 高频备注胶囊：追加到备注；重复点同一标签提示；结果与输入框同样截到 200 字
     func applyQuickTag(_ tag: String) {
         if note.isEmpty {
             note = tag
         } else if !note.contains(tag) {
-            note = note + " " + tag
+            note = String((note + " " + tag).prefix(200))
         } else {
             app.toast.show("备注里已经有「" + tag + "」了")
         }
@@ -71,10 +71,13 @@ extension EntryEditorModel {
 
     // MARK: - 截图识别
 
-    /// 启动可取消的截图识别任务（关闭弹层或切到转账时自动取消）
+    /// 启动可取消的截图识别任务（关闭弹层或切到转账时自动取消）。
+    /// isRecognizing 在这里同步置位：Task 启动前的空窗里连点两次，第二次直接被挡住，
+    /// 不会再出现「第一次请求刚起就被取消、第二次又被 defer 复位」把两笔识别都丢掉的竞态
     @MainActor func startRecognition(image: Data, app: AppModel) {
         guard !isRecognizing, !isSaving else { return }
         recognitionTask?.cancel()
+        isRecognizing = true
         recognitionTask = Task { [weak self] in
             guard let self else { return }
             await self.recognize(image: image, app: app)
@@ -123,12 +126,18 @@ extension EntryEditorModel {
         if let recognizedAmount = item.amount, !recognizedAmount.isEmpty {
             amount = recognizedAmount
         }
-        if let recognizedCategory = item.categoryId, recognizedCategory != 0 {
-            // 识别的分类可能已被删或属于另一类型：校验存在才回填，否则保留当前分类
-            let targetType: EntryType = item.type == .income ? .income : .expense
-            if app.session.categories(of: targetType).contains(where: { $0.id == recognizedCategory }) {
-                categoryID = recognizedCategory
-            }
+        // 识别的分类可能已被删或属于另一类型：校验存在才回填；识别没带（或带了但无效）且
+        // 当前分类不属于目标类型（含识别切换了收支类型）时，兜底到目标类型的首个分类，
+        // 否则表单会带着「支出分类 id + 收入类型」保存，被服务端拒收
+        let targetType: EntryType = item.type == .income ? .income : .expense
+        let targetCategories = app.session.categories(of: targetType)
+        if let recognizedCategory = item.categoryId, recognizedCategory != 0,
+           targetCategories.contains(where: { $0.id == recognizedCategory }) {
+            categoryID = recognizedCategory
+        } else if !targetCategories.contains(where: { $0.id == categoryID }) {
+            categoryID = preferredCategory(targetType)
+                ?? targetCategories.first?.id
+                ?? (targetType == .expense ? 1 : 101)
         }
         if let recognizedNote = item.note {
             note = recognizedNote

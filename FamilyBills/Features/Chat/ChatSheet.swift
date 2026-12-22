@@ -167,10 +167,17 @@ import UIKit
     }
 }
 
-/// 上下文菜单「分享」的产物：消息附件已落盘，就绪后弹系统分享（多个附件各给一个 ShareLink）
+/// 上下文菜单「分享」的产物：消息附件已落盘，就绪后弹系统分享（多个附件各给一个 ShareLink，
+/// 展示原始文件名而不是 UUID 前缀的临时文件名）
+private struct ChatShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+    let fileName: String
+}
+
 private struct ChatShareTarget: Identifiable {
     let id = UUID()
-    let urls: [URL]
+    let items: [ChatShareItem]
 }
 
 /// 滚动几何的观测值：贴底与否 + 容器高度。带上高度才能区分「用户滚离底部」和
@@ -196,6 +203,9 @@ private struct ChatScrollCloseness: Equatable {
     @State private var isNearBottom = true
     /// 左滑露出时刻的共享状态（读写只在行内最小子视图）
     @State private var timeReveal = ChatTimeRevealState()
+    /// 左滑拖动的实时宽度：@GestureState 持有，拖动被系统打断（来电 / 边缘手势）时自动归零，
+    /// 不再把「露出一半的时刻」卡在屏幕上；松手的弹簧回零仍走共享 state
+    @GestureState private var revealDrag: CGFloat = 0
 
     var body: some View {
         // 回执锚点与首条未读前驱：单趟 O(N) 无字典分配，行内只做 seq 相等判断
@@ -208,7 +218,9 @@ private struct ChatScrollCloseness: Equatable {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     loadOlderButton(proxy)
-                    if chat.messageRows.isEmpty && chat.pending.isEmpty {
+                    // 首次加载失败（还没拿到状态）时不再显示「从一句问候开始吧」的假空态
+                    if chat.messageRows.isEmpty && chat.pending.isEmpty
+                        && !(chat.state == nil && !chat.error.isEmpty) {
                         emptyStart
                     }
                     ForEach(chat.messageRows) { item in
@@ -221,8 +233,7 @@ private struct ChatScrollCloseness: Equatable {
                             isDelivered: mine && item.message.seq == receipts.delivered,
                             isFirstUnread: chat.firstUnread == item.message.seq,
                             timeReveal: timeReveal,
-                            groupedWithPrevious: item.isGroupedWithPrevious
-                                && item.message.seq != chat.firstUnread,
+                            liveRevealOffset: $revealDrag,
                             groupedWithNext: item.isGroupedWithNext && !breaksNext,
                             userId: chat.userId ?? 0,
                             loadContent: loadAttachmentContent,
@@ -392,14 +403,15 @@ private struct ChatScrollCloseness: Equatable {
         }
     }
 
-    /// 右下角圆形回底按钮：不在底部或还有未读时出现，有未读叠加角标胶囊
+    /// 右下角圆形回底按钮：不在底部或还有未读时出现，有未读叠加角标胶囊。
+    /// 未读目标（首条未读）在上方：箭头朝上；纯回底朝下
     @ViewBuilder
     private func jumpToLatestButton(_ proxy: ScrollViewProxy) -> some View {
         if !isNearBottom || chat.unread > 0 {
             Button {
                 jumpToLatest(proxy)
             } label: {
-                Image(systemName: "chevron.down")
+                Image(systemName: chat.unread > 0 ? "chevron.up" : "chevron.down")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
@@ -420,20 +432,26 @@ private struct ChatScrollCloseness: Equatable {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(chat.unread > 0 ? "查看未读消息" : "回到最新消息")
+            .accessibilityLabel(chat.unread > 0
+                ? "查看 " + String(chat.unread) + " 条未读消息"
+                : "回到最新消息")
         }
     }
 
     // MARK: - 手势
 
-    /// 左滑露出时刻：横向为主的拖动才接管；右拖时露出宽度平滑收回（而不是卡住不动），松手弹簧回零
+    /// 左滑露出时刻：横向为主的拖动才接管；实时宽度走 @GestureState（拖动被系统打断时
+    /// 自动归零，不再卡在半开状态），松手弹簧回零仍由共享 state 完成动画
     private var timeRevealGesture: some Gesture {
         DragGesture(minimumDistance: 12)
-            .onChanged { value in
+            .updating($revealDrag) { value, state, _ in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                timeReveal.offset = ChatTimeRevealState.clampedOffset(value.translation.width)
+                state = ChatTimeRevealState.clampedOffset(value.translation.width)
             }
-            .onEnded { _ in
+            .onEnded { value in
+                let final = ChatTimeRevealState.clampedOffset(value.translation.width)
+                guard final > 0 else { return }
+                timeReveal.offset = final
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                     timeReveal.offset = 0
                 }
@@ -477,38 +495,43 @@ private struct ChatScrollCloseness: Equatable {
     /// 长按菜单「分享」：把消息附件逐个下载落盘（写临时目录在后台），就绪后弹系统分享。
     /// isSharing 防重入：连续点两条消息的「分享」不会并发下载两份
     private func share(_ message: ChatMessage) async {
-        guard let files = message.attachments, !files.isEmpty, let user = chat.userId else { return }
-        guard shareTarget == nil, !isSharing else { return }
-        isSharing = true
+        // 收尾放最前面：早退（没附件 / 已有目标 / 取消）也要清掉 shareTask，
+        // 不然列表层的 guard shareTask == nil 会把后面的「分享」全部挡住
         defer {
             isSharing = false
             shareTask = nil
         }
-        var urls: [URL] = []
+        guard let files = message.attachments, !files.isEmpty, let user = chat.userId else { return }
+        guard shareTarget == nil, !isSharing else { return }
+        isSharing = true
+        var items: [ChatShareItem] = []
         for file in files {
             do {
                 let downloadedFile = try await app.services.chat.downloadAttachment(id: file.id, user: user)
+                // 写临时目录是落盘动作：取消后不再写
+                try Task.checkCancellation()
                 let url = try await downloadedFile.writeToTempInBackground(
-                    prefix: String(file.id.prefix(8)))
+                    prefix: UUID().uuidString + "-" + String(file.id.prefix(8)))
                 if Task.isCancelled {
                     StorageProtection.removeTemporaryFile(url)
-                    for item in urls {
-                        StorageProtection.removeTemporaryFile(item)
+                    for item in items {
+                        StorageProtection.removeTemporaryFile(item.url)
                     }
                     return
                 }
-                urls.append(url)
+                items.append(ChatShareItem(url: url, fileName: file.fileName))
             } catch {
-                for url in urls {
-                    StorageProtection.removeTemporaryFile(url)
+                for item in items {
+                    StorageProtection.removeTemporaryFile(item.url)
                 }
+                if Task.isCancelled { return }
                 if (error as? APIError)?.isCancelled != true {
                     chat.setLocalError(APIError.message(error))
                 }
                 return
             }
         }
-        shareTarget = ChatShareTarget(urls: urls)
+        shareTarget = ChatShareTarget(items: items)
     }
 
     private func shareSheet(_ target: ChatShareTarget) -> some View {
@@ -517,12 +540,12 @@ private struct ChatScrollCloseness: Equatable {
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(Theme.textHeading)
             VStack(spacing: 8) {
-                ForEach(target.urls, id: \.self) { url in
-                    ShareLink(item: url) {
+                ForEach(target.items) { item in
+                    ShareLink(item: item.url) {
                         HStack(spacing: 8) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 13))
-                            Text(url.lastPathComponent)
+                            Text(item.fileName)
                                 .font(.footnote)
                                 .lineLimit(1)
                         }
@@ -539,8 +562,8 @@ private struct ChatScrollCloseness: Equatable {
         .background(Theme.pageBackground)
         .presentationDetents([.medium])
         .onDisappear {
-            for url in target.urls {
-                StorageProtection.removeTemporaryFile(url)
+            for item in target.items {
+                StorageProtection.removeTemporaryFile(item.url)
             }
         }
     }
@@ -576,14 +599,15 @@ private struct ChatScrollCloseness: Equatable {
         }
     }
 
-    /// 继续阅读新消息：从阅读位置继续，而不是跳过长未读批次的末尾
+    /// 继续阅读新消息：从阅读位置继续，而不是跳过长未读批次的末尾。
+    /// 是否追底交给滚动几何判定（用户真的滚到底才 followingLatest = true），
+    /// 不在这里强行置真——停在历史位置拉新时会把自动追底误打开
     private func loadNewer(_ proxy: ScrollViewProxy) async {
         let anchor = chat.messages.last?.seq
         await chat.loadNewer()
         if let anchor {
             proxy.scrollTo(anchor, anchor: .bottom)
         }
-        chat.followingLatest = true
     }
 
     /// 回底按钮：有未读先跳首条未读（不在窗口内则重新定位窗口），否则拉新 / 贴底
@@ -615,6 +639,8 @@ private struct ChatScrollCloseness: Equatable {
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
+    /// 在途的附件读取任务（相册 / 文件二选一在跑）：面板消失时取消，半途读出的附件不再入队
+    @State private var importTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var chat = chat
@@ -659,12 +685,15 @@ private struct ChatScrollCloseness: Equatable {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems,
-                      maxSelectionCount: 5, matching: .images)
+                      maxSelectionCount: max(1, 5 - chat.attachmentDrafts.count), matching: .images)
         .onChange(of: photoItems) { _, items in
             handlePhotosChange(items)
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
             handleFileImport(result)
+        }
+        .onDisappear {
+            importTask?.cancel()
         }
     }
 
@@ -685,7 +714,11 @@ private struct ChatScrollCloseness: Equatable {
             }
             .disabled(!canPickAttachments)
             Button {
-                chat.draft = "/本月"
+                if chat.draft.isEmpty {
+                    chat.draft = "/本月"
+                } else {
+                    chat.setLocalError("输入框还有未发送的内容，请先发送或清空后再用快捷指令")
+                }
             } label: {
                 Label("查询本月账单（/本月）", systemImage: "ellipsis.bubble")
             }
@@ -764,11 +797,12 @@ private struct ChatScrollCloseness: Equatable {
     private func handlePhotosChange(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         photoItems = []
-        Task {
+        importTask?.cancel()
+        importTask = Task {
             let files = await ChatAttachmentImport.loadPhotos(items) { message in
                 chat.setLocalError(message)
             }
-            guard !files.isEmpty else { return }
+            guard !Task.isCancelled, !files.isEmpty else { return }
             await chat.addAttachments(files: files)
         }
     }
@@ -776,11 +810,12 @@ private struct ChatScrollCloseness: Equatable {
     private func handleFileImport(_ result: Result<URL, any Error>) {
         switch result {
         case .success(let url):
-            Task {
+            importTask?.cancel()
+            importTask = Task {
                 let files = await ChatAttachmentImport.importFile(url) { message in
                     chat.setLocalError(message)
                 }
-                guard !files.isEmpty else { return }
+                guard !Task.isCancelled, !files.isEmpty else { return }
                 await chat.addAttachments(files: files)
             }
         case .failure:

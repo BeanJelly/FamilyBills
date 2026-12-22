@@ -88,8 +88,15 @@ extension EntryEditorModel {
             version: editing?.version,
             requestId: editing == nil ? requestId : nil
         )
-        // 离线入队要提交完全相同的原始请求体；编码是确定性的，这里提前备好
-        let bodyData = try? app.api.encode(input)
+        // 离线入队要提交完全相同的原始请求体；编码是确定性的，这里提前备好（失败直接报错，不再 try? 吞掉）
+        let bodyData: Data
+        do {
+            bodyData = try app.api.encode(input)
+        } catch {
+            errorTick += 1
+            formError = APIError.message(error)
+            return
+        }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -252,8 +259,9 @@ extension EntryEditorModel {
                     familyId: scope?.familyId ?? 0
                 ))
                 // 离线入队同样消费票据存档与报销标记——否则它们会挂到联网后的下一笔无关账目上。
-                // 含识别票据时合并为单条提示，避免后续成功 Toast 顶掉「需手动补传」提醒
+                // 两者都拿不回来：合并为单条提示，避免后续成功 Toast 顶掉「需手动补传 / 重新标记」提醒
                 let hadRecognizedImage = recognizedImage != nil
+                let hadMark = markAfterSave != nil
                 if hadRecognizedImage {
                     clearRecognizedImage()
                 }
@@ -267,8 +275,12 @@ extension EntryEditorModel {
                     focusTick += 1
                 }
                 app.editor.isDirty = false
-                if hadRecognizedImage {
+                if hadRecognizedImage && hadMark {
+                    app.toast.show("已暂存；票据图与保存后标记不随离线队列同步，请联网后补传并重新标记", style: .warning, duration: 4)
+                } else if hadRecognizedImage {
                     app.toast.show("已暂存；票据图无法随离线队列同步，请联网后手动补传", style: .warning, duration: 4)
+                } else if hadMark {
+                    app.toast.show("已暂存；「保存后标记」不会随离线队列同步，请联网后重新标记", style: .warning, duration: 4)
                 } else {
                     app.toast.success("已暂存，联网后自动同步")
                 }
