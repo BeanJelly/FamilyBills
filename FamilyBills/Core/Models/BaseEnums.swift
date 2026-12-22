@@ -46,8 +46,10 @@ enum BusinessKind: String, Hashable, Sendable {
 
 extension BusinessKind: Codable {
     init(from decoder: Decoder) throws {
-        let raw = try? decoder.singleValueContainer().decode(String.self)
-        self = raw.flatMap(BusinessKind.init(rawValue:)) ?? .normal
+        // 值必须是字符串：类型不对（数字 / 别的结构）要如实抛错，不能吞掉后整条记录装作 NORMAL；
+        // 未知字符串才宽容映射（服务端未来新增取值时不至于整页解码失败）
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = BusinessKind(rawValue: raw) ?? .normal
     }
 
     func encode(to encoder: Encoder) throws {

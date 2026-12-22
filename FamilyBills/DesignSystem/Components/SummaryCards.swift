@@ -69,7 +69,8 @@ import SwiftUI
     }
 
     private var balanceIsNegative: Bool {
-        (totals?.balance ?? 0) < 0
+        // 以「舍入到分」为准：-0.004 舍入成 0.00 后不得再挂负号（显示成 −¥0.00）
+        (totals?.balance ?? 0).rounded(toPlaces: 2) < 0
     }
 
     // MARK: - 下层：收入 / 结余（等宽两列，加载占位与大金额下都稳定对齐）
@@ -130,11 +131,13 @@ import SwiftUI
         if budget > 0 {
             // pct / over / warn 只算一次：pct 里的 Decimal 除法原来每次取值都会重算
             let currentPct = pct
-            // 可用 ≤ 0（结转大幅为负吃掉预算）时 pct 恒为 0：只要 remaining < 0 就按超支处理，
-            // 进度条画满（没花钱画 0），文案走「超支」，不再出现「剩余 ¥-xx」+ 灰条 0% 的矛盾展示
+            // 超支以「剩余 < 0」为准（可用 ≤ 0 且结转大幅为负吃掉预算时 pct 恒为 0，一并处理）：
+            // 恰好花满（remaining == 0）不算超支，走「已用完」；旧口径 currentPct >= 100
+            // 会把花满 100% 显示成「超支 ¥0.00」
             let overspentByNegativeCarry = available <= 0 && remaining < 0
-            let over = overspentByNegativeCarry || currentPct >= 100
-            let warn = !over && currentPct >= 80
+            let over = overspentByNegativeCarry || remaining < 0
+            let usedUp = !over && remaining == 0
+            let warn = !over && (currentPct >= 80 || usedUp)
             let barProgress = overspentByNegativeCarry ? (spent > 0 ? 1 : 0) : currentPct / 100
             let privacyOn = app.settings.privacyOn
             VStack(alignment: .leading, spacing: 8) {
@@ -147,7 +150,7 @@ import SwiftUI
                                 .font(.caption.weight(.medium))
                                 .foregroundColor(Theme.textMuted)
                             Spacer(minLength: 12)
-                            Text(statusText(over: over))
+                            Text(statusText(over: over, usedUp: usedUp))
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundColor(statusColor(over: over, warn: warn, privacyOn: privacyOn))
@@ -190,9 +193,12 @@ import SwiftUI
 
     // MARK: - 第一行：标签 + 剩余 / 超支 + 展开箭头（进度条独占第二行整宽）
 
-    private func statusText(over: Bool) -> String {
+    private func statusText(over: Bool, usedUp: Bool) -> String {
         if over {
             return "超支 ¥" + Money.format(remaining.absolute)
+        }
+        if usedUp {
+            return "已用完（剩余 ¥" + Money.format(remaining) + "）"
         }
         return "剩余 ¥" + Money.format(remaining)
     }

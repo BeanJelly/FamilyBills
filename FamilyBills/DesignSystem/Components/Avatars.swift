@@ -34,6 +34,8 @@ import SwiftUI
     }
 
     private var label: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知成员" : name
+        // 与首字同口径用去空白后的名字：纯空白名朗读成「未知成员」，不再读一串空白
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知成员" : trimmed
     }
 }

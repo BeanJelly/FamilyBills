@@ -227,7 +227,7 @@ struct RestoreResult: Codable, Hashable, Sendable {
     let currentVersion: Int
 }
 
-struct RecognizedItem: Codable, Hashable, Sendable, Identifiable {
+struct RecognizedItem: Codable, Sendable, Identifiable, Hashable {
     /// 客户端生成的列表标识（不参与编解码）：同一张票据可能出现完全相同的两行（同日同额同备注），
     /// 用字段拼 id 会在 RecognizedItemsSheet 里碰撞导致选择串行
     let id = UUID()
@@ -247,6 +247,30 @@ struct RecognizedItem: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case type, amount, categoryId, categoryName, note, paymentMethod
         case accountId, accountName, occurredOn, occurredTime, discountAmount
+    }
+
+    /// 相等 / 哈希只看内容字段，不含随机 id：同一份识别结果两次解码（离线缓存比对等）
+    /// 必须判等成立。id 仍由 Identifiable 供 SwiftUI 逐行身份（相同内容两行的选择互不串行）
+    static func == (lhs: RecognizedItem, rhs: RecognizedItem) -> Bool {
+        lhs.type == rhs.type && lhs.amount == rhs.amount && lhs.categoryId == rhs.categoryId
+            && lhs.categoryName == rhs.categoryName && lhs.note == rhs.note
+            && lhs.paymentMethod == rhs.paymentMethod && lhs.accountId == rhs.accountId
+            && lhs.accountName == rhs.accountName && lhs.occurredOn == rhs.occurredOn
+            && lhs.occurredTime == rhs.occurredTime && lhs.discountAmount == rhs.discountAmount
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(type)
+        hasher.combine(amount)
+        hasher.combine(categoryId)
+        hasher.combine(categoryName)
+        hasher.combine(note)
+        hasher.combine(paymentMethod)
+        hasher.combine(accountId)
+        hasher.combine(accountName)
+        hasher.combine(occurredOn)
+        hasher.combine(occurredTime)
+        hasher.combine(discountAmount)
     }
 }
 

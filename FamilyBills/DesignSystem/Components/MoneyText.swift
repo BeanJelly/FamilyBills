@@ -68,7 +68,9 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
     var body: some View {
         Group {
             if let displayed {
-                Text(Money.format(displayed))
+                // 负值用 U+2212「−」（与 Money.signed 同口径），不再出现 ASCII 连字符 "-1,234.56"；
+                // 正负以舍入到分为准：-0.004 舍成 0.00 后不带负号
+                Text(displayText)
                     .contentTransition(.numericText())
             } else {
                 Text("—")
@@ -87,5 +89,13 @@ enum MoneySign: Hashable, Sendable { case none, expense, income }
                 }
             }
         }
+    }
+
+    private var displayText: String {
+        guard let displayed else { return "—" }
+        if displayed.rounded(toPlaces: 2) < 0 {
+            return "−" + Money.format(-displayed)
+        }
+        return Money.format(displayed)
     }
 }

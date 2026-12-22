@@ -109,7 +109,12 @@ enum CSVImportParser {
         var skipped = 0
         for index in (headerIndex + 1)..<records.count {
             let cells = records[index]
-            if cells.count < 3 { continue }
+            // 列数不足（< 3）的行没法找出「方向 / 金额 / 日期」三要素：计入 skipped，
+            // 不再静默丢掉（导入确认页的「跳过 N 行」要与实际一致）
+            if cells.count < 3 {
+                skipped += 1
+                continue
+            }
             let parsed: ParsedRow?
             switch format {
             case .ledger: parsed = parseLedgerRow(cells, columns)
@@ -153,131 +158,138 @@ enum CSVImportParser {
 
     // MARK: - CSV 单元格切分
 
-    /// RFC 4180 状态机单遍扫描整份文本：正确处理引号内换行与 `""` 转义，跳过全空白记录
+    /// RFC 4180 状态机单遍扫描整份文本：直接在 unicodeScalars 上走（20 MB 文件不再整份复制成
+    /// 字符数组，也不做两次全串替换，峰值内存省掉 ~300 MB），行内就地处理 \r\n / \r / \n 三种换行，
+    /// 正确处理引号内换行与 `""` 转义，跳过全空白记录。
+    /// 引号只认「单元格开头（可含水平空白前缀）」的：Excel 写法 `a, "b"` 的空格前缀剥掉进入引号模式，
+    /// 13"笔记本 这种未配对引号按普通字符处理；引号字段的内容不做 trim（保留原始空白）；
+    /// 引号未闭合到 EOF 也不会崩：已收集内容按普通单元格收尾
     static func splitCsvRecords(_ text: String) -> [[String]] {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
         var records: [[String]] = []
         var currentRow: [String] = []
         var currentCell = ""
+        /// 本单元格来自引号字段：内容原样保留，不 trim
+        var cellWasQuoted = false
         var quoted = false
         var hasContentInRow = false
-        let characters = Array(normalized)
-        var index = 0
-        while index < characters.count {
-            let character = characters[index]
-            if quoted {
-                if character == "\"" {
-                    if index + 1 < characters.count, characters[index + 1] == "\"" {
-                        currentCell.append("\"")
-                        index += 1
-                    } else {
-                        quoted = false
-                    }
-                } else {
-                    currentCell.append(character)
-                }
-            } else if character == "\"" {
-                // 只有单元格开头（无已有内容）的引号才算引用开始；
-                // 13"笔记本 这种未配对引号按普通字符处理，不会把后面整行吞进「引号内」
-                if currentCell.isEmpty {
-                    quoted = true
-                    hasContentInRow = true
-                } else {
-                    currentCell.append(character)
-                    hasContentInRow = true
-                }
-            } else if character == "," {
-                currentRow.append(currentCell.trimmingCharacters(in: .whitespacesAndNewlines))
-                currentCell = ""
-                hasContentInRow = true
-            } else if character == "\n" {
-                let trimmedCell = currentCell.trimmingCharacters(in: .whitespacesAndNewlines)
-                if hasContentInRow || !trimmedCell.isEmpty {
-                    currentRow.append(trimmedCell)
-                    if currentRow.contains(where: { !$0.isEmpty }) {
-                        records.append(currentRow)
-                    }
-                }
-                currentRow = []
-                currentCell = ""
-                hasContentInRow = false
-            } else {
-                currentCell.append(character)
-                if !character.isWhitespace {
-                    hasContentInRow = true
-                }
-            }
-            index += 1
-        }
-        let trailingCell = currentCell.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hasContentInRow || !trailingCell.isEmpty {
-            currentRow.append(trailingCell)
-            if currentRow.contains(where: { !$0.isEmpty }) {
-                records.append(currentRow)
-            }
-        }
-        return records
-    }
 
-    /// 引号转义的 CSV 单行切分（"a,""b,c"",d" → ["a", "b,c", "d"]）
-    static func splitCsvLine(_ line: String) -> [String] {
-        var cells: [String] = []
-        var current = ""
-        var quoted = false
-        let characters = Array(line)
-        var index = 0
-        while index < characters.count {
-            let character = characters[index]
+        func appendCell() {
+            if cellWasQuoted {
+                currentRow.append(currentCell)
+            } else {
+                currentRow.append(currentCell.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            currentCell = ""
+            cellWasQuoted = false
+        }
+
+        func endRow() {
+            if hasContentInRow || !currentCell.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appendCell()
+                if currentRow.contains(where: { !$0.isEmpty }) {
+                    records.append(currentRow)
+                }
+            }
+            currentRow = []
+            currentCell = ""
+            cellWasQuoted = false
+            hasContentInRow = false
+        }
+
+        let scalars = text.unicodeScalars
+        let endIndex = scalars.endIndex
+        var index = scalars.startIndex
+        while index < endIndex {
+            let scalar = scalars[index]
+            let next = scalars.index(after: index)
             if quoted {
-                if character == "\"" {
-                    if index + 1 < characters.count, characters[index + 1] == "\"" {
-                        current.append("\"")
-                        index += 1
+                if scalar == "\"" {
+                    if next < endIndex, scalars[next] == "\"" {
+                        // "" 转义出一个引号
+                        currentCell.unicodeScalars.append("\"")
+                        hasContentInRow = true
+                        index = scalars.index(after: next)
                     } else {
                         quoted = false
+                        index = next
                     }
                 } else {
-                    current.append(character)
+                    currentCell.unicodeScalars.append(scalar)
+                    hasContentInRow = true
+                    index = next
                 }
-            } else if character == "\"" {
-                quoted = true
-            } else if character == "," {
-                cells.append(current)
-                current = ""
-            } else {
-                current.append(character)
+                continue
             }
-            index += 1
+            switch scalar {
+            case "\"":
+                // 单元格开头（仅空白前缀）的引号才算引用开始
+                if currentCell.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    currentCell = ""
+                    quoted = true
+                    cellWasQuoted = true
+                    hasContentInRow = true
+                } else {
+                    currentCell.unicodeScalars.append(scalar)
+                    hasContentInRow = true
+                }
+                index = next
+            case ",":
+                appendCell()
+                hasContentInRow = true
+                index = next
+            case "\r":
+                endRow()
+                // \r\n 归并为一次换行：紧跟的 \n 不再触发第二次 endRow
+                if next < endIndex, scalars[next] == "\n" {
+                    index = scalars.index(after: next)
+                } else {
+                    index = next
+                }
+            case "\n":
+                endRow()
+                index = next
+            default:
+                currentCell.unicodeScalars.append(scalar)
+                if !scalar.properties.isWhitespace {
+                    hasContentInRow = true
+                }
+                index = next
+            }
         }
-        cells.append(current)
-        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
+        // EOF（含引号未闭合）：已收集内容按普通单元格收尾
+        endRow()
+        return records
     }
 
     // MARK: - 金额清洗
 
-    /// 去 ¥/￥/千分位/空白后校验 ^[+-]?\d+(\.\d{1,2})?$，去掉前导 +
+    /// 去 ¥/￥/千分位/空白后校验 ^[+-]?[0-9]+(\.[0-9]{1,2})?$，去掉前导 +
+    /// （只用 [0-9]：\d 在 ICU 里匹配全角数字，Decimal(string:) 却不认它们）
     static func cleanAmount(_ raw: String) -> String? {
         var value = raw
         for symbol in ["¥", "￥", ",", "，"] {
             value = value.replacingOccurrences(of: symbol, with: "")
         }
         value = value.filter { !$0.isWhitespace && !$0.isNewline }
-        guard value.range(of: "^[+-]?\\d+(\\.\\d{1,2})?$", options: .regularExpression) != nil else { return nil }
+        guard value.range(of: "^[+-]?[0-9]+(\\.[0-9]{1,2})?$", options: .regularExpression) != nil else { return nil }
         if value.hasPrefix("+") { value = String(value.dropFirst()) }
         return value
     }
 
     // MARK: - 格式识别
 
+    /// 按归一化后的列名精确匹配（findColumn 会剥「（元）」后缀、忽略空白）：
+    /// 不再用 joined.contains 做子串匹配——「退款金额」「记账日期」这类含关键词的列会被误判成别家格式
     static func detectFormat(_ header: [String]) -> ImportFormat {
-        let joined = header.joined(separator: ",")
-        if joined.contains("账目ID") && joined.contains("发生日期") && joined.contains("录入人") { return .ledger }
-        if joined.contains("交易时间") && (joined.contains("交易类型") || joined.contains("当前状态")) { return .wechat }
-        if joined.contains("交易创建时间") || (joined.contains("金额") && joined.contains("交易分类")) { return .alipay }
+        if findColumn(header, "账目ID") >= 0, findColumn(header, "发生日期") >= 0,
+           findColumn(header, "录入人") >= 0 { return .ledger }
+        if findColumn(header, "交易时间") >= 0,
+           findColumn(header, "交易类型") >= 0 || findColumn(header, "当前状态") >= 0 { return .wechat }
+        if findColumn(header, "交易创建时间") >= 0
+            || (findColumn(header, "金额") >= 0 && findColumn(header, "交易分类") >= 0) { return .alipay }
         // 随手记 / 钱迹等记账软件通用导出：日期/类型/分类/金额/账户 列名特征（支付宝已在前序分支拦截）
-        if joined.contains("日期") && joined.contains("类型") && joined.contains("分类")
-            && joined.contains("金额") && joined.contains("账户") { return .generic }
+        if findColumn(header, "日期") >= 0, findColumn(header, "类型") >= 0, findColumn(header, "分类") >= 0,
+           findColumn(header, "金额") >= 0, findColumn(header, "账户") >= 0 { return .generic }
         return .unknown
     }
 
@@ -406,6 +418,37 @@ enum CSVImportParser {
         return value.isEmpty ? nil : value
     }
 
+    /// 全部字符是 ASCII 数字（0…9）时返回对应整数；空串 / "+12" / 全角数字等返回 nil
+    ///（Int(string:) 会吃掉前导 + 与全角数字，CSV 的日期 / 时刻列都是异常输入，必须拦下）
+    private static func asciiNumber(_ text: String) -> Int? {
+        guard !text.isEmpty else { return nil }
+        var number = 0
+        for byte in text.utf8 {
+            guard byte >= 48, byte <= 57 else { return nil }
+            number = number * 10 + Int(byte - 48)
+        }
+        return number
+    }
+
+    private static func twoDigits(_ number: Int) -> String {
+        number >= 10 ? String(number) : "0" + String(number)
+    }
+
+    /// "HH:mm[:ss]" 校验并标准化（ASCII 数字，时分秒范围合法，不足两位补零）；非法写法返回 nil
+    static func normalizeTime(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3,
+              let hour = asciiNumber(String(parts[0])), hour >= 0, hour <= 23,
+              let minute = asciiNumber(String(parts[1])), minute >= 0, minute <= 59 else { return nil }
+        if parts.count == 3 {
+            guard let second = asciiNumber(String(parts[2])), second >= 0, second <= 59 else { return nil }
+            return twoDigits(hour) + ":" + twoDigits(minute) + ":" + twoDigits(second)
+        }
+        return twoDigits(hour) + ":" + twoDigits(minute)
+    }
+
     /// "yyyy/M/d" / "yyyy-M-d" → 标准化补零 "yyyy-MM-dd"（兼容微信/支付宝/Excel 导出）
     static func normalizeDate(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -414,17 +457,15 @@ enum CSVImportParser {
         let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
               parts[0].count == 4,
-              let year = Int(parts[0]),
-              let month = Int(parts[1]),
-              let day = Int(parts[2]),
+              let year = asciiNumber(String(parts[0])),
+              let month = asciiNumber(String(parts[1])),
+              let day = asciiNumber(String(parts[2])),
               year >= 1900, year <= 9999,
               month >= 1, month <= 12,
               day >= 1, day <= 31 else {
             return trimmed
         }
-        let monthText = month < 10 ? "0" + String(month) : String(month)
-        let dayText = day < 10 ? "0" + String(day) : String(day)
-        return String(year) + "-" + monthText + "-" + dayText
+        return String(year) + "-" + twoDigits(month) + "-" + twoDigits(day)
     }
 
     /// "yyyy/M/d HH:mm" → 日期部分标准化补零（微信/支付宝用 / 分隔）
@@ -468,7 +509,7 @@ enum CSVImportParser {
             type: type,
             amount: cleanAmount(cell(cells, columns.amount)) ?? "0",
             occurredOn: cell(cells, columns.occurredOn),
-            occurredTime: prefix(cell(cells, columns.occurredTime), 8),
+            occurredTime: normalizeTime(cell(cells, columns.occurredTime)),
             note: cell(cells, columns.note),
             categoryName: optionalCell(cells, columns.category),
             accountName: optionalCell(cells, columns.account),
@@ -498,7 +539,7 @@ enum CSVImportParser {
             type: type,
             amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
-            occurredTime: time,
+            occurredTime: time.flatMap { normalizeTime($0) },
             note: joinNotes(cell(cells, columns.counterpart), cell(cells, columns.goods)),
             categoryName: nil,
             accountName: optionalCell(cells, columns.account),
@@ -527,7 +568,7 @@ enum CSVImportParser {
             type: type,
             amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
-            occurredTime: time,
+            occurredTime: time.flatMap { normalizeTime($0) },
             note: joinNotes(cell(cells, columns.counterpart), cell(cells, columns.goods)),
             categoryName: nil,
             accountName: optionalCell(cells, columns.account),
@@ -559,7 +600,7 @@ enum CSVImportParser {
             type: type,
             amount: positiveAmount(cell(cells, columns.amount)),
             occurredOn: slashToDate(date),
-            occurredTime: time,
+            occurredTime: time.flatMap { normalizeTime($0) },
             note: cell(cells, columns.note),
             categoryName: optionalCell(cells, columns.category),
             accountName: optionalCell(cells, columns.account),
@@ -568,9 +609,4 @@ enum CSVImportParser {
     }
 
     // MARK: - 小工具
-
-    private static func prefix(_ value: String, _ count: Int) -> String? {
-        guard !value.isEmpty else { return nil }
-        return String(value.prefix(count))
-    }
 }

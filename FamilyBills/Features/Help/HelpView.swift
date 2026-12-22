@@ -106,7 +106,7 @@ import SwiftUI
     private var whereCard: some View {
         PanelCard(title: "功能在哪里", systemImage: "map", content: {
                 VStack(alignment: .leading, spacing: 9) {
-                    bulletRow(Text("待收回（报销、垫付结算）和回收站：「我的」页底部。"))
+                    bulletRow(Text("待收回（报销、垫付结算）和回收站：「我的 → 通用」。"))
                     bulletRow(Text("分类 / 预算 / 周期账单 / 资金账户：「我的 → 记账设置」。"))
                     bulletRow(Text("找某一笔：账单页顶部搜索框直接搜备注；筛选按类型、分类、成员、日期。"))
                 }
@@ -129,9 +129,9 @@ import SwiftUI
     private var shortcutCard: some View {
         PanelCard(title: "iOS 快捷指令：拍照自动记账", systemImage: "bolt.circle", content: {
                 VStack(alignment: .leading, spacing: 9) {
-                    stepRow(1, Text("\(heading("生成 Token"))：到「我的 → 账号与安全」生成一个 API Token。"))
+                    stepRow(1, Text("\(heading("生成 API 令牌"))：到「我的 → 账号与安全」生成一个 API 令牌。"))
                     stepRow(2, Text("\(heading("配置快捷指令"))：在 iPhone 的「快捷指令」App 里配置拍照识别。"))
-                    stepRow(3, Text("\(heading("拍照记账"))：拍下小票即可自动入账，不用打开 App。"))
+                    stepRow(3, Text("\(heading("拍照记账"))：拍下小票自动识别金额与分类，确认无误后入账。"))
                     tipText(Text("识别结果会先给你确认再入账，不会静默记账。"))
                 }
         })
@@ -143,8 +143,8 @@ import SwiftUI
         PanelCard(title: "月度对账单：月底把账对清", systemImage: "doc.text", content: {
                 VStack(alignment: .leading, spacing: 9) {
                     bodyText(Text("翻到账单页的上一个自然月，会出现「生成对账单」入口。对账单是当月账目的\(heading("快照"))：净支出、分类 TOP5、两人各自的收支、还挂着的待收回，一目了然。"))
-                    bodyText(Text("两人各自点「确认无误」，全部确认后该月标记「已对清」；发现漏记点「重新对账」，快照按最新账目更新；有争议的账点「有疑问」写一句话，对方手机会收到提醒。"))
-                    tipText(Text("每月 1 日自动生成上月的对账单并推送；年度报告页能看到全年 12 个月的对账状态。"))
+                    bodyText(Text("两人各自点「确认无误」，全部确认后该月标记「已对清」；发现漏记点「重新对账」，快照按最新账目更新；有争议的账点「有疑问」写一句话，说明会留在双方的聊天记录里，对方打开 App 就能看到。"))
+                    tipText(Text("每月 1 日自动生成上月的对账单；年度报告页能看到全年 12 个月的对账状态。"))
                 }
         })
     }

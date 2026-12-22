@@ -88,7 +88,9 @@ import SwiftUI
     }
 
     var body: some View {
-        let clamped = min(max(progress, 0), 1)
+        // NaN / ±Inf（上游除零、溢出产生）直接钳制会原样穿透（min(max(.nan, 0), 1) 还是 .nan，
+        // Int(.nan) 会崩溃）：非有限值一律按 0 画空条
+        let clamped = progress.isFinite ? min(max(progress, 0), 1) : 0
         ZStack(alignment: .leading) {
             Capsule()
                 .fill(Theme.borderLight)

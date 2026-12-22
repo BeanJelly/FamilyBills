@@ -90,17 +90,23 @@ enum StorageProtection {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// 启动时清理 temporaryDirectory 中可能因闪退/强杀残留的导出、备份与分享临时文件
+    /// 启动时清理 temporaryDirectory 中可能因闪退/强杀残留的导出、备份与分享临时文件。
+    /// 只清超过 1 小时的普通文件：刚生成还没分享完的文件不能启动秒删（分享面板正开着会失效）
     static func cleanupTemporaryArtifactsInBackground() async {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory
         guard let urls = try? fm.contentsOfDirectory(
             at: tempDir,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return }
         let cleanableExtensions: Set<String> = ["json", "csv", "xlsx", "png", "jpg", "jpeg", "heic", "pdf", "bin"]
+        let oneHourAgo = Date().addingTimeInterval(-3_600)
         for file in urls {
+            // 目录 / 符号链接目标异常（isRegularFile 取不到）一律跳过：只删普通文件
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true else { continue }
+            if let modified = values.contentModificationDate, modified > oneHourAgo { continue }
             let ext = file.pathExtension.lowercased()
             let name = file.lastPathComponent.lowercased()
             if cleanableExtensions.contains(ext) || name.hasPrefix("report-") || name.hasPrefix("backup") {

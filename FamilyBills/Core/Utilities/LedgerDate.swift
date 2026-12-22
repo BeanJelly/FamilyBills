@@ -22,9 +22,19 @@ enum LedgerDate {
         return gregorian
     }()
 
-    /// "2026/11/16 09:12:33" 样式（zh_CN），静态持有避免每次调用重建 FormatStyle
+    /// 设备本地时区的公历日历（clockTime / timestamp 用）：Calendar.current 可能随地区设置
+    /// 变成佛历 / 伊斯兰历，年份分量会差几十年，这里显式钉死公历
+    private static let localCalendar: Calendar = {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = .current
+        return gregorian
+    }()
+
+    /// "2026/11/16 09:12:33" 样式（zh_CN 公历），静态持有避免每次调用重建 FormatStyle；
+    /// 日历同样钉死公历：设备地区是佛历 / 伊斯兰历时 zh_CN locale 的默认日历也会跟着走
     private static let timestampStyle = Date.FormatStyle(date: .abbreviated, time: .standard,
                                                          locale: Locale(identifier: "zh_CN"))
+        .calendar(localCalendar)
 
     private static func two(_ number: Int) -> String {
         number >= 10 ? String(number) : "0" + String(number)
@@ -58,15 +68,29 @@ enum LedgerDate {
     // MARK: - 年月运算
 
     static func monthRange(_ month: String) -> (start: String, end: String) {
-        (month + "-01", month + "-" + two(daysInMonth(month)))
+        // 非法年月（"bad" / "2026-13"）不产出 "bad-00" 这类垃圾边界：直接返回空串
+        guard let parts = monthParts(month), parts.year >= 1900, parts.month >= 1, parts.month <= 12 else {
+            return ("", "")
+        }
+        return (month + "-01", month + "-" + two(daysInMonth(month)))
     }
 
     static func shiftMonth(_ month: String, _ offset: Int) -> String {
         guard let parts = monthParts(month) else { return month }
         let total = parts.year * 12 + (parts.month - 1) + offset
-        let year = total / 12
-        let number = total % 12 + 1
-        return String(year) + "-" + two(number)
+        // 欧几里得除法：total 为负（1900 年以前）时，截断的 / 与 % 会产出 "0-01" 这类坏年月
+        let year = total >= 0 ? total / 12 : (total - 11) / 12
+        let number = ((total % 12) + 12) % 12 + 1
+        // 年份收敛到 1…9999：翻过 9999 或早于 1 年不再产出 5 位年份字符串（字典序比较会失手）
+        let clampedYear = min(max(year, 1), 9999)
+        return paddedYear(clampedYear) + "-" + two(number)
+    }
+
+    /// 年份补足 4 位（shiftMonth 收敛后的下限年份可能是 1 位数）
+    private static func paddedYear(_ year: Int) -> String {
+        let text = String(year)
+        if text.count >= 4 { return text }
+        return String(repeating: "0", count: 4 - text.count) + text
     }
 
     static func shiftDays(_ day: String, _ offset: Int) -> String {
@@ -97,7 +121,8 @@ enum LedgerDate {
 
     static func isValidDate(_ value: String) -> Bool {
         guard let parts = asciiDateParts(value) else { return false }
-        guard parts.month >= 1, parts.month <= 12 else { return false }
+        // 年份下限与 isValidMonth / parse 对齐（1900 起）：老于 1900 的日期一律视为非法输入
+        guard parts.year >= 1900, parts.month >= 1, parts.month <= 12 else { return false }
         return parts.day >= 1 && parts.day <= daysInMonth(year: parts.year, month: parts.month)
     }
 
@@ -126,22 +151,18 @@ enum LedgerDate {
         return "\(month)月\(day)日 " + weekdayName(weekday)
     }
 
-    /// "周一" … "周日"
-    static func weekdayLabel(_ date: String) -> String {
-        guard let parsed = parse(date) else { return "" }
-        let weekday = shanghaiCalendar.component(.weekday, from: parsed)
-        return weekdayName(weekday)
-    }
-
     /// "2026 年 12 月"
     static func monthLabel(_ month: String) -> String {
         "\(String(year(of: month))) 年 \(String(monthNumber(of: month))) 月"
     }
 
-    /// "HH:mm:ss" → "HH:mm"；nil / 空 → ""
+    /// "HH:mm:ss" → "HH:mm"；"9:05:00" → "9:05"（按冒号切段，不盲取前 5 个字符——
+    /// 时或分只有一位的写法会被 prefix(5) 带上结尾的冒号）；nil / 空 → ""
     static func timeLabel(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return "" }
-        return String(value.prefix(5))
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return value }
+        return String(parts[0]) + ":" + String(parts[1])
     }
 
     /// "HH:mm" → "HH:mm:ss"
@@ -150,13 +171,22 @@ enum LedgerDate {
     }
 
     /// 设备本地时区 "HH:mm"（固定 24 小时制两位数字）：FormatStyle 会跟随设备的 12 / 24 小时设置，
-    /// 12 小时制设备上会输出 "2:30 PM"，把 TimeField 绑定的 "HH:mm" 值弄坏，所以手工拼两位数字
+    /// 12 小时制设备上会输出 "2:30 PM"，把 TimeField 绑定的 "HH:mm" 值弄坏，所以手工拼两位数字。
+    /// 公历显式钉死：Calendar.current 可能随地区设置变成佛历 / 伊斯兰历
     static func clockTime(_ date: Date) -> String {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let components = localCalendar.dateComponents([.hour, .minute], from: date)
         return two(components.hour ?? 0) + ":" + two(components.minute ?? 0)
     }
 
-    /// 设备本地时区 "2026/11/16 09:12:33"
+    /// 上海时区 "HH:mm"（固定 24 小时制两位数字）：业务口径的时钟时刻。
+    /// DatePicker（注入上海日历 / 时区）选出的 Date 要用同一个日历取回时:分，
+    /// 否则在非 UTC+8 设备上 ClockTime（设备时区）与注入的上海日历互相拉扯，时刻控件来回跳
+    static func shanghaiClockTime(_ date: Date) -> String {
+        let components = shanghaiCalendar.dateComponents([.hour, .minute], from: date)
+        return two(components.hour ?? 0) + ":" + two(components.minute ?? 0)
+    }
+
+    /// 设备本地时区 "2026/11/16 09:12:33"（公历，见 timestampStyle 注释）
     static func timestamp(_ date: Date) -> String {
         date.formatted(timestampStyle)
     }
@@ -165,14 +195,17 @@ enum LedgerDate {
     static func shortStamp(_ date: Date) -> String {
         let parts = shanghaiCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let text = two(parts.month ?? 0) + "-" + two(parts.day ?? 0) + " " + two(parts.hour ?? 0) + ":" + two(parts.minute ?? 0)
-        return parts.year == currentYear() ? text : String(parts.year ?? 0) + "-" + text
+        // 年份比较用同一个 date：中途再读一次 Date() 可能跨年翻转（12-31 23:59:59 → 01-01）
+        return parts.year == shanghaiCalendar.component(.year, from: date)
+            ? text : String(parts.year ?? 0) + "-" + text
     }
 
     // MARK: - 解析与转换
 
     /// 宽容解析接口时间戳：接受 `2026-11-16T09:12:33.123456+08:00`（小数秒 0–9 位）、`…Z`、
     /// `…±HH:MM`、`2026-11-16T09:12:33`（无时区按上海）、`2026-11-16`（当天 00:00 上海时间）。
-    /// 所有数字段只接受 ASCII 0–9（全角 / 阿拉伯-印度数字一律拒绝），且带下限校验
+    /// 所有数字段只接受 ASCII 0–9（全角 / 阿拉伯-印度数字一律拒绝），
+    /// 年份下限与 isValidMonth / isValidDate 对齐（1900 起）
     static func parse(_ value: String) -> Date? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let characters = Array(text)
@@ -183,7 +216,7 @@ enum LedgerDate {
         let dayText = String(characters[8..<10])
         guard let year = asciiDigits(yearText), let month = asciiDigits(monthText), let day = asciiDigits(dayText),
               yearText.count == 4, monthText.count == 2, dayText.count == 2,
-              year >= 1,
+              year >= 1900,
               month >= 1, month <= 12, day >= 1, day <= 31 else { return nil }
 
         var hour = 0

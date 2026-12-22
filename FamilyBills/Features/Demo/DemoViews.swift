@@ -87,8 +87,9 @@ private struct DemoDayGroup: Identifiable {
     }
 }
 
-/// 示例账单页：汇总（本月支出 / 收入 / 结余 / 预算提示）+ 按天分组的只读列表
+/// 示例账单页：汇总（近 7 天支出 / 收入 / 结余 / 预算提示）+ 按天分组的只读列表
 @MainActor struct DemoLedgerView: View {
+    @Environment(AppModel.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 32
 
     var body: some View {
@@ -120,7 +121,8 @@ private struct DemoDayGroup: Identifiable {
     private var summaryCard: some View {
         let totals = DemoData.totals
         return VStack(alignment: .leading, spacing: 12) {
-            Text("本月支出")
+            // 示例账目是相对今天回看的近 7 天数据：标题跟着数据口径写，不再冒充「本月」
+            Text("近 7 天支出")
                 .font(.caption)
                 .foregroundStyle(Theme.textMuted)
             MoneyText(totals.expense, font: .system(size: heroSize, weight: .semibold))
@@ -149,6 +151,8 @@ private struct DemoDayGroup: Identifiable {
 
     private var budgetLine: some View {
         let over = DemoData.totals.expense > DemoData.budgetTotal
+        // 隐私模式下文案已打码，但红色图标本身还在喊「超支了」：跟着文案一起回落中性灰
+        let privacyOn = app.settings.privacyOn
         return VStack(alignment: .leading, spacing: 11) {
             Rectangle()
                 .fill(Theme.borderLight)
@@ -156,11 +160,11 @@ private struct DemoDayGroup: Identifiable {
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: "target")
                     .font(.system(size: 13))
-                    .foregroundStyle(over ? Theme.danger : Theme.textSecondary)
+                    .foregroundStyle(privacyOn ? Theme.textMuted : (over ? Theme.danger : Theme.textSecondary))
                 Text("本月预算 " + Money.format(DemoData.budgetTotal) + "，已用 " + String(DemoData.budgetSpentPercent)
                     + "%" + (over ? "，超支了——真实账本会在这里提醒你" : "")).privacyRedacted()
                     .font(.caption)
-                    .foregroundStyle(over ? Theme.danger : Theme.textSecondary)
+                    .foregroundStyle(privacyOn ? Theme.textMuted : (over ? Theme.danger : Theme.textSecondary))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -262,7 +266,7 @@ private struct DemoDayGroup: Identifiable {
     // MARK: - 收支趋势（双柱自绘）
 
     private var trendCard: some View {
-        PanelCard(title: String(LedgerDate.currentYear()) + " 年收支趋势",
+        PanelCard(title: "近 12 个月收支趋势",
                   caption: "单位：元 · 双柱为当月收入与支出", content: {
                 VStack(alignment: .leading, spacing: 10) {
                     bars
@@ -315,7 +319,8 @@ private struct DemoDayGroup: Identifiable {
             ChartLegendDot(color: Theme.income, label: "收入")
             ChartLegendDot(color: Theme.primary, label: "支出")
             Spacer(minLength: 12)
-            Text("描边月为选中月")
+            // 描边画在「本月」柱上（isCurrent 标记的是本月），图例说明与实现对齐
+            Text("描边月为本月")
                 .font(.caption2)
                 .foregroundStyle(Theme.textMuted)
         }

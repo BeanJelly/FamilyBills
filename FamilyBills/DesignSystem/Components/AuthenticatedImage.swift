@@ -37,8 +37,19 @@ private final class ImageCache {
     }
 
     func setImage(_ image: UIImage, forKey key: String) {
-        let pixels = image.size.width * image.size.height * image.scale * image.scale
-        cache.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
+        // 成本按解码后的真实字节数算：bytesPerRow × height（含行对齐，比 像素数×4 更贴近真实占用）；
+        // 先做溢出防护再相乘，异常尺寸宁可不计费也不能崩
+        guard let cgImage = image.cgImage else {
+            cache.setObject(image, forKey: key as NSString)
+            return
+        }
+        let bytesPerRow = cgImage.bytesPerRow
+        let height = cgImage.height
+        if bytesPerRow > 0, height > 0, bytesPerRow <= Int.max / height {
+            cache.setObject(image, forKey: key as NSString, cost: bytesPerRow * height)
+        } else {
+            cache.setObject(image, forKey: key as NSString)
+        }
     }
 
     /// 清空缓存与在途任务（登出 / 换服务器 / 切身份时调用，避免跨身份串图）
@@ -60,7 +71,12 @@ private final class ImageCache {
             return .loaded(cached)
         }
         if let running = inflight[key] {
-            return await running.value
+            // 并入在途任务前先记下代数：等待期间 removeAll()（登出 / 换身份）的话，
+            // 迟到的结果不作数——不然发起者已作废、等待者却把旧账号的图带出去用（跨身份串图）
+            let myGeneration = generation
+            let result = await running.value
+            guard generation == myGeneration else { return .cancelled }
+            return result
         }
         let myGeneration = generation
         let task = Task { await loader() }
@@ -88,6 +104,8 @@ private final class ImageCache {
     /// init 里从缓存同步播种：命中时第一帧就是图（声明处不写初值，见仓库 @State 约定）
     @State private var image: UIImage?
     @State private var failed = false
+    /// 加载失败后的重试计数：.task(id:) 挂上它，轻点失败占位图就重新加载
+    @State private var retryNonce = 0
     private let path: String
     private let query: APIClient.Query
     private let chatUser: Int?
@@ -150,21 +168,31 @@ private final class ImageCache {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
+                    .accessibilityLabel("图片")
             } else if failed {
-                ZStack {
-                    Theme.subtleBackground
-                    Image(systemName: "photo")
-                        .foregroundColor(Theme.textFaint)
+                // 加载失败占位图可轻点重试：retryNonce 变化重启 .task，不再只能退出重进
+                Button {
+                    retryNonce += 1
+                } label: {
+                    ZStack {
+                        Theme.subtleBackground
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundColor(Theme.textFaint)
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("加载失败，轻点重试")
             } else {
                 ZStack {
                     Theme.subtleBackground
                     ProgressView()
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("图片加载中")
             }
         }
         .clipped()
-        .task(id: key) { await load() }
+        .task(id: key + "#" + String(retryNonce)) { await load() }
     }
 
     private func load() async {
@@ -179,6 +207,8 @@ private final class ImageCache {
         let result = await ImageCache.shared.deduplicatedLoad(forKey: key, loader: {
             await fetchResult()
         })
+        // 等待期间视图已消失（被取消）：不再碰视图状态
+        guard !Task.isCancelled else { return }
         switch result {
         case .loaded(let loaded):
             image = loaded
