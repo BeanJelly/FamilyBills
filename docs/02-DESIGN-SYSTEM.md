@@ -181,6 +181,9 @@ SpatialTapGesture().onEnded { value in let point = value.location }   // 需要�
 // 规矩：Chart { … } 的内容里（含 ForEach 的内容闭包）不写 if / switch。部署目标低于 iOS 27 时，
 // Chart 内容里的条件语句有运行时崩溃风险（iOS 27 Release Notes「Swift Charts」）。
 // 「可选的一个图元」用 ForEach 一个数组表达；「同一图元按条件变样」把条件写进修饰符的三元表达式。
+// X 轴标签不走 .chartXAxis 里的 AxisValueLabel（规则 37）：数值轴的系统标签是从刻度处起左对齐向右排的，
+// 对不准数据点，anchor: .top 也不起作用，超出图表边界的还整条不显示。每个刻度一条透明 RuleMark，
+// 标签挂它的底部注释上，写法见 (a)(b)。
 // (a) 分组双柱（收入 / 支出）：x 用月序号 ±0.2 的数值 + 固定柱宽 → 两根柱并排；RuleMark 画选中月竖线
 //     注意：x 的值必须符合 Plottable（数值、Date、String……），ClosedRange 不行（首次编译报的错）
 Chart {
@@ -201,38 +204,55 @@ Chart {
             .foregroundStyle(Theme.textSecondary)
             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
     }
-}
-.chartXAxis {
-    AxisMarks(values: (1...12).map { Double($0) }) { value in
-        AxisGridLine().foregroundStyle(Theme.borderLight)
-        AxisValueLabel { if let m = value.as(Double.self) { Text("\(Int(m))月") } }
+    // X 轴月份标签：每个刻度一条透明标线，标签挂它的底部注释上——注释按标线居中，正好对准柱组
+    ForEach((1...12).map { Double($0) }, id: \.self) { month in
+        RuleMark(x: .value("月份标签", month))
+            .foregroundStyle(Color.clear)
+            .annotation(position: .bottom, alignment: .center, spacing: ChartStyle.xLabelSpacing,
+                        overflowResolution: .init(x: .disabled, y: .disabled)) {
+                ChartMonthLabel(month: Int(month), isActive: selectedMonth == month)   // 选中月是胶囊，其余是灰数字
+            }
     }
 }
+.chartXAxis(.hidden)                                    // 系统轴标签收掉，标签由上面的注释画
+.chartPlotStyle { plotArea in plotArea.padding(.bottom, ChartStyle.xLabelAreaHeight) }   // 给标签行留出高度
 .chartYAxis { AxisMarks { AxisGridLine().foregroundStyle(Theme.borderLight); AxisValueLabel() } }
 .chartXSelection(value: $selectedMonth)       // 点击柱子选中，替代 Web 的 hover 提示（iOS 17+）
 .chartLegend(.hidden)
 .frame(height: 220)
 
-// (b) 折线 + 面积 + 数据点（x = 点序号 Double）
-Chart(points, id: \.index) { point in
-    AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
-        .interpolationMethod(.catmullRom)
-        .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), .clear],
-                                         startPoint: .top, endPoint: .bottom))
-    LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
-        .interpolationMethod(.catmullRom)
-        .lineStyle(StrokeStyle(lineWidth: 2.5))
-        .foregroundStyle(Theme.primary)
-    let isCurrentMonth = point.index + 1 == currentMonthNumber && year == LedgerDate.currentYear()   // 当前月的点加大加深
-    PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
-        .foregroundStyle(isCurrentMonth ? Theme.primaryDark : Theme.primary)   // 按条件变样：写进三元
-        .symbolSize(isCurrentMonth ? 60 : 30)
-}
-.chartXAxis {
-    AxisMarks(values: stride(from: 0, to: points.count, by: 2).map { Double($0) }) { value in
-        AxisValueLabel { if let i = value.as(Double.self), points.indices.contains(Int(i)) { Text(points[Int(i)].label) } }
+// (b) 折线 + 面积 + 数据点（x = 点序号 Double）。带 X 轴标签时要写成 Chart { ForEach(数据) {…} ForEach(刻度) {…} }，
+//     标签那段放在 Chart 内容的顶层（真实代码见 NetWorthView.swift）
+Chart {
+    ForEach(points, id: \.index) { point in
+        AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+            .interpolationMethod(.catmullRom)
+            .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), .clear],
+                                             startPoint: .top, endPoint: .bottom))
+        LineMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+            .interpolationMethod(.catmullRom)
+            .lineStyle(StrokeStyle(lineWidth: 2.5))
+            .foregroundStyle(Theme.primary)
+        let isCurrentMonth = point.index + 1 == currentMonthNumber && year == LedgerDate.currentYear()   // 当前月的点加大加深
+        PointMark(x: .value("x", Double(point.index)), y: .value("金额", point.value.doubleValue))
+            .foregroundStyle(isCurrentMonth ? Theme.primaryDark : Theme.primary)   // 按条件变样：写进三元
+            .symbolSize(isCurrentMonth ? 60 : 30)
+    }
+    // X 轴标签同 (a)：每隔一个点显示一个，文字取那个点的 label
+    ForEach(stride(from: 0, to: points.count, by: 2).map { Double($0) }, id: \.self) { tick in
+        RuleMark(x: .value("月份标签", tick))
+            .foregroundStyle(Color.clear)
+            .annotation(position: .bottom, alignment: .center, spacing: ChartStyle.xLabelSpacing,
+                        overflowResolution: .init(x: .disabled, y: .disabled)) {
+                Text(points[Int(tick)].label)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+            }
     }
 }
+.chartXAxis(.hidden)
+.chartPlotStyle { plotArea in plotArea.padding(.bottom, ChartStyle.xLabelAreaHeight) }
 .chartYAxis { AxisMarks { AxisGridLine().foregroundStyle(Theme.borderLight); AxisValueLabel() } }
 .frame(height: 220)
 
@@ -676,3 +696,23 @@ CI 每次推送都会在模拟器里截一批图（见 README「自动截图」�
 
 **看放大截图时的一个坑**：全角括号紧挨着另一个全角标点时（「），」「。（」）会被排成半宽，看着像「括号一全一半」，
 其实源码里是全角——核对这类问题要查源码里的字符，不能只看截图（使用帮助和系统管理页各报了一条，都是这样）。
+
+## 修订 · 2026-12-22 图表 X 轴标签对准数据点（CI 截图逐像素量过之后）
+
+运行 #72 的新截图里，四个图表（统计页月度趋势、分类走势抽屉、净资产走势、体重走势）的 X 轴标签都排在数据点右边。
+原因是连续数值轴的 `AxisValueLabel` 从刻度处起左对齐向右排：标签左缘在刻度右侧约 5pt，文字多宽都不变；
+上一轮加的 `anchor: .top` 对横向排布没有任何作用（修复前后标签那一行逐像素相同）。超出图表边界的标签还会整条不显示：
+分类走势抽屉没有「12」，体重图没有当天的日期。改法：
+
+- **X 轴标签改挂在透明标线的底部注释上**：每个刻度一条 `RuleMark(x:).foregroundStyle(Color.clear)`，
+  标签挂 `.annotation(position: .bottom, alignment: .center, spacing: ChartStyle.xLabelSpacing,
+  overflowResolution: .init(x: .disabled, y: .disabled))` 上——注释按标线居中，正好对准数据点。
+  系统轴用 `.chartXAxis(.hidden)` 收掉，标签行的高度用
+  `.chartPlotStyle { plotArea in plotArea.padding(.bottom, ChartStyle.xLabelAreaHeight) }` 留出来。§5 的配方 (a)(b) 已按这个改写。
+- **新增 `ChartMonthLabel`**（选中月是胶囊、其余是灰数字），统计页和分类走势抽屉共用；
+  `ChartStyle.xLabelSpacing`（9pt）/ `xLabelAreaHeight`（25pt）。
+- `overflowResolution` 要显式关掉（iOS 17 起的参数）：默认的自动处理会调整超出绘图区的注释。
+  间距取 9pt 是有意的——净资产、体重图第一个刻度离绘图区左边缘不到半个标签宽，标签会探进 Y 轴标签那一列的下方，
+  间距小了会和左下角的刻度挤在一起。
+- 结果（运行 #74，提交 `9c8638b` 的截图）：四个图表的标签全部居中（墨迹中心离刻度不超过 1.7px），
+  「12」和体重图当天的日期都回来了。规则见 `04-WORKER-RULES.md` 第 37 条。
