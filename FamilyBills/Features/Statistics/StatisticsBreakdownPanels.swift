@@ -82,12 +82,13 @@ import SwiftUI
                             .frame(width: 46, alignment: .trailing)
                             .privacyRedacted()
                     }
-                    // 第二行：占满整行的占比条
+                    // 第二行：占满整行的占比条（隐私模式下画成中性无进度，VoiceOver 一并跳过，同 BudgetBar）
                     ProgressBar(
-                        progress: pct / 100,
-                        tint: Theme.categoryColor(category.color),
+                        progress: app.settings.privacyOn ? 0 : pct / 100,
+                        tint: app.settings.privacyOn ? Theme.textMuted : Theme.categoryColor(category.color),
                         height: 6
                     )
+                    .accessibilityHidden(app.settings.privacyOn)
                     // 第三行：环比 / 预算进度，有才出现
                     if delta != nil || budgetPct != nil {
                         HStack(spacing: 8) {
@@ -437,6 +438,12 @@ import SwiftUI
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("钱为谁花占比条")
         .accessibilityHint("双击查看分段明细，也可以直接点下方图例")
+        // 读屏没有空间坐标可点：双击激活动作落到第一个分段（接口序），与提示语一致地给出出口
+        .accessibilityAction {
+            if let first = segments.first {
+                onSelect(first)
+            }
+        }
     }
 
     /// 命中优先取覆盖 x 的分段；落在 2pt 分隔缝上时取最近分段，避免缝隙点击无响应

@@ -31,8 +31,10 @@ private struct CategoryTrendSummary {
         var nonZero = 0
         var bestPeakIndex = 0
         var bestLowIndex = 0
-        var low = 0.0
-        var high = 0.0
+        // 区间从首个数据点出发：严格为正的序列不再被 0 钉住下界，自适应缩放真正贴住数据
+        //（全部为 0 / 空序列时保持 0，不塌缩）
+        var low = trend.monthly.first?.doubleValue ?? 0.0
+        var high = trend.monthly.first?.doubleValue ?? 0.0
 
         for (index, value) in trend.monthly.enumerated() {
             let dbl = value.doubleValue
@@ -187,8 +189,11 @@ private struct CategoryTrendSummary {
                     let sign = pct > 0 ? "高" : "低"
                     subline = "较有账月均\(sign) \(String(abs(pct)))% · 均 " + Money.signed(averageValue)
                 }
+            } else if point.value < 0 {
+                // 负净支出 = 当月退款 / 报销反超支出，与「无支出」区分开
+                subline = "本月退款/报销高于支出"
             } else {
-                subline = point.value > 0 ? "划动图表切换月份" : "本月无该分类净支出"
+                subline = "本月无该分类净支出"
             }
         } else {
             kicker = "\(String(year)) 年累计净支出"
@@ -339,7 +344,7 @@ private struct CategoryTrendSummary {
             }
         }
         .chartYAxis {
-            // 隐私模式下金额刻度打码
+            // 隐私模式下金额刻度打码且不进读屏
             AxisMarks(position: .leading, values: yTicks) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: ChartStyle.gridLineWidth))
                     .foregroundStyle(Theme.chartGrid)
@@ -350,12 +355,15 @@ private struct CategoryTrendSummary {
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
                             .redacted(reason: privacyOn ? .placeholder : [])
+                            .accessibilityHidden(privacyOn)
                     }
                 }
             }
         }
         .chartXSelection(value: $selectedMonth)
         .chartLegend(.hidden)
+        // 隐私模式下图表金额（刻度 / 月均注释）不进读屏
+        .accessibilityHidden(privacyOn)
         // 最上面那个刻度紧贴标题小字，读起来像小字折了行（2026-12-21 看截图发现的）：和标题留出一段空隙
         .padding(.top, 10)
         .frame(height: 196)

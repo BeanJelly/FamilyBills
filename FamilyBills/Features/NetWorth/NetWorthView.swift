@@ -56,22 +56,24 @@ struct NetWorthView: View {
     // MARK: - Hero 卡
 
     private func hero(_ data: NetWorth) -> some View {
-        VStack(spacing: 10) {
+        // −0.004 舍入到分后是 ¥0.00：负号与配色按舍入后的有效负值判断，不给 0 元挂负号
+        let netIsNegative = data.net.rounded(toPlaces: 2) < 0
+        return VStack(spacing: 10) {
             Text("家庭净资产")
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 // 负数前置 − 号并整体用危险色：不再用「（负）」后缀标注（同 SummaryCards/年报口径）
-                if data.net < 0 {
+                if netIsNegative {
                     Text("−")
                         .font(.system(size: heroSize, weight: .bold))
                         .foregroundColor(Theme.danger)
                 }
                 Text("¥")
                     .font(.title2)
-                    .foregroundColor(data.net < 0 ? Theme.danger : Theme.textHeading)
+                    .foregroundColor(netIsNegative ? Theme.danger : Theme.textHeading)
                 AnimatedMoneyText(value: data.net.absolute, font: .system(size: heroSize, weight: .bold))
-                    .foregroundColor(data.net < 0 ? Theme.danger : Theme.textHeading)
+                    .foregroundColor(netIsNegative ? Theme.danger : Theme.textHeading)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
@@ -92,7 +94,10 @@ struct NetWorthView: View {
                     Text("信用卡负债")
                         .font(.caption2)
                         .foregroundColor(Theme.textMuted)
-                    Text("−¥" + Money.format(data.liabilities))
+                    // 零负债显示「¥0.00」，不再出现「−¥0.00」
+                    Text(data.liabilities > 0
+                         ? "−¥" + Money.format(data.liabilities)
+                         : Money.signed(-data.liabilities))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(Theme.danger)
@@ -214,7 +219,8 @@ struct NetWorthView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 欠款 = 危险色「欠款 ¥…」；信用卡正余额标注「（有溢存）」。
+    /// 欠款 = 危险色「欠款 ¥…」；信用卡**正**余额才标注「（有溢存）」并给收入色——
+    /// 零余额信用卡显示中性的「¥0.00」，不再挂着绿色的「（有溢存）」。
     /// 金额单元格整体打码：accountRow 不再做容器级遮蔽（会连账户名一起遮）
     private func accountBalanceText(_ account: NetWorthAccount) -> some View {
         Group {
@@ -224,15 +230,16 @@ struct NetWorthView: View {
                     .monospacedDigit()
                     .foregroundColor(Theme.danger)
             } else {
+                let hasOverbalance = account.type == .credit && account.balance > 0
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text("¥" + Money.format(account.balance))
-                    if account.type == .credit {
+                    if hasOverbalance {
                         Text("（有溢存）")
                     }
                 }
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
-                .foregroundColor(account.type == .credit ? Theme.income : Theme.text)
+                .foregroundColor(hasOverbalance ? Theme.income : Theme.text)
             }
         }
     }
@@ -259,10 +266,26 @@ private struct NetWorthTrendInteractiveChart: View {
     }
 
     private var trendChart: some View {
+        // 自适应 Y 轴：跨资产 / 负债 / 净值三条线取区间，刻度走金额专用步长
+        //（不再用默认 AxisMarks 自动刻度 + compactAxisAmount，相邻刻度显示同一个数的撞车消失）
+        let values = points.flatMap { [$0.assetsDouble, $0.liabilitiesDouble, $0.netDouble] }
+        let minVal = values.min() ?? 0
+        let maxVal = values.max() ?? 0
+        let yTicks = ChartStyle.amountTicks(min: minVal, max: maxVal, baselineAtZero: false)
+        let yLow = yTicks.first ?? 0
+        let yHigh = Swift.max(yTicks.last ?? 1, yLow + 1)
+        let yStep = ChartStyle.tickStep(yTicks)
+        // 只有一个数据点时 X 域收窄到点周围，不再留出约七成的空白
+        let xDomain: ClosedRange<Double> = points.count == 1
+            ? -0.5...0.5
+            : -0.3...Double(Swift.max(points.count - 1, 1)) + 0.3
         let xTicks = stride(from: 0, to: points.count, by: 2).map { Double($0) }
         return Chart {
             ForEach(points) { point in
-                AreaMark(x: .value("x", Double(point.index)), y: .value("金额", point.netDouble))
+                // 面积基线贴 Y 轴下界：区间含负值时不再默认压到 0 以下填充
+                AreaMark(x: .value("x", Double(point.index)),
+                         yStart: .value("基线", yLow),
+                         yEnd: .value("金额", point.netDouble))
                     .interpolationMethod(.catmullRom)
                     .foregroundStyle(.linearGradient(colors: [Theme.primary.opacity(0.25), Color.clear],
                                                      startPoint: .top, endPoint: .bottom))
@@ -285,7 +308,8 @@ private struct NetWorthTrendInteractiveChart: View {
         }
         .chartForegroundStyleScale(["净资产": Theme.primary, "资产": Theme.income, "负债": Theme.danger])
         .chartLegend(.hidden)
-        .chartXScale(domain: -0.3...Double(max(points.count - 1, 1)) + 0.3)
+        .chartXScale(domain: xDomain)
+        .chartYScale(domain: yLow...yHigh)
         .chartXAxis {
             AxisMarks(values: xTicks) { value in
                 AxisValueLabel {
@@ -299,19 +323,22 @@ private struct NetWorthTrendInteractiveChart: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading) { value in
+            AxisMarks(position: .leading, values: yTicks) { value in
                 AxisGridLine().foregroundStyle(Theme.borderLight)
                 AxisValueLabel {
                     if let amount = value.as(Double.self) {
-                        Text(ChartStyle.compactAxisAmount(amount))
+                        Text(ChartStyle.axisAmountLabel(amount, step: yStep))
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textMuted)
                             .redacted(reason: privacyOn ? .placeholder : [])
+                            .accessibilityHidden(privacyOn)
                     }
                 }
             }
         }
+        // 隐私模式下图表金额（刻度）不进读屏
+        .accessibilityHidden(privacyOn)
         .frame(height: 220)
         .chartXSelection(value: $trendSelection)
     }

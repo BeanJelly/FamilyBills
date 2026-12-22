@@ -51,10 +51,13 @@ extension StatisticsModel {
         rebuildBudgetPct(budgets)
     }
 
-    /// 排行行预算 chip 缓存（仅 月 + 家庭 维度有值）：预算或数据到达后重建，避免逐行线性查找
+    /// 排行行预算 chip 缓存（仅 月 + 家庭 + 当月 维度有值）：预算或数据到达后重建，避免逐行线性查找
     func rebuildBudgetPct(_ budgets: [CategoryBudget]) {
         var budgetPct: [Int: Double] = [:]
-        if mode == .month, case .family = scope, let statistics = data {
+        // 预算只配当月：历史月份的排行挂着当月预算百分比会误导（摘要 BudgetBar 同规则隐藏）；
+        // 数据必须与当前查询键一致（current），避免切换周期瞬间用旧周期的支出算出错误进度
+        if mode == .month, case .family = scope, period == LedgerDate.currentMonth(),
+           let statistics = current {
             var budgetByID: [Int: Decimal] = [:]
             for budget in budgets where budget.amount > 0 {
                 budgetByID[budget.categoryId] = budget.amount
@@ -117,16 +120,20 @@ extension StatisticsModel {
         }
         let year = trendYear
         var byDate: [String: Decimal] = [:]
+        // 同一天出现多条（接口分页 / 修正重发）按求和处理，不再后写覆盖前写
         for day in heat.days {
-            byDate[day.date] = day.expense
+            byDate[day.date, default: 0] += day.expense
         }
-        guard let first = LedgerDate.parse(String(year) + "-01-01"),
-              let last = LedgerDate.parse(String(year) + "-12-31") else {
+        let startBound = String(year) + "-01-01"
+        let endBound = String(year) + "-12-31"
+        guard let first = LedgerDate.parse(startBound),
+              let last = LedgerDate.parse(endBound) else {
             heatGrid = []
             return
         }
+        // 峰值只统计请求年份的日期：接口若夹带相邻年份的天数，色阶不会被别年极值压浅
         var peak = Decimal(0)
-        for day in heat.days where day.expense > peak {
+        for day in heat.days where day.date >= startBound && day.date <= endBound && day.expense > peak {
             peak = day.expense
         }
         let quarter = Swift.max(peak / 4, Decimal(string: "0.01") ?? 0)
@@ -139,8 +146,6 @@ extension StatisticsModel {
             heatGrid = []
             return
         }
-        let startBound = String(year) + "-01-01"
-        let endBound = String(year) + "-12-31"
         var weeks: [[HeatCell]] = []
         var steps = 0
         while cursor <= last, steps < 400 {

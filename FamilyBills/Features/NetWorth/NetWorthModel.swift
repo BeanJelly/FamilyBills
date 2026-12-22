@@ -54,7 +54,10 @@ final class NetWorthModel {
         defer {
             if gate.isCurrent(request) {
                 isLoading = false
-                hasAttemptedLoad = true
+                // 首次加载即被取消（快速切页）不算「已尝试」：骨架态保持到真正跑完一轮
+                if !Task.isCancelled {
+                    hasAttemptedLoad = true
+                }
             }
         }
         var cacheKey: String?

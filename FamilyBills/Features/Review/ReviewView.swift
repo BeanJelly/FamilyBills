@@ -89,9 +89,12 @@ struct ReviewView: View {
             SummaryCards(totals: toSummaryTotals(totals),
                          expenseLabel: Beneficiary.label(APIConstants.beneficiaryHome, members: app.session.members) + "支出")
             if let budget = data.budget, let total = budget.total, total > 0 {
+                // 复盘接口的 totals 只有 refundIncome、没有报销抵扣字段（无 reimbursementReduction），
+                // 这里的已用只能按资金流口径（支出 − 退款）算；脚注如实说明口径，不与统计页消费口径混淆
                 BudgetBar(budget: total,
                           spent: max(totals.expense - (totals.refundIncome ?? 0), 0),
-                          carry: budget.carryIn)
+                          carry: budget.carryIn,
+                          note: "已用按资金流口径（支出 − 退款收入）计算，报销抵扣在统计页的消费口径明细里查看。")
             }
         }
     }
@@ -197,6 +200,7 @@ struct ReviewView: View {
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundColor(moverChangeColor(mover))
+                .privacyRedacted()
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
@@ -204,15 +208,24 @@ struct ReviewView: View {
 
     private func moverChangeText(_ mover: ReviewData.Mover) -> String {
         if mover.previous <= 0 {
-            return "新增"
+            // 上月没花、本月有：新增；两个月都没花（pct 无意义）：不再误标「新增」
+            return mover.current > 0 ? "新增" : "持平"
+        }
+        if mover.pct == 0 {
+            // 上月有花且舍入后 0%：持平，不显示「+0%」
+            return "持平"
         }
         return (mover.pct > 0 ? "+" : "") + String(mover.pct) + "%"
     }
 
-    /// up = 危险色、down = 收入色（同 Web 端 up/down 类；「新增」仅在有金额时算 up）
+    /// up = 危险色、down = 收入色（同 Web 端 up/down 类）；
+    /// 「新增」仅在有金额时算 up，持平一律中性灰
     private func moverChangeColor(_ mover: ReviewData.Mover) -> Color {
         if mover.previous <= 0 {
-            return mover.current > 0 ? Theme.danger : Theme.textSecondary
+            return mover.current > 0 ? Theme.danger : Theme.textMuted
+        }
+        if mover.pct == 0 {
+            return Theme.textMuted
         }
         return mover.pct > 0 ? Theme.danger : Theme.income
     }
@@ -248,8 +261,14 @@ struct ReviewView: View {
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundColor(Theme.text)
+                    .privacyRedacted()
             }
-            ProgressBar(progress: Double(goal.pct) / 100, height: 6)
+            // 隐私模式下进度与完成度色都算敏感信息：条画成中性无进度，VoiceOver 一并跳过（同 BudgetBar）
+            let privacyOn = app.settings.privacyOn
+            ProgressBar(progress: privacyOn ? 0 : Double(goal.pct) / 100,
+                        tint: privacyOn ? Theme.textMuted : Theme.primary,
+                        height: 6)
+                .accessibilityHidden(privacyOn)
         }
         .accessibilityElement(children: .combine)
     }
@@ -339,6 +358,7 @@ struct ReviewView: View {
                        hint: health.emergency.hint,
                        level: health.emergency.level)
             healthCard(label: "信用卡使用",
+                       // 接口只有文案 hint、没有结构化的「有无信用卡」字段：contains 是目前唯一可靠信号
                        value: health.credit.hint.contains("无信用卡") ? "无欠款" : Money.compact(health.credit.value) + " 个月支出",
                        hint: health.credit.hint,
                        level: health.credit.level)
@@ -350,11 +370,13 @@ struct ReviewView: View {
     }
 
     private func healthCard(label: String, value: String, hint: String, level: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        // 隐私模式下指标数值与好坏配色本身都是敏感信息：数值打码、圆点与描边回落中性灰
+        let privacyOn = app.settings.privacyOn
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
                     Circle()
-                        .fill(levelColor(level))
+                        .fill(privacyOn ? Theme.textMuted : levelColor(level))
                         .frame(width: 8, height: 8)
                     Text(label)
                         .font(.subheadline.weight(.medium))
@@ -365,6 +387,7 @@ struct ReviewView: View {
                     .font(.subheadline.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(Theme.textHeading)
+                    .privacyRedacted()
             }
             Text(hint)
                 .font(.caption)
@@ -380,7 +403,7 @@ struct ReviewView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
-                .strokeBorder(level == "bad" ? Theme.danger.opacity(0.4) : Color.clear, lineWidth: 1)
+                .strokeBorder(!privacyOn && level == "bad" ? Theme.danger.opacity(0.4) : Color.clear, lineWidth: 1)
         )
     }
 

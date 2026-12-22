@@ -94,8 +94,20 @@ private final class FundFlowLayoutBox {
     private let nodeWidth: CGFloat = 8
     private let nodeGap: CGFloat = 10
     private let headerHeight: CGFloat = 22
+    /// 常规画布高度；节点过多时按需加高（见 adaptiveCanvasHeight），末尾节点不再被挤出画布底边
     private let canvasHeight: CGFloat = 296
     private let columnTitles = ["收入", "账户", "支出"]
+
+    /// 节点过多时加高画布：布局里每个节点至少 4pt + 10pt 间隙，296pt 刚好放下约 24 个节点一列，
+    /// 更多节点（全年大分类数）按需增长，画布底边不再溢出
+    private var adaptiveCanvasHeight: CGFloat {
+        let maxCount = Swift.max(flow.incomeNodes.count, flow.accountNodes.count, flow.expenseNodes.count)
+        let needed = headerHeight + 4
+            + CGFloat(maxCount) * 4
+            + CGFloat(Swift.max(maxCount - 1, 0)) * nodeGap
+            + nodeGap
+        return Swift.max(canvasHeight, needed)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -178,8 +190,8 @@ private final class FundFlowLayoutBox {
                     let labelColor = isConnected
                         ? (activeRibbon != nil ? Theme.textHeading : Theme.textSecondary)
                         : Theme.textMuted.opacity(0.6)
-                    // 窄屏下中列标签向左延伸，超长会压到收入列标签：限 6 字
-                    let maxCharacters = size.width < 340 ? 6 : 0
+                    // 窄屏下中列标签向左延伸，超长会压到相邻列的色带：限 6 字
+                    let maxCharacters = size.width < 430 ? 6 : 0
                     let label = maxCharacters > 0 && node.labelLeading && node.name.count > maxCharacters
                         ? String(node.name.prefix(maxCharacters)) + "…"
                         : node.name
@@ -199,7 +211,7 @@ private final class FundFlowLayoutBox {
                 }
             }
         }
-        .frame(height: canvasHeight)
+        .frame(height: adaptiveCanvasHeight)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .gesture(
@@ -213,11 +225,16 @@ private final class FundFlowLayoutBox {
     }
 
     private func selectedLine(_ link: FundFlowLink) -> some View {
+        // 来源合计按「列」区分并只计正数链路（与布局同口径）：同名分类同时出现在收入列与账户列
+        //（如「其他」）时两列链路不再并成一个总数；负值链路不进布局，也不进占比分母
+        let incomeSet: Set<String> = Set(flow.incomeNodes)
+        let sourceInIncome = incomeSet.contains(link.source)
         let sourceTotal = flow.links
-            .filter { $0.source == link.source }
+            .filter { $0.source == link.source && incomeSet.contains($0.source) == sourceInIncome && $0.value > 0 }
             .reduce(Decimal(0)) { $0 + $1.value }
-        let share = sourceTotal > 0
-            ? Int(((link.value / sourceTotal) * 100).rounded(toPlaces: 0).doubleValue)
+        let shareDouble = sourceTotal > 0 ? (link.value / sourceTotal * 100).doubleValue : 0
+        let share = shareDouble.isFinite && shareDouble.magnitude <= 2_000_000_000
+            ? Int(shareDouble.rounded())
             : 0
 
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -349,8 +366,9 @@ private final class FundFlowLayoutBox {
 
         let incomeColumn = buildColumn(incomeNodes, .income, xFraction: columnXs[0],
                                        color: Theme.income, labelLeading: true)
+        // 中列标签向左延伸（与收入列同侧，远离右侧支出色带走廊），430pt 以下都如此排
         let accountColumn = buildColumn(accountNodes, .account, xFraction: columnXs[1],
-                                        color: Theme.primaryDark, labelLeading: width < 340)
+                                        color: Theme.primaryDark, labelLeading: width < 430)
         let expenseColumn = buildColumn(expenseNodes, .expense, xFraction: columnXs[2],
                                         color: Theme.primary, labelLeading: false)
 
@@ -417,7 +435,7 @@ private final class FundFlowLayoutBox {
             (0, -9), (0, 9), (-9, 0), (9, 0),
         ]
         var found: Int?
-        for (dy, dx) in offsets {
+        for (dx, dy) in offsets {
             let probe = CGPoint(x: location.x + dx, y: location.y + dy)
             for (index, ribbon) in layout.ribbons.enumerated() {
                 if layoutBox.ribbonPaths.indices.contains(index),

@@ -103,7 +103,8 @@ struct ReportCardView: View {
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
                         HStack(alignment: .firstTextBaseline, spacing: 1) {
-                            if columns[index].1 < 0 {
+                            // 负号按舍入到分后的有效负值判断：−0.004 显示「¥0.00」，不再出现「−¥0.00」
+                            if columns[index].1.rounded(toPlaces: 2) < 0 {
                                 Text("−")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(columns[index].2)
@@ -166,7 +167,8 @@ struct ReportCardView: View {
 
     private var topCard: some View {
         let categories = Array(report.topCategories.prefix(5))
-        let topAmount = max(categories.first?.amount ?? 0, 1)
+        // 进度条基准取全部候选里的最大金额（接口顺序不保证降序），无正数金额时为 0（比例一律 0）
+        let topAmount = max(categories.map(\.amount).max() ?? 0, 0)
         return card {
             VStack(alignment: .leading, spacing: 12) {
                 cardHeader("钱花在哪里", "TOP 5 支出分类")

@@ -11,9 +11,11 @@ import SwiftUI
     @State private var model = StatisticsModel()
     /// 后台 Tab 收到领域变更或回前台信号时仅记脏，切回统计 Tab 时再发 4-6 路并发请求
     @State private var needsRefreshWhenVisible = false
-    /// 首挂载的 task(id:) 跳过标志：初始加载由 .task { onAppear } 负责，
-    /// 否则同一 queryKey 会在首次进入时连发两轮 4-6 路请求
+    /// 首挂载的 task(id:) 跳过标志 + 最近见过的查询键：初始加载由 .task { onAppear } 负责；
+    /// task(id:) 在同 key 重新出现时也会重跑，用 lastSeenQueryKey 区分「重新出现」与「真的换了查询」，
+    /// 回前台 / 从抽屉返回不再白打一轮 4-6 路请求
     @State private var hasLoadedInitial = false
+    @State private var lastSeenQueryKey = ""
 
     private var statsRevisionKey: String {
         String(app.revisions.entries) + ":"
@@ -52,12 +54,17 @@ import SwiftUI
             .task { await model.onAppear(app) }
             .refreshable { await model.refresh(app) }
             // task(id:) 随 queryKey 变化自动取消上一轮重载：快速连切周期 / 成员不再有旧请求回写。
-            // 首次挂载直接跳过（初始加载已由上面 .task { onAppear } 发起），不再重复请求
+            // 首次挂载直接跳过（初始加载已由上面 .task { onAppear } 发起）；
+            // 同 key 的重新出现（离开页面再回来）也不再重复整轮重载
             .task(id: model.queryKey) {
+                let key = model.queryKey
                 guard hasLoadedInitial else {
                     hasLoadedInitial = true
+                    lastSeenQueryKey = key
                     return
                 }
+                guard key != lastSeenQueryKey else { return }
+                lastSeenQueryKey = key
                 model.prepareForQueryChange(app)
                 await model.reloadForQueryChange(app)
             }
@@ -109,9 +116,15 @@ import SwiftUI
                 dimensionCard
                 summarySection
                 if model.error != "" && model.current == nil {
-                    AsyncStateView(kind: .error, title: "统计暂时没加载出来", message: model.error,
-                                   actionTitle: "重新加载",
-                                   action: { Task { await model.reloadAll(app) } })
+                    if model.mode == .custom && model.customStart > model.customEnd {
+                        // 倒挂区间：重试按钮点了只会原样再报一次错，给调整指引而不是无意义的「重新加载」
+                        AsyncStateView(kind: .error, title: "统计暂时没加载出来",
+                                       message: "开始日期不能晚于结束日期，调整上方日期后会自动重新统计。")
+                    } else {
+                        AsyncStateView(kind: .error, title: "统计暂时没加载出来", message: model.error,
+                                       actionTitle: "重新加载",
+                                       action: { Task { await model.reloadAll(app) } })
+                    }
                 } else {
                     noticeBanners
                     panels
@@ -393,10 +406,11 @@ import SwiftUI
                 Text(flatText)
                     .foregroundColor(Theme.textMuted)
             } else {
-                let sign = delta.pct > 0 ? "+" : ""
-                Text((delta.up ? "↑ " : "↓ ") + label + " " + sign + String(delta.pct) + "%")
+                // 箭头已表达方向，百分比取绝对值：不再出现「↓ 环比上月 -15%」的双重负号
+                Text((delta.up ? "↑ " : "↓ ") + label + " " + String(abs(delta.pct)) + "%")
                     .fontWeight(.semibold)
                     .foregroundColor(delta.up ? Theme.danger : Theme.income)
+                    .privacyRedacted()
             }
         }
     }
@@ -417,7 +431,12 @@ import SwiftUI
         }
     }
 
+    /// 预算条进度与消费口径明细 / 排行预算 chip 同口径：优先消费口径净支出（退款报销已抵），
+    /// 接口未给消费口径时回退资金流支出 − 退款收入
     private func budgetSpent(_ current: Statistics) -> Decimal {
+        if let consumption = current.consumption {
+            return max(consumption.summary.netExpense, 0)
+        }
         let net = current.totals.expense - (current.totals.refundIncome ?? 0)
         return net < 0 ? 0 : net
     }
@@ -484,6 +503,8 @@ import SwiftUI
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .privacyRedacted()
         }
     }
@@ -516,16 +537,14 @@ import SwiftUI
             StatisticsTrendPanel(model: model)
         }
         if model.mode == .year {
-            if let yearly = model.yearlyBudget, let total = yearly.total, total > 0 {
+            // 年预算是家庭维度的全量数据：成员维度同规则隐藏，不再借用到个人视图
+            if case .family = model.scope,
+               let yearly = model.yearlyBudget, let total = yearly.total, total > 0 {
                 StatisticsYearlyBudgetPanel(model: model, yearly: yearly, total: total)
             }
-            if !model.compareVisible.isEmpty {
-                StatisticsComparePanel(model: model)
-            }
+            StatisticsComparePanel(model: model)
             StatisticsHeatmapPanel(model: model)
-            if let flow = model.flow, !flow.links.isEmpty {
-                StatisticsFundFlowPanel(flow: flow, year: model.trendYear)
-            }
+            StatisticsFundFlowPanel(model: model)
         }
         StatisticsRankingPanel(model: model)
         StatisticsMemberPanel(model: model)
