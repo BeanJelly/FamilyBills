@@ -1,0 +1,24 @@
+run: https://github.com/BeanJelly/FamilyBills/actions/runs/51003851256
+commit: 3b3207f0b0360e70e8ae82adf91ee99f42e3d69e
+2026-12-22 08:03:57Z
+
+===== build.log error 行（去重，最多 300 条）=====
+
+===== tests.log 错误与失败行（最多 300 条）=====
+✘ Test "rebuildDerived / rebuildStructureSeries / rebuildHeatGrid 派生计算准确" recorded an issue at CoreStateMachineTests.swift:294:9: Expectation failed: model.categoryBudgetPct(categoryID: 2) == 120
+✘ Test "rebuildDerived / rebuildStructureSeries / rebuildHeatGrid 派生计算准确" failed after 0.043 seconds with 1 issue.
+✘ Suite "StatisticsModel 状态机与派生缓存" failed after 0.048 seconds with 1 issue.
+✘ Test "join 深链：恰好 43 位 base64url 放行，尾随换行 / 越界长度 / 非法字符一律拒绝" recorded an issue at CoreStateMachineTests.swift:548:9: Expectation failed: app.router.pendingJoinToken == nil
+✘ Test "join 深链：恰好 43 位 base64url 放行，尾随换行 / 越界长度 / 非法字符一律拒绝" failed after 0.665 seconds with 1 issue.
+✘ Suite "深链入口与纯函数边界" failed after 1.068 seconds with 1 issue.
+✘ Test "失败卡按作用域各自轮换：B 攒卡挤掉的是 B 自己的，不碰 A 的历史卡" recorded an issue at OfflineQueueTests.swift:410:9: Expectation failed: queue.failures.count == 22
+✘ Test "失败卡按作用域各自轮换：B 攒卡挤掉的是 B 自己的，不碰 A 的历史卡" recorded an issue at OfflineQueueTests.swift:412:9: Expectation failed: aAfter.count == 19
+✘ Test "失败卡按作用域各自轮换：B 攒卡挤掉的是 B 自己的，不碰 A 的历史卡" failed after 0.043 seconds with 2 issues.
+✘ Suite "离线写队列" failed after 0.396 seconds with 2 issues.
+✘ Test "frequencyLabel 的越界与畸形参数收敛到合法展示" recorded an issue at RecurringMathTests.swift:206:9: Expectation failed: RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 0)) == "每周一"
+✘ Test "frequencyLabel 的越界与畸形参数收敛到合法展示" recorded an issue at RecurringMathTests.swift:207:9: Expectation failed: RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 9)) == "每周一"
+✘ Test "frequencyLabel 的越界与畸形参数收敛到合法展示" recorded an issue at RecurringMathTests.swift:208:9: Expectation failed: RecurringMath.frequencyLabel(makeRule(frequency: APIConstants.frequencyWeekly, dayOfWeek: 3)) == "每周三"
+✘ Test "frequencyLabel 的越界与畸形参数收敛到合法展示" failed after 0.039 seconds with 3 issues.
+✘ Suite "周期账单数学与日历" failed after 0.141 seconds with 3 issues.
+✘ Test run with 208 tests in 33 suites failed after 4.907 seconds with 7 issues.
+** TEST FAILED **
