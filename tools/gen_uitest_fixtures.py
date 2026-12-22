@@ -282,7 +282,12 @@ def collect():
 SKIP = object()
 # --today=YYYY-MM-DD：用指定「今天」生成（验证月初 / 月末等边界日期），缺省用真实今天
 _today_arg = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--today=")), None)
-TODAY = datetime.date.fromisoformat(_today_arg) if _today_arg else datetime.date.today()
+# 「今天」按北京时间算：App 的 LedgerDate.today() 用的是上海时区，而 CI 的 runner 是 UTC——
+# 北京时间 0–8 点跑截图时 UTC 还是前一天，假数据的日期就会比 App 里显示的「今天」晚一天
+#（运行 #78：订阅页按假数据算「6 天后」，周期账单页按 App 的今天算「5 天后」）。--today= 仍然优先。
+SHANGHAI = datetime.timezone(datetime.timedelta(hours=8))
+TODAY = (datetime.date.fromisoformat(_today_arg) if _today_arg
+         else datetime.datetime.now(SHANGHAI).date())
 YEAR, MONTH = TODAY.year, TODAY.month
 rng = random.Random(20261211)
 
