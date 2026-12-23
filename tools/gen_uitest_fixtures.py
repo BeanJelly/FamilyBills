@@ -600,8 +600,10 @@ def month_entries(offset):
             level, pool = 0, spent_before(refund_day)
         if pool:
             src = rng.choice(pool)
+            # 退款记在原账目的人和原支付的账户名下（钱退回原来付款的地方；以前是随机的人和账户）
             items.append(make_entry(refund_day, REFUND_CAT, round(float(src["amount"]) * 0.6, 2),
-                                    None, None, REFUND_NOTES[level], kind="REFUND", source_id=src["id"]))
+                                    MEMBERS[src["memberId"] - 1], ACCOUNTS[src["accountId"] - 1],
+                                    REFUND_NOTES[level], kind="REFUND", source_id=src["id"]))
         # 出差报销的是垫付的交通费（打车、停车这类，不是上下班通勤）：优先挑报销日之前 ¥10 以上的，
         # 没有再放宽到其它交通支出，最后才到任意普通支出
         reimburse_day = min(first + datetime.timedelta(days=20), last)
@@ -1078,16 +1080,48 @@ def year_compare():
     }
 
 
-# 信用卡这一期账单：已出账、已还、未出账。欠款 = 本期未还 + 未出账——账户页、净资产页、财务体检里是同一个数
-CREDIT_BILLED, CREDIT_REPAID, CREDIT_UNBILLED = "3152.60", "1000.00", "860.12"
-CREDIT_OUTSTANDING = Decimal(CREDIT_BILLED) - Decimal(CREDIT_REPAID)
-ACCOUNT_BALANCES = [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"),
-                    ("-" + str(CREDIT_OUTSTANDING + Decimal(CREDIT_UNBILLED)), "0.00")]
+# 各账户余额和信用卡账单见 account_balances() / credit_bill_numbers()：信用卡的余额和账单是从账目实算的
+
+
+def credit_bill_numbers():
+    """信用卡最新一期账单的四个数（口径同后端 AccountService.creditBills）：已出账 = 卡在（上个账单日, 这个账单日]
+    的净消费（支出为正、退款冲抵），未出账 =（这个账单日, 今天] 的净消费，已还 = 出账日之后转入这张卡的转账，
+    未还 = 已出账 − 已还。以前是写死的三个数，和信用卡账户实际的账目对不上。"""
+    card = ACCOUNTS[3]["id"]
+    issued = TODAY.replace(day=10)
+    if issued > TODAY:
+        issued = (issued.replace(day=1) - datetime.timedelta(days=1)).replace(day=10)
+    period_start = (issued.replace(day=1) - datetime.timedelta(days=1)).replace(day=1) + datetime.timedelta(days=10)
+
+    def net(start_exclusive, end_inclusive):
+        # 账单期最多跨到前两个月（今天是 1–10 号的时候）
+        total = 0.0
+        for offset in (0, -1, -2):
+            for e in month_entries(offset):
+                if e["accountId"] == card and start_exclusive < e["occurredOn"] <= end_inclusive:
+                    total += float(e["amount"]) if e["type"] == "EXPENSE" else -float(e["amount"])
+        return total
+
+    billed = net(dstr(period_start), dstr(issued))
+    unbilled = net(dstr(issued), dstr(TODAY))
+    repaid = sum(float(item["amount"]) for item in transfers_page()["items"]
+                 if item["inAccountId"] == card and dstr(issued) <= item["occurredOn"] <= dstr(TODAY))
+    return {"billed": money(billed), "repaid": money(repaid), "outstanding": money(billed - repaid),
+            "unbilled": money(unbilled)}
+
+
+def account_balances():
+    """各账户的 (余额, 期初余额)。信用卡的余额 = −（本期未还 + 未出账）：账户页、净资产页、财务体检、账单页里
+    是同一个实算的数（以前是写死的常量）。"""
+    card = credit_bill_numbers()
+    owed = float(card["outstanding"]) + float(card["unbilled"])
+    return [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"),
+            (money(0.0 if owed == 0 else -owed), "0.00")]
 
 
 def accounts_full():
     out = []
-    for a, (balance, initial) in zip(ACCOUNTS, ACCOUNT_BALANCES):
+    for a, (balance, initial) in zip(ACCOUNTS, account_balances()):
         out.append({
             "id": a["id"], "name": a["name"], "icon": a["icon"], "sortOrder": a["id"], "initialBalance": initial,
             "archived": False, "balance": balance, "type": a["type"],
@@ -1102,7 +1136,8 @@ def accounts_full():
 def credit_bills():
     """信用卡最新一期账单（账单日 10 号、还款日 28 号）：最近过去的一个 10 号出账，消费区间是上个月 11 号
     到这个月 10 号，还款日是出账当月的 28 号（今天已过 28 号就顺延到下个月 28 号）。
-    以前出账日、消费区间、还款日各算各的，会出现「10-11 ~ 11-10 账单」配「12 月 28 日还款」。"""
+    以前出账日、消费区间、还款日各算各的，会出现「10-11 ~ 11-10 账单」配「12 月 28 日还款」。
+    金额四个数从信用卡账户的账目实算（见 credit_bill_numbers）。"""
     issued = TODAY.replace(day=10)
     if issued > TODAY:
         issued = (issued.replace(day=1) - datetime.timedelta(days=1)).replace(day=10)
@@ -1110,24 +1145,24 @@ def credit_bills():
     due = issued.replace(day=28)
     if due < TODAY:
         due = (issued.replace(day=1) + datetime.timedelta(days=32)).replace(day=1).replace(day=28)
+    numbers = credit_bill_numbers()
     return [{
         "accountId": 4, "name": "信用卡", "icon": "credit-card", "statementDay": 10, "dueDay": 28,
         "statementDate": dstr(issued), "periodStart": dstr(period_start), "dueDate": dstr(due),
-        "daysUntilDue": (due - TODAY).days, "billed": CREDIT_BILLED, "repaid": CREDIT_REPAID,
-        "outstanding": str(CREDIT_OUTSTANDING), "unbilled": CREDIT_UNBILLED, "balance": ACCOUNT_BALANCES[3][0],
+        "daysUntilDue": (due - TODAY).days, "billed": numbers["billed"], "repaid": numbers["repaid"],
+        "outstanding": numbers["outstanding"], "unbilled": numbers["unbilled"],
+        "balance": account_balances()[3][0],
     }]
 
 
-def transfers_page():
-    """本月的账户间转账（和资金流向图里的账户间连线是同一份）。"""
+def transfer_rows():
+    """本月三笔账户间转账的原始清单（不管到没到日子；兜底路由 transfers/:n 拿第一笔当样本，所以永远有三笔）。
+    信用卡还款记在出账日（10 号）之后的 12 日：账单页的「已还」只算出账日之后转入这张卡的转账，
+    记在 3 日的话还的是上一期，和「本期已还」对不上。今天的转账，时刻不晚于「现在」的上一个整点。"""
     def day(n):
         return month_first(0) + datetime.timedelta(days=n)
 
     items = [
-        {"id": 7, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 4, "inAccountName": "信用卡",
-         "amount": "1000.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
-         "occurredOn": dstr(day(2)), "occurredTime": "20:15:00", "note": "信用卡还款",
-         "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(day(2), 20, 15), "version": 1},
         {"id": 8, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 2, "inAccountName": "微信钱包",
          "amount": "2000.00", "feeAmount": "2.00", "memberId": 2, "memberNickname": "老婆",
          "occurredOn": dstr(day(5)), "occurredTime": "12:00:00", "note": None,
@@ -1136,7 +1171,24 @@ def transfers_page():
          "amount": "1500.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
          "occurredOn": dstr(day(8)), "occurredTime": "09:30:00", "note": "转到支付宝",
          "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(day(8), 9, 30), "version": 1},
+        {"id": 7, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 4, "inAccountName": "信用卡",
+         "amount": "1000.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
+         "occurredOn": dstr(day(11)), "occurredTime": "20:15:00", "note": "信用卡还款",
+         "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(day(11), 20, 15), "version": 1},
     ]
+    for item in items:
+        if item["occurredOn"] == dstr(TODAY):
+            hh, mm = (int(part) for part in item["occurredTime"].split(":")[:2])
+            hh = min(hh, max(0, now_shanghai().hour - 1))
+            item["occurredTime"] = f"{hh:02d}:{mm:02d}:00"
+            item["createdAt"] = iso(TODAY, hh, mm)
+    return items
+
+
+def transfers_page():
+    """本月的账户间转账（和资金流向图里的账户间连线是同一份）。还没到日子的不列——月初几天截图时，
+    以前会把本月 6 日、9 日的转账提前列出来。"""
+    items = [item for item in transfer_rows() if item["occurredOn"] <= dstr(TODAY)]
     return {
         "items": items, "total": len(items), "page": 1, "size": 20,
         "totalAmount": money(sum(float(item["amount"]) for item in items)),
@@ -1145,8 +1197,9 @@ def transfers_page():
 
 def net_worth():
     # 当前点 = 各账户余额实算：资产 = ASSET 余额之和，负债 = CREDIT 余额的相反数
-    assets_now = sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES) if a["type"] == "ASSET")
-    liabilities_now = -sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES) if a["type"] == "CREDIT")
+    balances = account_balances()
+    assets_now = sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, balances) if a["type"] == "ASSET")
+    liabilities_now = -sum(float(balance) for a, (balance, _init) in zip(ACCOUNTS, balances) if a["type"] == "CREDIT")
     points = [(assets_now, liabilities_now)]
     for _ in range(11):
         prev_assets = points[-1][0] - 320 - rng.uniform(-80, 80)
@@ -1162,7 +1215,7 @@ def net_worth():
         "assets": money(assets_now), "liabilities": money(liabilities_now),
         "net": money(assets_now - liabilities_now),
         "accounts": [{"id": a["id"], "name": a["name"], "icon": a["icon"], "type": a["type"], "balance": b}
-                     for a, (b, _init) in zip(ACCOUNTS, ACCOUNT_BALANCES)],
+                     for a, (b, _init) in zip(ACCOUNTS, balances)],
         "history": history,
     }
 
@@ -1715,8 +1768,8 @@ def review_reason(net_cur, net_prev, cur_expense, prev_expense):
 
 
 def story_problems():
-    """账目之间对应关系的硬性检查：违反任何一条，生成器就以退出码 1 结束（CI 的截图任务会直接报错），
-    不再靠人眼看截图才发现。查的是今年（账单覆盖的月份）和去年已经生成的全部账目。"""
+    """账目之间、账目和别的页面之间对应关系的硬性检查：违反任何一条，生成器就以退出码 1 结束
+    （CI 的截图任务会直接报错），不再靠人眼看截图才发现。查的是今年（账单覆盖的月份）和去年已经生成的全部账目。"""
     for offset in range(-(MONTH - 1), 1):
         month_entries(offset)
     for m in range(1, 13):
@@ -1734,8 +1787,10 @@ def story_problems():
         where = "账目 #%s（%s %s %s ¥%s）" % (e["id"], e["occurredOn"], e["categoryName"], note, e["amount"])
         amount = float(e["amount"])
         hour = int((e["occurredTime"] or "00:00:00")[:2])
+        if e["occurredOn"] > today:
+            problems.append(where + "：记在今天之后")
         if e["occurredOn"] == today and hour > latest_hour:
-            problems.append(where + " 记在今天，时刻却晚于现在")
+            problems.append(where + "：记在今天，时刻却晚于现在")
         if e["businessKind"] == "NORMAL" and note in NOTE_AMOUNTS:
             low, high = NOTE_AMOUNTS[note]
             if not low - 0.01 <= amount <= high + 0.01:
@@ -1761,6 +1816,9 @@ def story_problems():
                 problems.append(where + "：关联的 #%s 不是一笔普通支出" % src["id"])
             elif src["occurredOn"] >= e["occurredOn"]:
                 problems.append(where + "：日期不早于它关联的支出 #%s（%s）" % (src["id"], src["occurredOn"]))
+            elif src["memberId"] != e["memberId"] or src["accountId"] != e["accountId"]:
+                problems.append(where + "：记在 %s · %s 名下，关联的支出 #%s 是 %s · %s 付的" % (
+                    e["memberNickname"], e.get("accountName"), src["id"], src["memberNickname"], src.get("accountName")))
             elif e["businessKind"] == "REFUND" and note.startswith("尺码") and src["note"] not in ("衣服", "鞋子"):
                 problems.append(where + "：退的不是衣服鞋子，是「%s」" % src["note"])
             elif e["businessKind"] == "REIMBURSEMENT" and src["categoryId"] != transport:
@@ -1793,6 +1851,28 @@ def story_problems():
         if abs(got - float(row["receivedAmount"])) > 0.005:
             problems.append("应收款 #%s 已收 ¥%s，账单里对应的回款合计却是 ¥%.2f"
                             % (row["id"], row["receivedAmount"], got))
+    # 转账不晚于今天
+    for item in transfers_page()["items"]:
+        if item["occurredOn"] > today:
+            problems.append("转账 #%s（%s → %s）记在今天之后" % (item["id"], item["outAccountName"], item["inAccountName"]))
+        elif item["occurredOn"] == today and int(item["occurredTime"][:2]) > latest_hour:
+            problems.append("转账 #%s（%s → %s）记在今天，时刻却晚于现在" % (item["id"], item["outAccountName"], item["inAccountName"]))
+    # 信用卡账单的四个数 = 信用卡账户账目的实算；卡的余额 = −（未还 + 未出账）
+    card = ACCOUNTS[3]["id"]
+    bill = credit_bills()[0]
+
+    def card_net(start_exclusive, end_inclusive):
+        return sum((1 if e["type"] == "EXPENSE" else -1) * float(e["amount"]) for e in all_entries
+                   if e.get("accountId") == card and start_exclusive < e["occurredOn"] <= end_inclusive)
+
+    if abs(card_net(bill["periodStart"], bill["statementDate"]) - float(bill["billed"])) > 0.005:
+        problems.append("信用卡账单的已出账 ¥%s 和信用卡账户在账单期里的净消费对不上" % bill["billed"])
+    if abs(card_net(bill["statementDate"], today) - float(bill["unbilled"])) > 0.005:
+        problems.append("信用卡账单的未出账 ¥%s 和信用卡账户在出账日之后的净消费对不上" % bill["unbilled"])
+    if abs(float(bill["billed"]) - float(bill["repaid"]) - float(bill["outstanding"])) > 0.005:
+        problems.append("信用卡账单的未还 ¥%s 不等于已出账 − 已还" % bill["outstanding"])
+    if abs(float(account_balances()[3][0]) + float(bill["outstanding"]) + float(bill["unbilled"])) > 0.005:
+        problems.append("信用卡余额 ¥%s 不等于 −（未还 + 未出账）" % account_balances()[3][0])
     return problems
 
 
@@ -1810,7 +1890,7 @@ def health_report():
     recent = [totals_of(month_entries(-k)) for k in range(min(6, MONTH))]
     # 最近几个月一笔支出都没有（年初月初）时按 1 算，别除零
     avg_expense = (sum(float(r["expense"]) for r in recent) / len(recent)) or 1.0
-    balances = [(a["type"], float(balance)) for a, (balance, _initial) in zip(ACCOUNTS, ACCOUNT_BALANCES)]
+    balances = [(a["type"], float(balance)) for a, (balance, _initial) in zip(ACCOUNTS, account_balances())]
     emergency_fund = sum(b for kind, b in balances if kind == "ASSET")
     credit_debt = -sum(b for kind, b in balances if kind == "CREDIT")
     emergency_months = emergency_fund / avg_expense
@@ -1961,7 +2041,7 @@ def build_routes():
             {"id": a["id"], "name": a["name"], "icon": a["icon"], "type": a["type"], "archived": False} for a in ACCOUNTS]),
         ("GET", ["accounts", "credit-bills"], None, 200, "json", credit_bills()),
         ("GET", ["transfers"], None, 200, "json", transfers_page()),
-        ("GET", ["transfers", ":n"], None, 200, "json", transfers_page()["items"][0]),
+        ("GET", ["transfers", ":n"], None, 200, "json", transfer_rows()[0]),
         ("GET", ["networth"], None, 200, "json", net_worth()),
         ("GET", ["weights"], None, 200, "json", weights()),
         ("GET", ["tags"], None, 200, "json", tags_list()),
