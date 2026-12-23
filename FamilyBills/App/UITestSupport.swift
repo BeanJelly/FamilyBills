@@ -128,6 +128,15 @@ struct UITestStubAnswer: Sendable {
     let status: Int
     let contentType: String
     let data: Data
+    /// 长连接（SSE）：发完 data 之后不结束响应，连接一直开着
+    let keepsOpen: Bool
+
+    init(status: Int, contentType: String, data: Data, keepsOpen: Bool = false) {
+        self.status = status
+        self.contentType = contentType
+        self.data = data
+        self.keepsOpen = keepsOpen
+    }
 }
 
 /// 路由表：不可变，全局只建一次，任何线程都能读
@@ -150,6 +159,15 @@ struct UITestStubTable: Sendable {
                 return StubEntry(method: route.method, pattern: route.pattern, query: route.query,
                              answer: UITestStubAnswer(status: route.status, contentType: "image/png",
                                                       data: Data(base64Encoded: route.body) ?? Data()))
+            }
+            if route.contentType == "event-stream" {
+                // 聊天的 SSE 长连接：发一帧 chat.ready 就把连接挂着不结束，聊天页才是一直「已连接」。
+                // body 里的 \n 是两个字符（反斜杠 + n）：生成的 Swift 字面量里不能出现真正的换行
+                let text = route.body.replacingOccurrences(of: "\\n", with: "\n")
+                return StubEntry(method: route.method, pattern: route.pattern, query: route.query,
+                                 answer: UITestStubAnswer(status: route.status,
+                                                          contentType: "text/event-stream; charset=utf-8",
+                                                          data: Data(text.utf8), keepsOpen: true))
             }
             return StubEntry(method: route.method, pattern: route.pattern, query: route.query,
                          answer: UITestStubAnswer(status: route.status,
@@ -179,8 +197,13 @@ struct UITestStubTable: Sendable {
             if token == ":s" { continue }
             if token != actual { return false }
         }
-        for (name, value) in entry.query where requested[name] != value {
-            return false
+        for (name, value) in entry.query {
+            // 值是 "*" 表示「请求里带这个参数就行」：给「带了参数但没造对应数据」的兜底路由用
+            if value == "*" {
+                if requested[name] == nil { return false }
+            } else if requested[name] != value {
+                return false
+            }
         }
         return true
     }
@@ -219,7 +242,10 @@ final class UITestStubURLProtocol: URLProtocol {
         if !answer.data.isEmpty {
             client?.urlProtocol(self, didLoad: answer.data)
         }
-        client?.urlProtocolDidFinishLoading(self)
+        // 长连接不报告结束：响应一直挂着，直到 App 自己取消（stopLoading）或进程退出
+        if !answer.keepsOpen {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {}

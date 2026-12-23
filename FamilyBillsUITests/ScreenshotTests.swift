@@ -46,6 +46,8 @@ final class ScreenshotTests: XCTestCase {
               extraArgs: ["-uitest-stats-trend", "structure"]),
         Scene(name: "tab-statistics-year", tab: "statistics", swipes: 3,
               extraArgs: ["-uitest-stats-mode", "year"]),
+        Scene(name: "tab-statistics-custom", tab: "statistics", swipes: 2,
+              extraArgs: ["-uitest-stats-mode", "custom"]),
         Scene(name: "sheet-category-trend", tab: "statistics",
               extraArgs: ["-uitest-stats-trend-sheet", "1"]),
         Scene(name: "tab-settings", tab: "settings", swipes: 1),

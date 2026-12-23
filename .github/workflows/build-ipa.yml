@@ -78,8 +78,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -eu
-          # 不影响安装包的路径：CI、工具、文档、设计稿、测试目标、只在 DEBUG 构建里编译的截图假数据
-          TOOLING='^(tools/|\.github/|\.claude/|docs/|Design/|FamilyBillsTests/|FamilyBillsUITests/|\.gitignore$|FamilyBills/App/UITestFixtures\+Generated\.swift$|[^/]*\.md$)'
+          # 不影响安装包的路径：CI、工具、文档、设计稿、测试目标，以及整段在 #if DEBUG 里的两个文件
+          #（截图假数据和截图模式的网络桩）
+          TOOLING='^(tools/|\.github/|\.claude/|docs/|Design/|FamilyBillsTests/|FamilyBillsUITests/|\.gitignore$|FamilyBills/App/UITestFixtures\+Generated\.swift$|FamilyBills/App/UITestSupport\.swift$|[^/]*\.md$)'
           if [ "${EVENT_NAME}" != "push" ] || [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ]; then
             echo "不是 push 触发的（${EVENT_NAME}），或者拿不到推送前的提交：按「有 App 改动」处理。"
             echo "app_changed=true" >> "${GITHUB_OUTPUT}"

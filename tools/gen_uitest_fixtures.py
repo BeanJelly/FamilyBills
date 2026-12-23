@@ -296,7 +296,8 @@ MEMBERS = [
     {"id": 2, "username": "wife", "nickname": "老婆"},
 ]
 CATEGORY_SEEDS = [
-    ("居住", "house", "#c4a16d", "EXPENSE", (6900, 6900)),
+    # 居住：房租是每月固定项（见 month_entries），这里的小额区间是物业费 / 水电燃气这类日常支出
+    ("居住", "house", "#c4a16d", "EXPENSE", (60, 420)),
     ("购物", "shopping-bag", "#be92a8", "EXPENSE", (39, 980)),
     ("交通", "train", "#8da7c4", "EXPENSE", (3, 68)),
     ("买菜", "carrot", "#80a17e", "EXPENSE", (6, 128)),
@@ -321,13 +322,41 @@ ACCOUNTS = [
     {"id": 3, "name": "支付宝", "icon": "wallet", "color": "#1677ff", "type": "ASSET"},
     {"id": 4, "name": "信用卡", "icon": "credit-card", "color": "#8e6fd8", "type": "CREDIT"},
 ]
-NOTES = [
-    None, None, "超市采购 #囤货", "午饭", "地铁通勤", "给家里添了个小家电",
-    "和朋友聚餐 #聚会", "周末买菜", "感冒药", "电影票两张 #约会",
-    "给爸妈买的东西 #人情", "一份比较长的备注，用来检查两行截断是否正常工作，再加几个字 #长文本 #测试",
-    "打车", "咖啡和面包", "物业费", "话费充值",
+# 每个分类自己的备注（以前是所有分类共用一池备注，账单里会出现「娱乐 · 感冒药」「购物 · 话费充值」）。
+# 备注里出现的 #标签 只用 TAGS 里有的那几个。
+NOTE_POOLS = {
+    "餐饮": [None, None, "午饭", "晚饭", "早餐", "和朋友聚餐 #聚会", "咖啡和面包", "外卖"],
+    "买菜": [None, None, "周末买菜", "水果", "生鲜", "超市采购 #囤货"],
+    "交通": [None, None, "地铁通勤 #通勤", "打车", "公交", "共享单车", "停车费"],
+    "购物": [None, None, "衣服", "话费充值", "网购日用品", "给家里添了个小家电",
+           "一份比较长的备注，用来检查两行截断是否正常工作，再加几个字 #长文本"],
+    "日用": [None, None, "纸巾和洗衣液", "洗漱用品", "日用杂货 #囤货"],
+    "娱乐": [None, None, "电影票两张 #约会", "游戏充值", "视频会员", "景点门票"],
+    "人情": [None, None, "给爸妈买的东西 #人情", "朋友的生日礼物 #人情", "份子钱"],
+    "医疗": [None, None, "感冒药", "挂号费", "维生素", "创可贴"],
+    "其他": [None, None, "快递费", "复印费", "各种杂项"],
+    "居住": [None, None, "物业费", "水电燃气费", "宽带费"],
+}
+TAGS = ["囤货", "聚会", "约会", "人情", "通勤", "长文本", "退货"]
+
+# 每月固定项：房租 1 日（家庭公共支出）、两份工资 10 日。周期规则、账单、订阅页的「周期收入」用的都是这几个数
+RENT = 6900
+SALARY_DAY = 10
+SALARY_HEL, SALARY_WIFE = 23500, 8600
+# 聊天里那张票据图片的大小（字节），和 App 里显示的「180.0 KB」对得上
+CHAT_ATTACHMENT_BYTES = 184320
+# 对账单列哪几个月（相对当月）：上个月那期没确认，上上个月那期已确认
+STATEMENT_MONTHS = (-1, -2)
+
+# 应收款对应的两笔原账目：(名字, 几天前, 分类, 金额, 备注, 谁付的, 付到哪个账户, 时, 分)。
+# 它们要真的出现在账单里，收款记录、应收详情里引用的才是同一笔
+EXTRA_SPECS = [
+    ("travel", 20, "交通", "1280.00", "出差垫付的酒店和高铁票", MEMBERS[0], ACCOUNTS[0], 15, 40),
+    ("dinner", 3, "餐饮", "260.00", "和朋友聚餐 #聚会", MEMBERS[1], ACCOUNTS[1], 19, 5),
 ]
-TAGS = ["囤货", "聚会", "约会", "人情", "通勤", "长文本"]
+_extra_entries = {}
+# 本月账目里被挪进回收站的几笔（生成 month_entries(0) 时挑出来）
+_trashed = []
 
 
 def dstr(d):
@@ -356,7 +385,15 @@ def month_last(offset):
 
 
 def iso(d, hh=9, mm=30):
-    return f"{dstr(d)}T{hh:02d}:{mm:02d}:00Z"
+    """北京时间 d 日 hh:mm 对应的绝对时刻（UTC，带 Z）。createdAt 这类是绝对时刻，App 按上海时区显示；
+    以前把北京时间直接当成 UTC 写出去，账目详情里的「录入时间」比「发生时间」晚 8 小时。"""
+    local = datetime.datetime(d.year, d.month, d.day, hh, mm) - datetime.timedelta(hours=8)
+    return local.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def now_shanghai():
+    """此刻的北京时间。"""
+    return datetime.datetime.now(SHANGHAI)
 
 
 _next_id = [1000]
@@ -368,12 +405,18 @@ def new_id():
 
 
 def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=None, mm=None,
-               kind="NORMAL", source_id=None, occurred_time=True):
+               kind="NORMAL", source_id=None, occurred_time=True, beneficiary=SKIP):
     member = member or rng.choice(MEMBERS)
     account = account or rng.choice(ACCOUNTS)
-    hh = rng.randint(7, 22) if hh is None else hh
+    hour_is_random = hh is None
+    hh = rng.randint(7, 22) if hour_is_random else hh
     mm = rng.randint(0, 59) if mm is None else mm
-    beneficiary = rng.choices([None, "HOME", "CHILD", "M:2"], weights=[6, 1, 2, 1])[0]
+    if hour_is_random and day == TODAY:
+        # 今天的账目不能记在「现在」之后：截图是生成完几十分钟内拍的，截止到北京时间的上一个整点
+        hh = min(hh, max(0, now_shanghai().hour - 1))
+    # 给谁花的：固定项（房租是家庭公共支出）指定了就用指定的，其余随机
+    beneficiary = (rng.choices([None, "HOME", "CHILD", "M:2"], weights=[6, 1, 2, 1])[0]
+                   if beneficiary is SKIP else beneficiary)
     item = {
         "id": new_id(),
         "type": category["type"],
@@ -389,7 +432,7 @@ def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=N
         "accountName": account["name"],
         "occurredOn": dstr(day),
         "occurredTime": f"{hh:02d}:{mm:02d}:00" if occurred_time else None,
-        "note": note if note is not SKIP else rng.choice(NOTES),
+        "note": note if note is not SKIP else rng.choice(NOTE_POOLS[category["name"]]),
         "createdBy": member["id"],
         "createdByNickname": member["nickname"],
         "updatedBy": member["id"],
@@ -410,7 +453,9 @@ _month_cache = {}
 
 
 def month_entries(offset):
-    """某个月（相对当月的偏移）的全部账目，按时间倒序。"""
+    """某个月（相对当月的偏移）的全部账目，按时间倒序。
+    固定项：房租（1 日，家庭公共支出）、两份工资（10 日）、一笔理财收益、一笔退款、一笔报销到账。
+    本月 / 上月还会并入应收款对应的两笔原账目；本月另外把最近的几笔普通支出挪进回收站。"""
     if offset in _month_cache:
         return _month_cache[offset]
     first, last = month_first(offset), month_last(offset)
@@ -424,34 +469,45 @@ def month_entries(offset):
         count = rng.choices([0, 1, 2, 3, 4, 5], weights=[1, 3, 4, 3, 2, 1])[0]
         for _ in range(count):
             name = rng.choices(
-                ["餐饮", "买菜", "交通", "购物", "日用", "娱乐", "人情", "医疗", "其他"],
-                weights=[5, 4, 4, 3, 2, 2, 1, 1, 1])[0]
+                ["餐饮", "买菜", "交通", "购物", "日用", "娱乐", "人情", "医疗", "其他", "居住"],
+                weights=[5, 4, 4, 3, 2, 2, 1, 1, 1, 1])[0]
             seed = next(c for c in CATEGORY_SEEDS if c[0] == name)
             low, high = seed[4]
             # 金额偏小：多数是小额，偶尔大额
             amount = round(low + (high - low) * (rng.random() ** 2.2), 2)
             items.append(make_entry(day, CAT_BY_NAME[name], max(amount, 0.5)))
-    # 每月固定项：房租 / 工资 / 一笔报销到账 / 两笔退款
-    items.append(make_entry(first, CAT_BY_NAME["居住"], 6900, MEMBERS[0], ACCOUNTS[0], "房租", 10, 2))
-    pay_day = min(first + datetime.timedelta(days=9), last)
-    items.append(make_entry(pay_day, CAT_BY_NAME["工资"], 23500, MEMBERS[0], ACCOUNTS[0], "本月工资", 9, 0))
-    items.append(make_entry(pay_day, CAT_BY_NAME["工资"], 8600, MEMBERS[1], ACCOUNTS[1], "工资", 10, 30))
+    # 每月固定项：房租 / 两份工资 / 一笔理财收益
+    # 房租记成家庭公共支出：以前「给谁花的」是随机的，房租落到「孩子」头上，「钱为谁花」里孩子占了七成
+    items.append(make_entry(first, CAT_BY_NAME["居住"], RENT, MEMBERS[0], ACCOUNTS[0], "房租", 10, 2,
+                            beneficiary="HOME"))
+    pay_day = min(first + datetime.timedelta(days=SALARY_DAY - 1), last)
+    items.append(make_entry(pay_day, CAT_BY_NAME["工资"], SALARY_HEL, MEMBERS[0], ACCOUNTS[0], "Hel 的工资", 9, 0))
+    items.append(make_entry(pay_day, CAT_BY_NAME["工资"], SALARY_WIFE, MEMBERS[1], ACCOUNTS[1], "老婆的工资", 10, 30))
     if days >= 15:
-        items.append(make_entry(first + datetime.timedelta(days=14), CAT_BY_NAME["理财"], 86.4, MEMBERS[0], ACCOUNTS[3],
+        items.append(make_entry(first + datetime.timedelta(days=14), CAT_BY_NAME["理财"], 86.4, MEMBERS[0], ACCOUNTS[2],
                                 "基金收益", 15, 0))
-        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"]
+        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"
+                        and e["note"] != "房租"]
         if expense_pool:
             src = rng.choice(expense_pool)
             refund_day = min(first + datetime.timedelta(days=16), last)
             items.append(make_entry(refund_day, REFUND_CAT, round(float(src["amount"]) * 0.6, 2),
-                                    None, None, "尺码不合适，退货退款 #退货", kind="REFUND", source_id=src["id"]))
-        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"]
+                                    None, None, "尺码不合适，退货退款 #退货",
+                                    kind="REFUND", source_id=src["id"]))
+        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"
+                        and e["note"] != "房租"]
         if expense_pool:
             src = rng.choice(expense_pool)
             reimburse_day = min(first + datetime.timedelta(days=20), last)
-            # 报销金额 = 来源账目金额：冲减不会超过来源所在分类 / 成员的毛额，净额恒非负
-            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], float(src["amount"]), MEMBERS[1], ACCOUNTS[1],
+            # 报销金额 = 来源账目金额，记在垫付人名下：冲减不会超过来源所在分类 / 成员的毛额，净额恒非负
+            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], float(src["amount"]),
+                                    MEMBERS[src["memberId"] - 1], ACCOUNTS[src["accountId"] - 1],
                                     "出差报销到账", kind="REIMBURSEMENT", source_id=src["id"]))
+    # 应收款对应的两笔原账目：落在哪个月就并进那个月的账单（只可能是本月或上月）
+    if offset in (0, -1):
+        items.extend(extra_entries_for(items[0], first, last))
+    if offset == 0:
+        take_out_trash(items)
     items.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
     _month_cache[offset] = items
     return items
@@ -547,6 +603,21 @@ def months_table(field_names, year=YEAR, member_id=None):
     return rows
 
 
+
+
+_last_year_generated = []
+
+
+def last_year_month(month):
+    """去年 month 月的账目。12 个月在第一次用到时一次生成完，并且用自己的随机数序列（见 _IsolatedRNG）。"""
+    if not _last_year_generated:
+        with _IsolatedRNG(20261212):
+            for m in range(1, 13):
+                month_entries(month_offset_of(YEAR - 1, m))
+        _last_year_generated.append(True)
+    return month_entries(month_offset_of(YEAR - 1, month))
+
+
 class _IsolatedRNG:
     """临时换掉全局随机数序列。往年的月份是新造的，要是在全局序列里接着取随机数，
     排在它后面生成的假数据（净资产走势、体重）都会跟着变；用自己的序列生成就不影响别人。"""
@@ -586,9 +657,11 @@ def net_reductions(items):
     return by_cat, by_member, by_benef, total
 
 
-def statistics(items, year=YEAR, month=MONTH, member_id=None):
+def statistics(items, year=YEAR, month=MONTH, member_id=None, start=None, end=None, months=None):
     """一条 GET /statistics 的回答。items 是这个查询范围内的账目；year 决定 months 表是哪一年，
-    member_id 给了时 months 表只算这个成员（按成员看统计时，柱状图和顶上的卡片才是同一个人）。"""
+    member_id 给了时 months 表只算这个成员（按成员看统计时，柱状图和顶上的卡片才是同一个人）；
+    start / end 是自定义区间（months 恒空，带 startDate / endDate）；
+    months 直接给表（造「这个范围没有账目」的回答时传空表）。"""
     totals = totals_of(items)
     refund = float(totals["refundIncome"])
     reimburse = sum(float(e["amount"]) for e in items if e["businessKind"] == "REIMBURSEMENT")
@@ -608,8 +681,10 @@ def statistics(items, year=YEAR, month=MONTH, member_id=None):
         {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
          "gross": r["amount"],
          "net": money(float(r["amount"]) - red_by_cat.get(r["categoryId"], 0.0))} for r in cat_rows]
+    if months is None:
+        months = months_table(("expense", "income"), year, member_id) if start is None else []
     consumption_months = []
-    for row in months_table(("expense", "income"), year, member_id):
+    for row in months:
         month_offset = month_offset_of(year, row["month"])
         month_rows = entries_of_month(month_offset, member_id) if month_offset <= 0 else []
         month_gross = float(totals_of(month_rows)["expense"]) if month_rows else 0.0
@@ -621,7 +696,7 @@ def statistics(items, year=YEAR, month=MONTH, member_id=None):
         "categories": [{"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
                         "amount": r["amount"]} for r in cat_rows],
         "members": member_rows,
-        "months": months_table(("expense", "income"), year, member_id),
+        "months": months,
         "beneficiaries": [{"key": k, "expense": money(v)} for k, v in beneficiaries.items()],
         "consumption": {
             "summary": {
@@ -638,8 +713,52 @@ def statistics(items, year=YEAR, month=MONTH, member_id=None):
                                "net": money(v - red_by_benef.get(k, 0.0))} for k, v in beneficiaries.items()],
             "months": consumption_months,
         },
-        "startDate": None, "endDate": None,
+        "startDate": start, "endDate": end,
     }
+
+
+def empty_statistics(**kwargs):
+    """「这个范围没有账目」的回答，各项都是 0。拿不准的查询（很早的月份、没造数据的自定义区间）回它——
+    以前回的是当月的数据，页面标题写着别的月份，数字却是这个月的。"""
+    return statistics([], months=[], **kwargs)
+
+
+def month_items(year, month, member_id=None):
+    """某一年的某个月的账目：今年、去年有，更早的年份没有造。"""
+    if year == YEAR:
+        offset = month_offset_of(YEAR, month)
+        return entries_of_month(offset, member_id) if offset <= 0 else []
+    if year == YEAR - 1:
+        return pick(last_year_month(month), member_id)
+    return []
+
+
+def this_year_items(member_id=None):
+    """今年 1 月到当月的全部账目。按月份从小到大取（第一次调用时就把前面几个月都生成出来，
+    生成的先后顺序不变，随机数序列也不变）。"""
+    out = []
+    for month in range(1, MONTH + 1):
+        out.extend(month_items(YEAR, month, member_id))
+    return out
+
+
+def last_year_items(member_id=None):
+    return [e for m in range(1, 13) for e in pick(last_year_month(m), member_id)]
+
+
+def items_of_year(year, member_id=None):
+    if year == YEAR:
+        return this_year_items(member_id)
+    if year == YEAR - 1:
+        return last_year_items(member_id)
+    return []
+
+
+def category_net(items):
+    """各分类的净支出（毛支出 − 落在这个分类上的退款和报销）：分类走势、结构图、预算使用率都是这个口径。"""
+    red_by_cat = net_reductions(items)[0]
+    return {r["categoryId"]: money(float(r["amount"]) - red_by_cat.get(r["categoryId"], 0.0))
+            for r in by_category(items)}
 
 
 def features():
@@ -731,23 +850,26 @@ def budget_yearly():
         if offset > 0:
             months.append({"month": f"{YEAR}-{m:02d}", "netExpense": "0.00"})
         else:
-            months.append({"month": f"{YEAR}-{m:02d}", "netExpense": totals_of(month_entries(max(offset, -11)))["expense"]})
+            # 净支出和统计页是同一个口径（毛支出 − 退款 − 报销）。以前这里用的是毛支出，
+            # 卡片副标题写着「净支出 · 消费口径」，数字却比统计页大一截
+            months.append({"month": f"{YEAR}-{m:02d}", "netExpense": net_expense_of(month_entries(offset))[0]})
     spent = sum(float(r["netExpense"]) for r in months)
     return {"year": YEAR, "total": "120000.00", "spentYtd": money(spent), "months": months}
 
 
 def category_trends():
-    rows = by_category(sum((month_entries(-k) for k in range(0, min(MONTH - 1, 6) + 1)), []))
+    """各分类全年 12 个月的净支出，直接取每个月的真实账目。以前是随机数：居住（每月固定 6,900 的房租）
+    的走势在 4 千到 1 万之间乱跳，分类走势弹层、结构图上的数字和统计页对不上。"""
+    rows = by_category(this_year_items())[:8]
     out = []
-    for r in rows[:8]:
+    for r in rows:
         monthly = []
         for m in range(1, 13):
             offset = month_offset_of(YEAR, m)
             if offset > 0:
                 monthly.append("0.00")
-            else:
-                base = float(r["amount"]) / max(1, min(MONTH - 1, 6) + 1)
-                monthly.append(money(base * rng.uniform(0.5, 1.5)))
+                continue
+            monthly.append(category_net(month_entries(offset)).get(r["categoryId"], "0.00"))
         out.append({"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
                     "total": money(sum(float(x) for x in monthly)), "monthly": monthly})
     return {"year": YEAR, "categories": out}
@@ -765,48 +887,72 @@ def heatmap():
 
 
 def fund_flow():
-    cur = month_entries(0)
-    t = totals_of(cur)
-    cat_rows = by_category(cur)
-    # 收入链接按真实账目按「分类 → 到账账户」聚合，合计 = totalIncome
+    """资金流向（全年）：左边的收入 → 中间的账户 → 右边的支出分类。数字都是今年的真实合计；
+    以前用的是当月的分类，节点顺序和「钱花在哪里」的全年排名对不上。
+    每个分类只有一条线：记在今年付这个分类付得最多的那个账户上（线太多图会打结）。"""
+    items = this_year_items()
+    t = totals_of(items)
+    # 收入：分类 → 到账账户（合计 = totalIncome）
     income_links = {}
-    for e in cur:
+    for e in items:
         if e["type"] != "INCOME":
             continue
         key = (e["categoryName"], e["accountName"])
         income_links[key] = income_links.get(key, 0.0) + float(e["amount"])
     links = [{"source": cname, "target": aname, "value": money(value)}
              for (cname, aname), value in sorted(income_links.items(), key=lambda kv: -kv[1])]
-    # 支出链接把全部分类列上（合计 = totalExpense），另加两条账户间互转示意
-    for r in cat_rows:
-        links.append({"source": "招商银行", "target": r["name"], "value": r["amount"]})
-    links.append({"source": "招商银行", "target": "微信钱包", "value": "2000.00"})
-    links.append({"source": "招商银行", "target": "支付宝", "value": "1500.00"})
+    # 支出：账户 → 分类
+    paid_by = {}
+    for e in items:
+        if e["type"] != "EXPENSE":
+            continue
+        by_account = paid_by.setdefault(e["categoryName"], {})
+        by_account[e["accountName"]] = by_account.get(e["accountName"], 0.0) + float(e["amount"])
+    for r in by_category(items):
+        by_account = paid_by[r["name"]]
+        links.append({"source": max(by_account, key=by_account.get), "target": r["name"], "value": r["amount"]})
+    # 账户之间的转账
+    for transfer in transfers_page()["items"]:
+        links.append({"source": transfer["outAccountName"], "target": transfer["inAccountName"],
+                      "value": transfer["amount"]})
+    account_names = {a["name"] for a in ACCOUNTS}
     return {
         "incomeNodes": sorted({cname for cname, _ in income_links}),
-        "accountNodes": ["招商银行", "微信钱包", "支付宝"],
-        "expenseNodes": [r["name"] for r in cat_rows], "links": links,
+        "accountNodes": sorted({end for link in links for end in (link["source"], link["target"]) if end in account_names}),
+        "expenseNodes": [r["name"] for r in by_category(items)],
+        "links": links,
         "totalIncome": t["income"], "totalExpense": t["expense"],
     }
 
 
 def year_compare():
-    year_items = [e for k in range(0, MONTH) for e in month_entries(-k)]
-    rows = by_category(year_items)[:6]
-    months = [{"month": m, "thisYear": months_table(("expense", "income"))[m - 1]["expense"],
-               "lastYear": money(rng.uniform(8000, 17000))} for m in range(1, MONTH + 1)]
+    """今年和去年的对比：去年每个月的数是真实的去年账目（以前是随机数）。"""
+    rows = by_category(this_year_items())[:6]
+    last_rows = {r["categoryId"]: r for r in by_category(last_year_items())}
+    months = []
+    for m in range(1, MONTH + 1):
+        months.append({"month": m,
+                       "thisYear": totals_of(month_items(YEAR, m))["expense"],
+                       "lastYear": totals_of(month_items(YEAR - 1, m))["expense"]})
+    categories = []
+    for r in rows:
+        last = last_rows.get(r["categoryId"])
+        categories.append({"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
+                           "thisYear": r["amount"], "lastYear": last["amount"] if last else "0.00"})
     return {
         "year": YEAR,
         "thisTotal": money(sum(float(row["thisYear"]) for row in months)),
         "lastTotal": money(sum(float(row["lastYear"]) for row in months)),
-        "categories": [
-            {"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
-             "thisYear": r["amount"], "lastYear": money(float(r["amount"]) * rng.uniform(0.6, 1.4))} for r in rows],
+        "categories": categories,
         "months": months,
     }
 
 
-ACCOUNT_BALANCES = [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"), ("-2156.44", "0.00")]
+# 信用卡这一期账单：已出账、已还、未出账。欠款 = 本期未还 + 未出账——账户页、净资产页、财务体检里是同一个数
+CREDIT_BILLED, CREDIT_REPAID, CREDIT_UNBILLED = "3152.60", "1000.00", "860.12"
+CREDIT_OUTSTANDING = Decimal(CREDIT_BILLED) - Decimal(CREDIT_REPAID)
+ACCOUNT_BALANCES = [("5236.18", "0.00"), ("318.66", "0.00"), ("1204.30", "500.00"),
+                    ("-" + str(CREDIT_OUTSTANDING + Decimal(CREDIT_UNBILLED)), "0.00")]
 
 
 def accounts_full():
@@ -824,38 +970,46 @@ def accounts_full():
 
 
 def credit_bills():
-    # 账单日 10 号、还款日 28 号：本月 28 号还没过就用本月，过了滚到下月（daysUntilDue 恒 >= 0，
-    # 月末 29–31 号、闰年 2 月 29 号也不会出现负数倒计时）
-    due_offset = 0
-    due = month_first(0) + datetime.timedelta(days=27)  # 每月 1 号 + 27 天 = 28 号（2 月也不越界）
-    while due < TODAY:
-        due_offset += 1
-        due = month_first(due_offset) + datetime.timedelta(days=27)
+    """信用卡最新一期账单（账单日 10 号、还款日 28 号）：最近过去的一个 10 号出账，消费区间是上个月 11 号
+    到这个月 10 号，还款日是出账当月的 28 号（今天已过 28 号就顺延到下个月 28 号）。
+    以前出账日、消费区间、还款日各算各的，会出现「10-11 ~ 11-10 账单」配「12 月 28 日还款」。"""
+    issued = TODAY.replace(day=10)
+    if issued > TODAY:
+        issued = (issued.replace(day=1) - datetime.timedelta(days=1)).replace(day=10)
+    period_start = (issued.replace(day=1) - datetime.timedelta(days=1)).replace(day=1) + datetime.timedelta(days=10)
+    due = issued.replace(day=28)
+    if due < TODAY:
+        due = (issued.replace(day=1) + datetime.timedelta(days=32)).replace(day=1).replace(day=28)
     return [{
         "accountId": 4, "name": "信用卡", "icon": "credit-card", "statementDay": 10, "dueDay": 28,
-        "statementDate": dstr(month_first(due_offset - 1) + datetime.timedelta(days=9)),
-        "periodStart": dstr(month_first(due_offset - 2) + datetime.timedelta(days=10)),
-        "dueDate": dstr(due),
-        "daysUntilDue": (due - TODAY).days, "billed": "3152.60", "repaid": "1000.00", "outstanding": "2152.60",
-        "unbilled": "860.12", "balance": "-2156.44",
+        "statementDate": dstr(issued), "periodStart": dstr(period_start), "dueDate": dstr(due),
+        "daysUntilDue": (due - TODAY).days, "billed": CREDIT_BILLED, "repaid": CREDIT_REPAID,
+        "outstanding": str(CREDIT_OUTSTANDING), "unbilled": CREDIT_UNBILLED, "balance": ACCOUNT_BALANCES[3][0],
     }]
 
 
 def transfers_page():
+    """本月的账户间转账（和资金流向图里的账户间连线是同一份）。"""
+    def day(n):
+        return month_first(0) + datetime.timedelta(days=n)
+
+    items = [
+        {"id": 7, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 4, "inAccountName": "信用卡",
+         "amount": "1000.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
+         "occurredOn": dstr(day(2)), "occurredTime": "20:15:00", "note": "信用卡还款",
+         "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(day(2), 20, 15), "version": 1},
+        {"id": 8, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 2, "inAccountName": "微信钱包",
+         "amount": "2000.00", "feeAmount": "2.00", "memberId": 2, "memberNickname": "老婆",
+         "occurredOn": dstr(day(5)), "occurredTime": "12:00:00", "note": None,
+         "createdBy": 2, "createdByNickname": "老婆", "createdAt": iso(day(5), 12, 0), "version": 1},
+        {"id": 9, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 3, "inAccountName": "支付宝",
+         "amount": "1500.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
+         "occurredOn": dstr(day(8)), "occurredTime": "09:30:00", "note": "转到支付宝",
+         "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(day(8), 9, 30), "version": 1},
+    ]
     return {
-        "items": [
-            {"id": 7, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 4, "inAccountName": "信用卡",
-             "amount": "1000.00", "feeAmount": None, "memberId": 1, "memberNickname": "Hel",
-             "occurredOn": dstr(month_first(0) + datetime.timedelta(days=2)), "occurredTime": "20:15:00", "note": "信用卡还款",
-             "createdBy": 1, "createdByNickname": "Hel", "createdAt": iso(month_first(0) + datetime.timedelta(days=2), 20, 15),
-             "version": 1},
-            {"id": 8, "outAccountId": 1, "outAccountName": "招商银行", "inAccountId": 2, "inAccountName": "微信钱包",
-             "amount": "2000.00", "feeAmount": "2.00", "memberId": 2, "memberNickname": "老婆",
-             "occurredOn": dstr(month_first(0) + datetime.timedelta(days=5)), "occurredTime": "12:00:00", "note": None,
-             "createdBy": 2, "createdByNickname": "老婆", "createdAt": iso(month_first(0) + datetime.timedelta(days=5), 12, 0),
-             "version": 1},
-        ],
-        "total": 2, "page": 1, "size": 20, "totalAmount": "3000.00",
+        "items": items, "total": len(items), "page": 1, "size": 20,
+        "totalAmount": money(sum(float(item["amount"]) for item in items)),
     }
 
 
@@ -923,36 +1077,57 @@ def settlement_view(entry):
     }
 
 
+def receivable_sources():
+    """两笔应收款对应的原账目（已经并进了本月 / 上月的账单）。"""
+    month_entries(0)
+    if len(_extra_entries) < len(EXTRA_SPECS):
+        month_entries(-1)
+    return [_extra_entries[key] for key, *_ in EXTRA_SPECS]
+
+
 def receivables_list():
+    """应收款从对应的原账目推导（以前引用的是两笔不存在的账目：编号 3001 / 3002，点「查看原账目」找不到）。"""
+    travel, dinner = receivable_sources()
+    travel_day = datetime.date.fromisoformat(travel["occurredOn"])
+    travel_due = travel_day + datetime.timedelta(days=14)
+    rows = [
+        {"id": 5, "version": 1, "sourceEntryId": travel["id"], "kind": "REIMBURSEMENT", "counterparty": "公司",
+         "expectedAmount": travel["amount"], "receivedAmount": "0.00", "outstandingAmount": travel["amount"],
+         "expectedOn": dstr(travel_due),
+         "note": "出差垫付的酒店和高铁票", "active": True,
+         "overdue": travel_due < TODAY, "progress": "PENDING", "createdAt": travel["createdAt"],
+         "sourceAmount": travel["amount"], "sourceCategoryName": travel["categoryName"],
+         "sourceOccurredOn": travel["occurredOn"],
+         "sourceMemberId": travel["memberId"], "sourceMemberNickname": travel["memberNickname"]},
+        {"id": 6, "version": 1, "sourceEntryId": dinner["id"], "kind": "ADVANCE", "counterparty": "朋友小王",
+         "expectedAmount": dinner["amount"], "receivedAmount": "100.00",
+         "outstandingAmount": money(float(dinner["amount"]) - 100.0),
+         "expectedOn": dstr(TODAY + datetime.timedelta(days=9)),
+         "note": "聚餐垫付", "active": True,
+         "overdue": False, "progress": "PARTIAL", "createdAt": dinner["createdAt"],
+         "sourceAmount": dinner["amount"], "sourceCategoryName": dinner["categoryName"],
+         "sourceOccurredOn": dinner["occurredOn"],
+         "sourceMemberId": dinner["memberId"], "sourceMemberNickname": dinner["memberNickname"]},
+    ]
     return {
-        "items": [
-            {"id": 5, "version": 1, "sourceEntryId": 3001, "kind": "REIMBURSEMENT", "counterparty": "公司",
-             "expectedAmount": "1280.00", "receivedAmount": "0.00", "outstandingAmount": "1280.00",
-             "expectedOn": dstr(TODAY - datetime.timedelta(days=6)), "note": "出差垫付的酒店和高铁票", "active": True,
-             "overdue": True, "progress": "PENDING", "createdAt": iso(TODAY - datetime.timedelta(days=20)),
-             "sourceAmount": "1280.00", "sourceCategoryName": "交通", "sourceOccurredOn": dstr(TODAY - datetime.timedelta(days=20)),
-             "sourceMemberId": 1, "sourceMemberNickname": "Hel"},
-            {"id": 6, "version": 1, "sourceEntryId": 3002, "kind": "ADVANCE", "counterparty": "朋友小王",
-             "expectedAmount": "260.00", "receivedAmount": "100.00", "outstandingAmount": "160.00",
-             "expectedOn": dstr(TODAY + datetime.timedelta(days=9)), "note": "聚餐垫付", "active": True,
-             "overdue": False, "progress": "PARTIAL", "createdAt": iso(TODAY - datetime.timedelta(days=3)),
-             "sourceAmount": "260.00", "sourceCategoryName": "餐饮", "sourceOccurredOn": dstr(TODAY - datetime.timedelta(days=3)),
-             "sourceMemberId": 2, "sourceMemberNickname": "老婆"},
-        ],
-        "total": 2, "progressFilter": "open",
-        "totals": {"count": 2, "outstanding": "1440.00", "overdueOutstanding": "1280.00"},
+        "items": rows, "total": len(rows), "progressFilter": "open",
+        "totals": {"count": len(rows),
+                   "outstanding": money(sum(float(r["outstandingAmount"]) for r in rows)),
+                   "overdueOutstanding": money(sum(float(r["outstandingAmount"]) for r in rows if r["overdue"]))},
         "nextCursor": None,
     }
 
 
 def receivables_view(row=None):
-    """按传入的列表行生成详情（缺省用列表第 2 行）：:n 路由按被点的 id 回答对应那条"""
+    """按传入的列表行生成详情（缺省用列表第 2 行）：:n 路由按被点的 id 回答对应那条。原账目就是账单里的那一笔。"""
     row = row or receivables_list()["items"][1]
-    icon = CAT_BY_NAME.get(row["sourceCategoryName"], CAT_BY_NAME["其他"])["icon"]
+    sources = {entry["id"]: entry for entry in receivable_sources()}
+    source_entry = sources[row["sourceEntryId"]]
     source = {
-        "id": row["sourceEntryId"], "amount": row["sourceAmount"], "categoryName": row["sourceCategoryName"],
-        "categoryIcon": icon, "occurredOn": row["sourceOccurredOn"], "note": "和朋友聚餐",
-        "memberId": row["sourceMemberId"], "memberNickname": row["sourceMemberNickname"],
+        "id": source_entry["id"], "amount": source_entry["amount"], "categoryName": source_entry["categoryName"],
+        "categoryIcon": source_entry["categoryIcon"], "occurredOn": source_entry["occurredOn"],
+        "note": source_entry["note"],
+        "memberId": source_entry["memberId"], "memberNickname": source_entry["memberNickname"],
     }
     received = float(row["receivedAmount"])
     receipts = []
@@ -971,16 +1146,71 @@ def receivables_view(row=None):
     }
 
 
-def trash_page():
-    src = month_entries(0)
-    out = []
-    for e in src[:3]:
-        row = {k: v for k, v in e.items() if k not in ("budgetNotice", "anomalyNotice")}
+def deleted_time(entry):
+    """回收站里的删除时间：记完账半小时后删的；今天的账目不晚于「现在」（以前直接用记帐时间）。"""
+    created = datetime.datetime.strptime(entry["createdAt"], "%Y-%m-%dT%H:%M:%SZ")
+    latest = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(minutes=10)
+    deleted = min(created + datetime.timedelta(minutes=35), max(latest, created + datetime.timedelta(minutes=2)))
+    return deleted.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def take_out_trash(items):
+    """把最近的几笔（最多三笔）普通支出挪进回收站：它们从账单里消失，只出现在回收站里。
+    退款 / 报销引用的来源账目、应收款对应的原账目不能动（别处的数字靠它们算）。"""
+    protected = {e["sourceEntryId"] for e in items if e["businessKind"] in ("REFUND", "REIMBURSEMENT")}
+    protected.update(entry["id"] for entry in _extra_entries.values())
+    yesterday = dstr(TODAY - datetime.timedelta(days=1))
+
+    def removable(entry):
+        return (entry["type"] == "EXPENSE" and entry["businessKind"] == "NORMAL"
+                and entry["id"] not in protected)
+
+    ordered = sorted([e for e in items if removable(e)],
+                     key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
+    # 优先拿昨天的（今天的还要留在账单里，账单首屏才有「今天」这一组），
+    # 昨天不够三笔再往前找，最后才动今天的
+    picked = ([e for e in ordered if e["occurredOn"] == yesterday]
+              + [e for e in ordered if e["occurredOn"] < yesterday]
+              + [e for e in ordered if e["occurredOn"] == dstr(TODAY)])[:3]
+    for entry in picked:
+        items.remove(entry)
+        row = {k: v for k, v in entry.items() if k not in ("budgetNotice", "anomalyNotice")}
         row["deletedBy"] = 1
         row["deletedByNickname"] = "Hel"
-        row["deletedAt"] = e["createdAt"]
-        out.append(row)
-    return {"items": out, "total": len(out), "nextCursor": None, "hasMore": False}
+        row["deletedAt"] = deleted_time(entry)
+        _trashed.append(row)
+
+
+def extra_entries_for(template, first, last):
+    """应收款对应的两笔原账目：照一条现成账目抄出来再改字段，不取随机数（不打乱排在后面的假数据）。"""
+    out = []
+    for key, days_ago, category, amount, note, member, account, hh, mm in EXTRA_SPECS:
+        day = TODAY - datetime.timedelta(days=days_ago)
+        if not first <= day <= last or key in _extra_entries:
+            continue
+        category_row = CAT_BY_NAME[category]
+        entry = dict(template)
+        entry.update({
+            "id": new_id(), "type": "EXPENSE", "amount": amount,
+            "categoryId": category_row["id"], "categoryName": category_row["name"],
+            "categoryIcon": category_row["icon"], "categoryColor": category_row["color"],
+            "memberId": member["id"], "memberNickname": member["nickname"], "beneficiary": None,
+            "accountId": account["id"], "accountName": account["name"],
+            "occurredOn": dstr(day), "occurredTime": f"{hh:02d}:{mm:02d}:00", "note": note,
+            "createdBy": member["id"], "createdByNickname": member["nickname"],
+            "updatedBy": member["id"], "updatedByNickname": member["nickname"],
+            "createdAt": iso(day, hh, mm), "updatedAt": iso(day, hh, mm), "version": 1,
+            "businessKind": "NORMAL", "sourceEntryId": None, "discountAmount": None,
+            "budgetNotice": None, "anomalyNotice": None,
+        })
+        _extra_entries[key] = entry
+        out.append(entry)
+    return out
+
+
+def trash_page():
+    month_entries(0)  # 回收站里的账目是在生成本月账目时挑出来的
+    return {"items": _trashed, "total": len(_trashed), "nextCursor": None, "hasMore": False}
 
 
 def next_due(rule):
@@ -1006,21 +1236,45 @@ def next_due(rule):
     return due, (due - TODAY).days
 
 
+def last_due(rule):
+    """按规则自己的周期算最近一次已经发生的日子（不晚于今天）。"""
+    freq = rule["frequency"]
+    if freq == "MONTHLY":
+        for offset in (0, -1, -2):
+            first, last = month_first(offset), month_last(offset)
+            candidate = first + datetime.timedelta(days=min(rule["dayOfMonth"], last.day) - 1)
+            if candidate <= TODAY:
+                return candidate
+    if freq == "YEARLY":
+        candidate = datetime.date(YEAR, rule["monthOfYear"], rule["dayOfMonth"])
+        return candidate if candidate <= TODAY else datetime.date(YEAR - 1, rule["monthOfYear"], rule["dayOfMonth"])
+    # 每周：本周（或最近一个）对应的周几，周一 = 1 … 周日 = 7，Python 的 weekday() 周一是 0
+    return TODAY - datetime.timedelta(days=(TODAY.weekday() - (rule["dayOfWeek"] - 1)) % 7)
+
+
 def recurring_list():
-    # (备注, 所属分类, 频率, 金额, 每月几号)。周期账单页的标题取备注，订阅页显示「分类 · 备注」。
-    # 分类要各归各位：以前拿规则名当分类名去查，没有一个查得到，四条规则全落到了「娱乐」
+    # (备注, 所属分类, 类型, 频率, 金额, 每月几号, 谁)。周期账单页的标题取备注，订阅页显示「分类 · 备注」。
+    # 分类要各归各位：以前拿规则名当分类名去查，没有一个查得到，四条规则全落到了「娱乐」。
+    # 两份工资也登记成周期规则（每月 10 日）：账单里 10 日的那两笔工资就是它们生成的，
+    # 订阅页「周期收入」= 两条工资规则的月化合计（后端就是这么算的）
     rows = []
-    for note, category, freq, amount, day in [("房租", "居住", "MONTHLY", "6900.00", 1),
-                                              ("自动续费", "娱乐", "MONTHLY", "25.00", 15),
-                                              ("健身卡", "医疗", "YEARLY", "2400.00", 3),
-                                              ("#团购", "买菜", "WEEKLY", "80.00", None)]:
+    for note, category, kind, freq, amount, day, member in [
+            ("房租", "居住", "EXPENSE", "MONTHLY", money(RENT), 1, MEMBERS[0]),
+            ("自动续费", "娱乐", "EXPENSE", "MONTHLY", "25.00", 15, MEMBERS[0]),
+            ("健身卡", "医疗", "EXPENSE", "YEARLY", "2400.00", 3, MEMBERS[0]),
+            ("#团购", "买菜", "EXPENSE", "WEEKLY", "80.00", None, MEMBERS[0]),
+            ("Hel 的工资", "工资", "INCOME", "MONTHLY", money(SALARY_HEL), SALARY_DAY, MEMBERS[0]),
+            ("老婆的工资", "工资", "INCOME", "MONTHLY", money(SALARY_WIFE), SALARY_DAY, MEMBERS[1])]:
         c = CAT_BY_NAME[category]
+        schedule = {"frequency": freq, "dayOfMonth": day, "dayOfWeek": 1 if freq == "WEEKLY" else None,
+                    "monthOfYear": 3 if freq == "YEARLY" else None}
         rows.append({
-            "id": new_id(), "type": "EXPENSE", "amount": amount, "categoryId": c["id"], "categoryName": c["name"],
-            "categoryIcon": c["icon"], "categoryColor": c["color"], "memberId": 1, "memberNickname": "Hel",
-            "frequency": freq, "dayOfMonth": day, "dayOfWeek": 1 if freq == "WEEKLY" else None,
-            "monthOfYear": 3 if freq == "YEARLY" else None, "intervalDays": None, "note": note, "active": True,
-            "startDate": None, "endDate": None, "lastGeneratedOn": dstr(month_first(0)),
+            "id": new_id(), "type": kind, "amount": amount, "categoryId": c["id"], "categoryName": c["name"],
+            "categoryIcon": c["icon"], "categoryColor": c["color"],
+            "memberId": member["id"], "memberNickname": member["nickname"],
+            "frequency": freq, "dayOfMonth": day, "dayOfWeek": schedule["dayOfWeek"],
+            "monthOfYear": schedule["monthOfYear"], "intervalDays": None, "note": note, "active": True,
+            "startDate": None, "endDate": None, "lastGeneratedOn": dstr(last_due(schedule)),
         })
     return rows
 
@@ -1046,10 +1300,12 @@ def goals():
 
 
 def subscriptions_overview():
-    """固定成本总览从周期规则推导：activeCount / 月度合计与「周期账单」列表一致（同一份真实数据）"""
+    """固定成本总览从周期规则推导：activeCount / 月度合计与「周期账单」列表一致（同一份真实数据）。
+    月度支出、年合计只算支出规则；周期收入是收入规则的月化合计（以前取的是当月的全部收入）。"""
     rules = recurring_list()
     rows = []
-    monthly_total = 0.0
+    monthly_expense = 0.0
+    monthly_income = 0.0
     for r in rules:
         amount = float(r["amount"])
         if r["frequency"] == "YEARLY":
@@ -1058,7 +1314,10 @@ def subscriptions_overview():
             equivalent = amount * 30 / 7
         else:
             equivalent = amount
-        monthly_total += equivalent
+        if r["type"] == "INCOME":
+            monthly_income += equivalent
+        else:
+            monthly_expense += equivalent
         due, days = next_due(r)
         rows.append({
             "id": r["id"], "type": r["type"], "amount": r["amount"], "frequency": r["frequency"],
@@ -1067,56 +1326,111 @@ def subscriptions_overview():
             "nextDue": dstr(due), "daysUntil": days,
             "monthlyEquivalent": money(equivalent), "intervalDays": r["intervalDays"],
         })
-    # 「即将扣款」按倒计时排（页面直接按这个顺序取前 8 条）。以前四条的日期都写死成 6 天后
+    # 「即将扣款」按倒计时排（页面直接按这个顺序取前 8 条）
     rows.sort(key=lambda row: (row["daysUntil"], row["id"]))
-    return {"monthlyExpense": money(monthly_total), "monthlyIncome": totals_of(month_entries(0))["income"],
-            "yearlyExpense": money(monthly_total * 12), "activeCount": len(rows), "items": rows}
+    return {"monthlyExpense": money(monthly_expense), "monthlyIncome": money(monthly_income),
+            "yearlyExpense": money(monthly_expense * 12), "activeCount": len(rows), "items": rows}
+
+
+def budget_remark():
+    """聊天里老婆提醒预算的那句话，按真实的预算使用率（净支出 / 分类上限）来说：哪个分类超了、快满了就说哪个。"""
+    net = category_net(month_entries(0))
+    limits = budget_overview()["categories"]
+    if not limits:
+        return "这个月预算还宽裕，周末吃点好的～"
+    rates = []
+    for limit in limits:
+        name = next(c["name"] for c in CATEGORIES if c["id"] == limit["categoryId"])
+        rates.append((name, float(net.get(limit["categoryId"], "0.00")) / float(limit["amount"])))
+    name, ratio = max(rates, key=lambda item: item[1])
+    if ratio > 1.0:
+        return f"这个月{name}预算超了，注意一点～"
+    if ratio >= 0.8:
+        return f"这个月{name}预算快用完了，注意一点～"
+    return "这个月预算还宽裕，周末吃点好的～"
 
 
 def chat():
+    yesterday = TODAY - datetime.timedelta(days=1)
+    # 消息是昨晚的：无论截图在一天里的什么时候拍，它们都已经发生了
     messages = [
-        {"seq": "1", "kind": "USER", "senderId": 2, "clientMessageId": "m1", "content": "今晚一起吃饭吗？", "createdAt": iso(TODAY, 11, 20),
-         "attachments": None},
-        {"seq": "2", "kind": "USER", "senderId": 1, "clientMessageId": "m2", "content": "好呀，我来记一笔 #聚餐", "createdAt": iso(TODAY, 11, 24),
-         "attachments": None},
-        {"seq": "3", "kind": None, "senderId": 2, "clientMessageId": "m3", "content": "这个月餐饮预算快用完了，注意一点～",
-         "createdAt": iso(TODAY, 11, 25), "attachments": None},
-        {"seq": "4", "kind": "USER", "senderId": 2, "clientMessageId": "m4", "content": "票据拍给你了", "createdAt": iso(TODAY, 11, 40),
-         "attachments": [{"id": "a1", "fileName": "receipt.jpg", "size": 184320, "contentType": "image/jpeg", "image": True}]},
+        {"seq": "1", "kind": "USER", "senderId": 2, "clientMessageId": "m1", "content": "今晚一起吃饭吗？",
+         "createdAt": iso(yesterday, 20, 10), "attachments": None},
+        {"seq": "2", "kind": "USER", "senderId": 1, "clientMessageId": "m2", "content": "好呀，我来记一笔 #聚会",
+         "createdAt": iso(yesterday, 20, 14), "attachments": None},
+        {"seq": "3", "kind": None, "senderId": 2, "clientMessageId": "m3", "content": budget_remark(),
+         "createdAt": iso(yesterday, 20, 15), "attachments": None},
+        {"seq": "4", "kind": "USER", "senderId": 2, "clientMessageId": "m4", "content": "票据拍给你了",
+         "createdAt": iso(yesterday, 20, 40),
+         "attachments": [{"id": "a1", "fileName": "receipt.jpg", "size": CHAT_ATTACHMENT_BYTES,
+                          "contentType": "image/jpeg", "image": True}]},
     ]
     state = {
         "available": True, "peer": {"id": 2, "nickname": "老婆"}, "lastSeq": "4", "lastReadSeq": "3",
-        "peerLastReadSeq": "2", "unreadCount": 1, "firstUnreadSeq": "4", "stateVersion": "4", "userId": 1, "familyId": 1,
+        "peerLastReadSeq": "2", "unreadCount": 1, "firstUnreadSeq": "4", "stateVersion": "4", "userId": 1,
+        "familyId": 1,
     }
     return state, {"items": messages, "hasMore": False}, {"enabled": True, "maxFiles": 5, "maxBytes": 20971520}
 
 
+AUTOMATION_TASKS = {
+    # 任务清单照后端 AutomationAdminController.tasks() 的原样：键是任务 id（点「立即运行」时原样回传），值是说明文字。
+    # 以前把说明写成了状态（「ok: 04:35」），页面上每行的标题就成了这个
+    "review-push": "立即生成上月复盘并推送（GLM，10–30 秒）",
+    "missed-entry": "立即检查今天是否缺卡并推送",
+    "year-report": "立即推送上一年度报告（无账年跳过）",
+    "backup-check": "立即检查备份心跳（断档告警）",
+    "drill-check": "立即检查恢复演练结果",
+}
+
+
+def automation_routes():
+    """点「立即运行」时 App 会 POST admin/automation/<任务 id>；后端回 {"task": id, "status": "triggered"}。"""
+    return [("POST", ["admin", "automation", task], None, 200, "json", {"task": task, "status": "triggered"})
+            for task in AUTOMATION_TASKS]
+
+
+def last_backup_day():
+    """最近一次每日备份成功的日子：备份在（北京时间）凌晨 3:30 跑，今天已经跑过就是今天，否则是昨天。
+    以前写死成昨天：上午截图时今天的备份早就成功了。"""
+    now = now_shanghai()
+    candidate = now.replace(hour=3, minute=32, second=0, microsecond=0)
+    if candidate > now:
+        candidate -= datetime.timedelta(days=1)
+    return candidate.date()
+
+
+def last_sunday():
+    """最近一个已经过去的周日（每周日的恢复演练）：今天是周日就取上周日。"""
+    return TODAY - datetime.timedelta(days=(TODAY.weekday() + 1) % 7 or 7)
+
+
 def admin_fixtures():
+    # 用量总览里的数字从同一份假数据实算（以前是写死的：账目 312 笔，可今年一年就不止这个数）
+    entry_total = len(this_year_items()) + len(last_year_items())
+    since = dstr(TODAY - datetime.timedelta(days=30))
+    recent = sum(1 for e in this_year_items() if e["occurredOn"] >= since)
+    _, chat_page, _ = chat()
+    attachments = sum(len(message["attachments"] or []) for message in chat_page["items"])
     # restoreDrillLast 是「JSON 字符串」（内容是 RestoreDrill），不是裸日期
-    drill_day = TODAY - datetime.timedelta(days=4)
     restore_drill = json.dumps({
-        "date": drill_day.strftime("%Y%m%d"), "status": "ok", "entries": 312, "error": None,
+        "date": last_sunday().strftime("%Y%m%d"), "status": "ok", "entries": entry_total, "error": None,
     }, separators=(",", ":"))
     settings = {
         "registrationOpen": True, "familyMaxMembers": 6, "inviteCode": None, "weeklyReportEnabled": True,
-        "dueReminderEnabled": True, "automationEnabled": True, "backupLastDailyAt": iso(TODAY - datetime.timedelta(days=1), 4, 35),
+        "dueReminderEnabled": True, "automationEnabled": True,
+        "backupLastDailyAt": iso(last_backup_day(), 3, 32),
         "restoreDrillLast": restore_drill,
     }
     overview = {
-        "families": 1, "users": 2, "entries": 312, "entriesLast30d": 96, "chatMessages": 128, "chatAttachments": 14,
-        "attachmentBytes": 48320000, "pushSubscriptions": 0, "statements": 6, "receivables": 2,
+        "families": 1, "users": 2, "entries": entry_total, "entriesLast30d": recent,
+        "chatMessages": len(chat_page["items"]), "chatAttachments": attachments,
+        "attachmentBytes": CHAT_ATTACHMENT_BYTES * attachments, "pushSubscriptions": 0,
+        "statements": len(STATEMENT_MONTHS), "receivables": 2,
         "glm": {"maxPerFamilyPerWindow": 200, "activeWindows": 1, "usedTotal": 37},
-        "generatedAt": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    # 任务清单照后端 AutomationAdminController.tasks() 的原样：键是任务 id（点「立即执行」时原样回传），值是说明文字。
-    # 以前把说明写成了状态（「ok: 04:35」），页面上每行的标题就成了这个
-    automation = {"tasks": {
-        "review-push": "立即生成上月复盘并推送（GLM，10–30 秒）",
-        "missed-entry": "立即检查今天是否缺卡并推送",
-        "year-report": "立即推送上一年度报告（无账年跳过）",
-        "backup-check": "立即检查备份心跳（断档告警）",
-        "drill-check": "立即检查恢复演练结果",
-    }}
+    automation = {"tasks": AUTOMATION_TASKS}
     usage = [
         {"feature": "RECOGNIZE", "month": f"{YEAR}-{MONTH:02d}", "days": 12},
         {"feature": "CHAT_ATTACHMENT", "month": f"{YEAR}-{MONTH:02d}", "days": 5},
@@ -1124,19 +1438,28 @@ def admin_fixtures():
     return settings, overview, automation, usage
 
 
-def report_data():
-    months = [{"month": m, "expense": row["expense"], "income": row["income"]} for m, row in enumerate(months_table(("expense", "income")), 1)]
-    year_items = [e for k in range(0, MONTH) for e in month_entries(-k)]
-    cats = by_category(year_items)
-    biggest_src = max((e for e in year_items if e["type"] == "EXPENSE"), key=lambda e: float(e["amount"]))
-    biggest = {"note": biggest_src["note"], "amount": biggest_src["amount"], "occurredOn": biggest_src["occurredOn"]}
-    t = totals_of(year_items)
+def report_data(year=YEAR):
+    """年度报告（按年份算）。更早的年份没有造数据，回一份各项为 0 的。"""
+    items = items_of_year(year)
+    if items:
+        months = [{"month": m, "expense": row["expense"], "income": row["income"]}
+                  for m, row in enumerate(months_table(("expense", "income"), year), 1)]
+    else:
+        months = [{"month": m, "expense": "0.00", "income": "0.00"} for m in range(1, 13)]
+    cats = by_category(items)
+    expenses = [e for e in items if e["type"] == "EXPENSE"]
+    # 最大的一笔取这一年里最早的那次（账目是按月份从小到大排的，max 取到的是第一个最大值）：
+    # 房租每月都一样大，报「12 月 1 日」不如报第一次
+    biggest_src = max(expenses, key=lambda e: float(e["amount"])) if expenses else None
+    biggest = ({"note": biggest_src["note"], "amount": biggest_src["amount"], "occurredOn": biggest_src["occurredOn"]}
+               if biggest_src else None)
+    t = totals_of(items)
     # 成员行从同一年度账目实算：成员支出之和恒等于 totals.expense
-    member_rows = by_member(year_items)
-    counts = member_counts(year_items)
-    active_days = len({e["occurredOn"] for e in year_items if e["type"] == "EXPENSE"})
+    member_rows = by_member(items)
+    counts = member_counts(items)
+    active_days = len({e["occurredOn"] for e in expenses})
     return {
-        "year": YEAR,
+        "year": year,
         "totals": {"income": t["income"], "expense": t["expense"], "balance": t["balance"], "count": t["count"]},
         "months": months,
         "topCategories": [{"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
@@ -1163,7 +1486,7 @@ def review_data():
         movers.append({"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
                        "current": r["amount"], "previous": money(previous), "pct": pct,
                        "anomaly": previous > 0 and abs(pct) >= 50})
-    # 摘要文案按真实生成的环比写（别再写死「下降 70%」）
+    # 摘要按真实生成的数字写：环比、涨跌最大的那个分类、花得最多的分类
     cur_expense, prev_expense = float(t["expense"]), float(tp["expense"])
     if prev_expense > 0:
         pct = round(abs(cur_expense - prev_expense) / prev_expense * 100)
@@ -1171,8 +1494,19 @@ def review_data():
         change_text = f"这个月支出比上月{direction} {pct}%"
     else:
         change_text = "上个月没有支出记录"
+    # 「主要原因是哪个分类」：金额变化最大、而且涨跌方向和总支出一致的那个（只看幅度百分比会说出
+    # 「支出下降，主要是交通多花了 435%」这种自相矛盾的话）
+    sign = -1 if cur_expense < prev_expense else (1 if cur_expense > prev_expense else 0)
+    same_way = [m for m in movers if m["previous"] != "0.00"
+                and (float(m["current"]) - float(m["previous"])) * sign > 0]
+    if same_way:
+        biggest_mover = max(same_way, key=lambda m: abs(float(m["current"]) - float(m["previous"])))
+        verb = "多花了" if biggest_mover["pct"] > 0 else "少花了"
+        reason = f"主要是{biggest_mover['name']}{verb} {abs(biggest_mover['pct'])}%"
+    else:
+        reason = "各分类和上月差不多"
     top = cat_rows[0]["name"] if cat_rows else "餐饮"
-    summary = f"{change_text}，主要是没有大额购物。{top}是本月花得最多的分类，日常小额保持稳定。"
+    summary = f"{change_text}，{reason}。{top}是本月花得最多的分类。"
     return {
         "month": f"{YEAR}-{MONTH:02d}",
         "statistics": {"totals": {key: t[key] for key in ("income", "expense", "balance", "count", "refundIncome")},
@@ -1183,7 +1517,9 @@ def review_data():
                    "targetOn": dstr(TODAY + datetime.timedelta(days=200)), "pct": 40}],
         "statementStatus": "OPEN",
         "summary": summary,
-        "summaryCached": True, "summaryGeneratedAt": iso(TODAY, 8, 0), "summaryError": None, "summaryStale": False,
+        # 摘要是昨晚生成的：以前写今天 16:00，上午截图时它还没到
+        "summaryCached": True, "summaryGeneratedAt": iso(TODAY - datetime.timedelta(days=1), 23, 30),
+        "summaryError": None, "summaryStale": False,
     }
 
 
@@ -1199,7 +1535,8 @@ def health_report():
     for _ in range(MONTH):
         rng.uniform(0.8, 1.2)
     recent = [totals_of(month_entries(-k)) for k in range(min(6, MONTH))]
-    avg_expense = sum(float(r["expense"]) for r in recent) / len(recent)
+    # 最近几个月一笔支出都没有（年初月初）时按 1 算，别除零
+    avg_expense = (sum(float(r["expense"]) for r in recent) / len(recent)) or 1.0
     balances = [(a["type"], float(balance)) for a, (balance, _initial) in zip(ACCOUNTS, ACCOUNT_BALANCES)]
     emergency_fund = sum(b for kind, b in balances if kind == "ASSET")
     credit_debt = -sum(b for kind, b in balances if kind == "CREDIT")
@@ -1251,40 +1588,64 @@ def make_png(width=360, height=270):
 
 def statistics_routes(cur):
     """GET /statistics 按查询条件各回各的数据。stub 只核对路由里列出的那几个查询参数，越具体的越要排前面：
-    年 + 月（今年每个月、去年同月）→ 整年，每一档里「我」「老婆」排在「家庭」前面；最后一条不带查询条件，兜底。
-    以前只有一条不带条件的路由，年 / 月两种请求拿到同一份数据：按年模式的顶部卡片显示的是 12 月，
-    「与去年同期」永远是持平（去年同月回的是今年的数据）。兜底那条仍回当月（自定义区间等没有造数据）。"""
+    年 + 月（今年和去年各 12 个月）→ 自定义区间 → 整年，每一档里「我」「老婆」排在「家庭」前面；
+    然后是三条查询参数值为 "*" 的兜底（带 year / month、只带 year、带 start / end 的请求），回「没有账目」；
+    最后一条不带查询条件。以前年 / 月两种请求拿到同一份数据：按年模式的顶部卡片显示的是 12 月，
+    「与去年同期」永远是持平；更早的月份、自定义区间回的也是当月。"""
     this_year, last_year, cur_month = str(YEAR), str(YEAR - 1), str(MONTH)
     scopes = [(m["id"], {"memberId": str(m["id"])}) for m in MEMBERS] + [(None, {})]
     routes = []
-    for month in range(1, 13):
-        offset = month_offset_of(YEAR, month)
+    for year, number in ((this_year, YEAR), (last_year, YEAR - 1)):
+        for month in range(1, 13):
+            for member_id, scope in scopes:
+                routes.append(("GET", ["statistics"], {"year": year, "month": str(month), **scope}, 200, "json",
+                               statistics(month_items(number, month, member_id), year=number, month=month,
+                                          member_id=member_id)))
+    # 自定义区间：统计页切到「自定义」时默认是最近 30 天；它的「环比上一区间」取紧挨着的前 30 天
+    end, start = TODAY, TODAY - datetime.timedelta(days=29)
+    prev_end, prev_start = start - datetime.timedelta(days=1), start - datetime.timedelta(days=30)
+    for range_start, range_end in ((start, end), (prev_start, prev_end)):
         for member_id, scope in scopes:
-            routes.append(("GET", ["statistics"], {"year": this_year, "month": str(month), **scope}, 200, "json",
-                           statistics(entries_of_month(offset, member_id) if offset <= 0 else [],
-                                      month=month, member_id=member_id)))
-    # 去年：同月（月模式「与去年同期」取 months 里同一个月的支出）和整年。往年的账目在这里才第一次生成
-    with _IsolatedRNG(20261212):
-        last_year_months = [entries_of_month(month_offset_of(YEAR - 1, m)) for m in range(1, 13)]
+            routes.append(("GET", ["statistics"],
+                           {"start": dstr(range_start), "end": dstr(range_end), **scope}, 200, "json",
+                           statistics(entries_between(dstr(range_start), dstr(range_end), member_id),
+                                      year=YEAR, month=None, member_id=member_id,
+                                      start=dstr(range_start), end=dstr(range_end))))
+    for year, number in ((last_year, YEAR - 1), (this_year, YEAR)):
         for member_id, scope in scopes:
-            routes.append(("GET", ["statistics"], {"year": last_year, "month": cur_month, **scope}, 200, "json",
-                           statistics(pick(last_year_months[MONTH - 1], member_id),
-                                      year=YEAR - 1, member_id=member_id)))
-        for member_id, scope in scopes:
-            whole = [e for month in last_year_months for e in month]
-            routes.append(("GET", ["statistics"], {"year": last_year, **scope}, 200, "json",
-                           statistics(pick(whole, member_id), year=YEAR - 1, month=None, member_id=member_id)))
-    # 今年年初到当月
-    year_items = [e for k in range(0, MONTH) for e in entries_of_month(-k)]
-    for member_id, scope in scopes:
-        routes.append(("GET", ["statistics"], {"year": this_year, **scope}, 200, "json",
-                       statistics(pick(year_items, member_id), month=None, member_id=member_id)))
-    routes.append(("GET", ["statistics"], None, 200, "json", statistics(cur)))
+            routes.append(("GET", ["statistics"], {"year": year, **scope}, 200, "json",
+                           statistics(pick(items_of_year(number), member_id), year=number, month=None,
+                                      member_id=member_id)))
+    routes.append(("GET", ["statistics"], {"year": "*", "month": "*"}, 200, "json",
+                   empty_statistics(year=YEAR, month=None)))
+    routes.append(("GET", ["statistics"], {"year": "*"}, 200, "json", empty_statistics(year=YEAR, month=None)))
+    routes.append(("GET", ["statistics"], {"start": "*", "end": "*"}, 200, "json",
+                   empty_statistics(year=YEAR, month=None, start="", end="")))
+    routes.append(("GET", ["statistics"], None, 200, "json", empty_statistics(year=YEAR, month=None)))
+    return routes
+
+
+def entries_between(start, end, member_id=None):
+    """start..end（含）之间的账目：今年已过的月份，加上跨年时的去年 12 月。"""
+    picked = this_year_items(member_id)
+    if start < f"{YEAR - 1}-12-11":
+        picked = picked + pick(last_year_month(12), member_id)
+    return [e for e in picked if start <= e["occurredOn"] <= end]
+
+
+def report_routes():
+    """GET /report 按年份回答。以前只有一条不带条件的路由，「较 2025 年」拿到的还是今年的数据，三项同比全是 0。"""
+    routes = [("GET", ["report"], {"year": str(year)}, 200, "json", report_data(year))
+              for year in (YEAR - 1, YEAR)]
+    routes.append(("GET", ["report"], {"year": "*"}, 200, "json", report_data(YEAR - 2)))
+    routes.append(("GET", ["report"], None, 200, "json", report_data()))
     return routes
 
 
 def build_routes():
-    """返回 [(method, pattern, query, status, content_type, body)]；body 是文本（JSON 或 base64）。"""
+    """返回 [(method, pattern, query, status, content_type, body)]；body 是文本（JSON、base64 或 SSE 帧）。
+    同一个路径有多条路由时，查询条件多的排在前面：stub 取第一条「列出的查询参数都满足」的路由，
+    查询参数的值是 "*" 表示「请求里带这个参数就行」，只给兜底路由用。"""
     png = make_png()
     cur = month_entries(0)
     first_entry = next((e for e in cur if e["type"] == "EXPENSE" and e["note"]), cur[0])
@@ -1316,7 +1677,7 @@ def build_routes():
         ("GET", ["statistics", "heatmap"], None, 200, "json", heatmap()),
         ("GET", ["statistics", "flow"], None, 200, "json", fund_flow()),
         ("GET", ["statistics", "compare"], None, 200, "json", year_compare()),
-        ("GET", ["report"], None, 200, "json", report_data()),
+        *report_routes(),
         ("GET", ["review"], None, 200, "json", review_data()),
         ("GET", ["health-check"], None, 200, "json", health_report()),
         ("GET", ["accounts"], None, 200, "json", accounts_full()),
@@ -1327,8 +1688,7 @@ def build_routes():
         ("GET", ["transfers", ":n"], None, 200, "json", transfers_page()["items"][0]),
         ("GET", ["networth"], None, 200, "json", net_worth()),
         ("GET", ["weights"], None, 200, "json", weights()),
-        ("GET", ["tags"], None, 200, "json", [
-            {"id": i + 1, "name": tag, "usage": 6 - i} for i, tag in enumerate(TAGS)]),
+        ("GET", ["tags"], None, 200, "json", tags_list()),
         ("GET", ["recurring"], None, 200, "json", recurring_list()),
         ("GET", ["goals"], None, 200, "json", goals()),
         ("GET", ["receivables"], None, 200, "json", receivables_list()),
@@ -1345,9 +1705,12 @@ def build_routes():
         ("GET", ["chat", "state"], None, 200, "json", chat_state),
         ("GET", ["chat", "messages"], None, 200, "json", chat_page),
         ("GET", ["chat", "attachments", "config"], None, 200, "json", chat_config),
+        # 聊天的 SSE 长连接：发一帧 chat.ready，连接挂着不结束（见 UITestSupport.swift）。
+        # body 里的 \n 是两个字符（反斜杠 + n）：生成的 Swift 字面量里不能出现真正的换行
+        ("GET", ["chat", "events"], None, 200, "event-stream", "event: chat.ready\\n\\n"),
         ("GET", ["admin", "settings"], None, 200, "json", settings),
         ("GET", ["admin", "overview"], None, 200, "json", overview),
-        ("GET", ["admin", "automation"], None, 200, "json", automation),
+        *automation_routes(),
         ("GET", ["admin", "usage"], None, 200, "json", usage),
         ("GET", ["invitations", ":s"], None, 200, "json", invitation_preview()),
         # 图片：票据缩略图 / 聊天图片
@@ -1355,15 +1718,21 @@ def build_routes():
         ("GET", ["chat", "attachments", ":s", "content"], None, 200, "png", png),
         ("GET", ["entries", ":n"], None, 200, "json", first_entry),
     ]
-    # 按月份区分账单列表（账单页按 start / end 查询某一个月）
+    # 按月份区分账单列表（账单页按 start / end 查询某一个月）：往前 12 个月
     month_routes = []
-    for offset in range(0, -6, -1):
+    for offset in range(0, -12, -1):
         month_routes.append(("GET", ["entries"], {"start": dstr(month_first(offset)), "end": dstr(month_last(offset))},
                                     200, "json", entries_page(month_entries(offset))))
-    everything = [e for k in range(0, -6, -1) for e in month_entries(k)]
+    # 按账户筛选的列表（「账户流水」页看的是某一个账户）：必须排在同月的月份路由前面
+    for account in ACCOUNTS:
+        month_routes.append(("GET", ["entries"],
+                            {"start": dstr(month_first(0)), "end": dstr(month_last(0)), "accountId": str(account["id"])},
+                            200, "json", entries_page([e for e in cur if e["accountId"] == account["id"]])))
+    everything = [e for k in range(0, -12, -1) for e in month_entries(k)]
     everything.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
     month_routes.append(("GET", ["entries"], {"start": "1900-01-01"}, 200, "json", entries_page(everything[:200])))
-    month_routes.append(("GET", ["entries"], None, 200, "json", entries_page(cur)))
+    # 更早的月份（和带别的日期区间的查询）回「没有账目」：以前回的是当月的数据
+    month_routes.append(("GET", ["entries"], None, 200, "json", entries_page([])))
     # 更靠前的规则先匹配：月份路由放在无条件的 entries 路由之前
     tail = [r for r in routes if r[1] == ["entries"]]
     routes = [r for r in routes if r[1] != ["entries"]] + tail + month_routes
@@ -1376,6 +1745,13 @@ def build_routes():
         idx = next(i for i, r in enumerate(routes) if r[1] == pattern)
         routes[idx:idx] = items
     return routes
+
+
+def tags_list():
+    """标签和使用次数：次数是今年账目的备注里真的出现这个 #标签 的次数（以前是写死的 6、5、4、3、2、1）。"""
+    items = this_year_items()
+    return [{"id": i + 1, "name": tag,
+             "usage": sum(1 for e in items if "#" + tag in (e["note"] or ""))} for i, tag in enumerate(TAGS)]
 
 
 # 路由 → 根类型：对象 body 查 ROUTE_TYPES，数组 body 的元素类型查 LIST_ROUTE_TYPES。
@@ -1637,10 +2013,12 @@ enum UITestFixtures {
         let method: String
         /// 路径分段；":n" 匹配纯数字的一段，":s" 匹配任意一段
         let pattern: [String]
-        /// 需要精确相等的查询参数；全部满足才算命中
+        /// 必须满足的查询参数：值要相等；值是 "*" 表示请求里带这个参数就行（给兜底路由用）
+        /// 全部满足才算命中
         let query: [(String, String)]
         let status: Int
-        /// "json" 或 "png"（body 是 base64）
+        /// "json"（body 是 JSON 文本）、"png"（body 是 base64）或
+        /// "event-stream"（SSE 长连接，body 里的 \\n 是转义写法，发出去之前换成真正的换行）
         let contentType: String
         let body: String
     }
