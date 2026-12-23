@@ -41,7 +41,7 @@ FamilyBills/
                                 Receivables / Statements / Subscriptions / Chat / Security / Family / Admin / Import / Trash …）
   Resources/                    AppIcon（浅色 / 夜间 / 色调三态）、AccentColor
   Support/                      手写的 Info.plist（含主屏快捷动作与权限说明）与 FamilyBills.entitlements（HealthKit 能力）
-FamilyBillsTests/               单元测试（Swift Testing，20 个文件 / 174 个 @Test / 32 个 @Suite）：网络、金额、日期、周期、导入、缓存/队列、聊天、通知、快捷动作、健康同步、状态机、图表与性能等
+FamilyBillsTests/               单元测试（Swift Testing，22 个文件 / 214 个 @Test / 35 个 @Suite）：网络、金额、日期、周期、导入、缓存/队列、聊天、通知、快捷动作、健康同步、状态机、图标映射、预算百分比、图表与性能等
 docs/                           方案、契约、设计系统、迁移映射、开发约定、逐任务规格、进度表
 tools/                          无 Xcode 环境下的静态自检脚本
 ```
@@ -155,7 +155,7 @@ CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb1
 
 ## 单元测试
 
-`FamilyBillsTests/` 是单元测试目标（Swift Testing），目前包含 **20 个单测文件 / 174 个 `@Test` 用例**（32 个 `@Suite`），覆盖网络契约、核心纯逻辑、存储与系统集成规则：
+`FamilyBillsTests/` 是单元测试目标（Swift Testing），目前包含 **22 个单测文件 / 214 个 `@Test` 用例**（35 个 `@Suite`），覆盖网络契约、核心纯逻辑、存储与系统集成规则：
 
 - **网络与数据模型**：`APIClientTests`（7）、`CoreBusinessModelsTests`（7）、`AppConfigTests`（2）
 - **金额、日期与账单规则**：`MoneyTests`（11）、`LedgerDateTests`（15）、`RecurringMathTests`（9）、`CSVImportParserTests`（6）

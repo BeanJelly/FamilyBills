@@ -1,39 +1,53 @@
 import SwiftUI
 
 // 任务 A4 · 分类 / 账户图标（移植 Web 端 components/AppIcon.vue）
-// lucide 图标名 → SF Symbols；找不到的键一律回退 "square.grid.2x2"。
+// 图标名（Web 端用的 lucide 名，以及后端分类种子里的同名键）→ SF Symbols；找不到的键一律回退 "square.grid.2x2"。
 
 enum CategorySymbols {
+    /// 找不到的键回退到的通用图标
+    static let fallback = "square.grid.2x2"
+
+    /// 图标名 → SF Symbols 名。键照 Web 端 AppIcon.vue 和后端的分类种子；
+    /// 「receipt」「hand-coins」是后端种子分类「报销回款」「代垫收回」用的，以前没有映射（显示成通用方块）
+    private static let table: [String: String] = [
+        "utensils": "fork.knife",
+        "house": "house.fill",
+        "carrot": "carrot",
+        "shopping-bag": "bag.fill",
+        "train": "tram.fill",
+        "coffee": "cup.and.saucer.fill",
+        "heart-pulse": "cross.case.fill",
+        "book-open": "book.fill",
+        "gamepad": "gamecontroller",
+        "gift": "gift.fill",
+        "shapes": "square.grid.2x2",
+        "briefcase": "briefcase.fill",
+        "award": "rosette",
+        "trending-up": "chart.line.uptrend.xyaxis",
+        "rotate-ccw": "arrow.uturn.backward",
+        "wallet": "wallet.pass.fill",
+        "credit-card": "creditcard.fill",
+        "banknote": "banknote",
+        "smartphone": "iphone",
+        "message-circle": "message.fill",
+        "piggy-bank": "target",
+        "landmark": "building.columns.fill",
+        "plane": "airplane",
+        "film": "film.fill",
+        "paw-print": "pawprint.fill",
+        "car": "car.fill",
+        "receipt": "receipt",
+        "hand-coins": "yensign.circle.fill",
+    ]
+
     static func symbol(for name: String) -> String {
-        switch name {
-        case "utensils": return "fork.knife"
-        case "house": return "house.fill"
-        case "carrot": return "carrot"
-        case "shopping-bag": return "bag.fill"
-        case "train": return "tram.fill"
-        case "coffee": return "cup.and.saucer.fill"
-        case "heart-pulse": return "cross.case.fill"
-        case "book-open": return "book.fill"
-        case "gamepad": return "gamecontroller"
-        case "gift": return "gift.fill"
-        case "shapes": return "square.grid.2x2"
-        case "briefcase": return "briefcase.fill"
-        case "award": return "rosette"
-        case "trending-up": return "chart.line.uptrend.xyaxis"
-        case "rotate-ccw": return "arrow.uturn.backward"
-        case "wallet": return "wallet.pass.fill"
-        case "credit-card": return "creditcard.fill"
-        case "banknote": return "banknote"
-        case "smartphone": return "iphone"
-        case "message-circle": return "message.fill"
-        case "piggy-bank": return "target"
-        case "landmark": return "building.columns.fill"
-        case "plane": return "airplane"
-        case "film": return "film.fill"
-        case "paw-print": return "pawprint.fill"
-        case "car": return "car.fill"
-        default: return "square.grid.2x2"
-        }
+        table[name] ?? fallback
+    }
+
+    /// 映射表里出现过的全部 SF Symbol 名（含回退的那个）。SF Symbol 的名字写错不会报编译错，
+    /// 只在运行时显示成空白——单元测试（CategorySymbolsTests）拿这份清单核对它们在当前 SDK 里都存在
+    static var allSymbols: [String] {
+        Array(Set(table.values)).sorted() + [fallback]
     }
 }
 

@@ -558,6 +558,11 @@ enum AsyncActionButtonStyle: Hashable, Sendable { case primary, secondary, destr
          @ViewBuilder content: () -> Content)
 }
 
+/// 流式布局：子视图按各自内容的宽度从左到右排，排不下就换行（Layout 协议，不要标 @MainActor）
+struct FlowLayout: Layout {
+    init(spacing: CGFloat = 8)
+}
+
 /// 图例：实心圆点 / 虚线示意
 @MainActor struct ChartLegendDot: View { init(color: Color, label: String) }
 @MainActor struct ChartLegendDashed: View { init(color: Color, label: String) }
@@ -575,6 +580,10 @@ enum AsyncActionButtonStyle: Hashable, Sendable { case primary, secondary, destr
   两个组件的外观固定为系统 Liquid Glass，**不要改成 `.buttonStyle(.plain)` 加自绘圆角底色**——全 App 的操作按钮是同一套玻璃外观，
   改扁了会和其余 40 多处对不上。图标按钮（只有图标、不撑满整行）和小号文字链接不在此列。
 * 「常规字号横排、无障碍大字号纵排」用 `AdaptiveHStack`，不要在调用点把 `VStack` / `HStack` 两套布局各抄一遍。
+* 长短不一的名字要横排、排不下换行时用 `FlowLayout`（分类管理页的分类格子），不要用等宽的 `LazyVGrid`——
+  系统分类里有四个字的名字（「报销回款」「投资收益」），等宽的格子会把它截成「报…」。
+* 新增 SF Symbol 映射（`CategorySymbols`）之后看一眼单元测试 `CategorySymbolsTests`：SF Symbol 的名字写错不会报编译错，
+  只在运行时显示成空白，这个测试会在 CI 里逐个核对。
 * `PanelCard` 的 `action` 是泛型参数，**不能传 `any View` / `AnyView`**。要在「有操作 / 没有操作」之间切换，把包它的方法写成泛型
   （`func card<Action: View>(action: Action?)`），没有操作时传 `Optional<EmptyView>.none`（见 `SubscriptionsView` 的 `FinanceCalendar.calendarCard`）。
 

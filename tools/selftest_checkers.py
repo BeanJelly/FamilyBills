@@ -251,6 +251,19 @@ eq("check_usage 识别 convenience init",
    )}).init_signatures("Foo"),
    [(["a"], set(), set()), (["b", "c"], {"c"}, set())])
 
+# ---- check_usage.is_layout_call（Layout 协议的类型用尾随闭包传内容，2026-12-23 FlowLayout）----
+layout_idx = us.TypeIndex({
+    "a.swift": us.blank_code("struct WrapFlow: Layout {\n    var spacing: CGFloat = 8\n}\n"),
+    "b.swift": us.blank_code("struct PlainCard: View {\n    var title: String\n}\n"),
+})
+eq("Layout 类型带不带标签的尾随闭包 → 算 callAsFunction", us.is_layout_call(layout_idx, "WrapFlow", [""]), True)
+eq("Layout 类型只传 init 参数 → 不算", us.is_layout_call(layout_idx, "WrapFlow", []), False)
+eq("带标签的尾随闭包不算 callAsFunction", us.is_layout_call(layout_idx, "WrapFlow", ["content"]), False)
+eq("不是 Layout 的类型 → 不算", us.is_layout_call(layout_idx, "PlainCard", [""]), False)
+eq("不认识的类型 → 不算", us.is_layout_call(layout_idx, "NoSuchFlow", [""]), False)
+eq("Layout 类型的 init 标签照常核对",
+   us.signature_accepts(*layout_idx.init_signatures("WrapFlow")[0], ["spacing"], []), True)
+
 # ---- check_swift.check_expect_try（#expect(try …) 所在的测试函数必须 throws，2026-12-20 运行 #57）----
 
 

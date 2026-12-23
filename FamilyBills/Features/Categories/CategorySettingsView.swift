@@ -109,15 +109,10 @@ struct CategoryFormTarget: Identifiable, Hashable {
 @MainActor
 struct CategorySettingsView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = CategoriesModel()
     @State private var formTarget: CategoryFormTarget?
     /// 待确认删除的分类（确认弹层）
     @State private var deleting: Category?
-
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 108 : 84), spacing: 8)]
-    }
 
     var body: some View {
         ScrollView {
@@ -174,7 +169,7 @@ struct CategorySettingsView: View {
         }
     }
 
-    // MARK: - 分组（独立 PanelCard：标题 + 个数 + 添加 + chip 网格）
+    // MARK: - 分组（独立 PanelCard：标题 + 个数 + 添加 + chip 流式排布）
 
     @ViewBuilder
     private func section(type: EntryType) -> some View {
@@ -182,7 +177,9 @@ struct CategorySettingsView: View {
         PanelCard(title: type == .expense ? "支出分类" : "收入分类",
                   caption: "\(String(list.count)) 个",
                   action: addButton(type: type)) {
-            LazyVGrid(columns: columns, spacing: 8) {
+            // 按内容宽度排、排不下换行：系统分类的名字有两个字的也有四个字的（「报销回款」「投资收益」），
+            // 以前的等宽网格放不下，四个字的被截成「报…」
+            FlowLayout(spacing: 8) {
                 ForEach(list) { category in
                     chip(category)
                 }
@@ -246,7 +243,9 @@ struct CategorySettingsView: View {
             Text(category.name)
                 .font(.footnote)
                 .foregroundStyle(Theme.text)
-                .lineLimit(1)
+                // 名字比一行还长时自己换行，不截断
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
             if custom {
                 Spacer(minLength: 4)
                 // 可编辑提示：细铅笔，不打扰主信息
@@ -257,7 +256,9 @@ struct CategorySettingsView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, minHeight: custom ? 44 : nil, alignment: .leading)
+        // 格子按内容宽度排（不再撑满网格的一格）；高度跟着换行后的文字走
+        .frame(minHeight: custom ? 44 : nil, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             RoundedRectangle(cornerRadius: Theme.chipRadius)
                 .fill(custom ? Theme.panel : Theme.subtleBackground)

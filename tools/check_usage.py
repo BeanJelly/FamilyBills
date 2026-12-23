@@ -125,8 +125,9 @@ class TypeIndex:
                 brace = code.find("{", m.end() - 1)
                 t = self.types.get(name)
                 if t is None:
+                    # conforms：声明里「: 协议 / 父类」那一段（判断是不是 Layout 协议的类型时用）
                     t = {"kind": m.group(1).split()[-1], "blocks": [], "ext_blocks": [],
-                         "main": None, "indent": ""}
+                         "main": None, "indent": "", "conforms": m.group(4) or ""}
                     self.types[name] = t
                 block = block_at(code, brace)
                 t["blocks"].append(block)
@@ -367,6 +368,14 @@ def signature_accepts(sig, optional, closures, labels, trailing) -> bool:
     return all(s in optional for s in sig[i:])
 
 
+def is_layout_call(idx, name, trailing) -> bool:
+    """Layout 协议的类型用尾随闭包传内容（callAsFunction(_ content:)）：
+    最后一个不带标签的尾随闭包不是 init 的参数（2026-12-23，FlowLayout）。"""
+    info = idx.types.get(name)
+    return (info is not None and re.search(r"\bLayout\b", info.get("conforms", "")) is not None
+            and bool(trailing) and trailing[-1] == "")
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -447,6 +456,8 @@ def main() -> int:
             open_pos = code.find("(", m.end() - 1)
             labels = call_labels(code, open_pos)
             trailing = trailing_labels(code, find_close(code, open_pos))
+            if is_layout_call(idx, name, trailing):
+                trailing = trailing[:-1]
             if not any(signature_accepts(sig, opt, clos, labels, trailing) for sig, opt, clos in sigs):
                 line = code.count("\n", 0, m.start()) + 1
                 shown = ("(" + ", ".join(labels) + ")"

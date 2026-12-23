@@ -206,15 +206,15 @@ struct BudgetYearlyCard: View {
         .privacyRedacted()
     }
 
-    /// 进度百分数（0–100）：达成（spent >= total）才显示 100，未达成封顶 99——
-    /// 99.5% 舍入成 100% 会与红绿判断矛盾；total ≤ 0 或 Double 溢出 / NaN / 无穷 → nil 不显示
-    nonisolated private static func displayPercent(spent: Decimal, total: Decimal) -> Int? {
+    /// 进度百分数：还没用完时封顶 99——99.5% 舍入成 100% 会与红绿判断矛盾；已经超支（spent >= total）
+    /// 就显示真实的百分比，和统计页的年预算进度、Web 端一致（以前也封在 100，147% 看着像刚好用完）。
+    /// total ≤ 0，或比值是 NaN / 无穷、大到放不进 Int → nil 不显示
+    nonisolated static func displayPercent(spent: Decimal, total: Decimal) -> Int? {
         guard total > 0 else { return nil }
         let ratio = spent.doubleValue / total.doubleValue * 100
-        guard ratio.isFinite else { return nil }
-        if spent >= total { return 100 }
-        let rounded = Swift.min(Swift.max(ratio, 0), 100).rounded()
-        return Swift.min(Int(rounded), 99)
+        guard ratio.isFinite, let percent = Int(exactly: ratio.rounded()) else { return nil }
+        if spent >= total { return Swift.max(percent, 100) }
+        return Swift.min(Swift.max(percent, 0), 99)
     }
 
     /// 近月实际迷你柱：高度按 |netExpense| / 峰值，底标月份数字；峰值一帧只算一次。

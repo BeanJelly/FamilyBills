@@ -456,7 +456,7 @@ struct SystemSettingsView: View {
             toggleRow(title: "周报推送", isOn: $model.weeklyReportEnabled,
                       hint: "每周一早上推送上周家庭收支摘要（上周无支出则不推），点开直达统计页。")
             toggleRow(title: "到期提醒", isOn: $model.dueReminderEnabled,
-                      hint: "周期账单与信用卡还款日提前 3 天、1 天推送（信用卡还款日当天再提醒一次），点开直达对应页面。")
+                      hint: "服务器推送给全家的到期提醒：周期账单与信用卡还款日提前 3 天、1 天各推一次（信用卡还款日当天再提醒一次），点开直达对应页面。iPhone 本机的提醒是另一套，在到期前 1 天上午 9 点，去「通知与提醒」设置。")
             toggleRow(title: "自动化推送总闸", isOn: $model.automationEnabled,
                       hint: "每月复盘摘要自动生成并推送（消耗 AI 额度）、当天没记账的 21:30 轻提醒、元旦推送上一年度报告。关闭后以上全部静默。")
             maxMembersField
