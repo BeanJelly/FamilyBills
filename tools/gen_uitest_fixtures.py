@@ -352,8 +352,9 @@ SALARY_DAY = 10
 SALARY_HEL, SALARY_WIFE = 23500, 8600
 # 聊天里那张票据图片的大小（字节），和 App 里显示的「180.0 KB」对得上
 CHAT_ATTACHMENT_BYTES = 184320
-# 对账单列哪几个月（相对当月）：上个月那期没确认，上上个月那期已确认
-STATEMENT_MONTHS = (-1, -2)
+# 对账单列哪几个月（相对当月）：上个月那期没确认，更早的都已确认。
+# 账单往前有 12 个月，帮助页写着「每月 1 日自动生成上月的对账单」，对账单也该有那么多份
+STATEMENT_MONTHS = tuple(range(-1, -12, -1))
 
 # 应收款对应的两笔原账目：(名字, 几天前, 分类, 金额, 备注, 谁付的, 付到哪个账户, 时, 分)。
 # 它们要真的出现在账单里，收款记录、应收详情里引用的才是同一笔
@@ -799,31 +800,43 @@ def net_expense_of(items):
 
 
 def statement_rows():
-    prev, prev2 = month_entries(-1), month_entries(-2)
-    net1, count1 = net_expense_of(prev)
-    net2, count2 = net_expense_of(prev2)
-    return [
-        {"id": 41, "yearMonth": dstr(month_first(-1))[:7], "version": 2, "status": "OPEN",
-         "netExpense": net1, "expenseCount": count1, "generatedAt": iso(month_last(-1), 4, 35),
-         "closedAt": None, "confirmedCount": 0, "memberCount": 2},
-        {"id": 40, "yearMonth": dstr(month_first(-2))[:7], "version": 3, "status": "CLOSED",
-         "netExpense": net2, "expenseCount": count2, "generatedAt": iso(month_last(-2), 4, 35),
-         "closedAt": iso(month_first(-1), 21, 12), "confirmedCount": 2, "memberCount": 2},
-    ]
+    """每个月一份对账单（数值取那个月的真实账目）：上个月那期还没确认，更早的都已确认。"""
+    rows = []
+    for index, offset in enumerate(STATEMENT_MONTHS):
+        net, count = net_expense_of(month_entries(offset))
+        is_open = index == 0
+        rows.append({"id": 41 - index, "yearMonth": dstr(month_first(offset))[:7],
+                     "version": 2 if is_open else 3, "status": "OPEN" if is_open else "CLOSED",
+                     "netExpense": net, "expenseCount": count, "generatedAt": iso(month_last(offset), 4, 35),
+                     "closedAt": None if is_open else iso(month_first(offset + 1), 21, 12),
+                     "confirmedCount": 0 if is_open else 2, "memberCount": 2})
+    return rows
 
 
-def statement_detail():
-    prev = month_entries(-1)
+def statement_detail(offset=-1):
+    """某一期对账单的详情：数值取那个月的真实账目。没确认的那期只有一条「生成」事件；
+    已确认的那期带着两个人的确认时间和一条「确认」事件。"""
+    prev = month_entries(offset)
     t = totals_of(prev)
     cat_rows = by_category(prev)
     refund = float(t["refundIncome"])
     reimburse = sum(float(e["amount"]) for e in prev if e["businessKind"] == "REIMBURSEMENT")
     gross = float(t["expense"])
     net, count = net_expense_of(prev)
+    month_id = dstr(month_first(offset))[:7]
+    row = next(r for r in statement_rows() if r["yearMonth"] == month_id)
+    confirmed_at = row["closedAt"]
+    members = [{"memberId": 1, "nickname": "Hel", "confirmedAt": confirmed_at},
+               {"memberId": 2, "nickname": "老婆", "confirmedAt": confirmed_at}]
+    events = [{"id": 1, "action": "GENERATE", "actorId": 1, "actorNickname": "Hel", "entryId": None, "note": None,
+               "createdAt": iso(month_last(offset), 4, 35)}]
+    if confirmed_at:
+        events.append({"id": 2, "action": "CONFIRM", "actorId": 1, "actorNickname": "Hel", "entryId": None,
+                       "note": None, "createdAt": confirmed_at})
     return {
-        "row": statement_rows()[0],
+        "row": row,
         "snapshot": {
-            "month": dstr(month_first(-1))[:7], "familySize": 2,
+            "month": month_id, "familySize": 2,
             "totals": {
                 "grossExpense": money(gross), "refundReduction": money(refund),
                 "reimbursementReduction": money(reimburse), "netExpense": net,
@@ -838,14 +851,8 @@ def statement_detail():
             "changes": {"deleted": 0, "restored": 0},
             "reopenedDiff": None,
         },
-        "members": [
-            {"memberId": 1, "nickname": "Hel", "confirmedAt": None},
-            {"memberId": 2, "nickname": "老婆", "confirmedAt": None},
-        ],
-        "events": [
-            {"id": 1, "action": "GENERATE", "actorId": 1, "actorNickname": "Hel", "entryId": None, "note": None,
-             "createdAt": iso(month_last(-1), 4, 35)},
-        ],
+        "members": members,
+        "events": events,
     }
 
 
@@ -1410,14 +1417,15 @@ def automation_routes():
             for task in AUTOMATION_TASKS]
 
 
-def last_backup_day():
-    """最近一次每日备份成功的日子：备份在（北京时间）凌晨 3:30 跑，今天已经跑过就是今天，否则是昨天。
-    以前写死成昨天：上午截图时今天的备份早就成功了。"""
-    now = now_shanghai()
+def last_backup_time():
+    """最近一次每日备份成功的时刻：备份在服务器时间凌晨 3:30 跑，今天已经跑过就是今天，否则是昨天。
+    按 UTC 写 03:32：页面上这一处按设备自己的时区显示，截图用的模拟器是 UTC——
+    写成北京时间的 03:32（19:32Z）在截图里就成了「前一天 19:32」，和上面的「03:30 自动备份」对不上。"""
+    now = datetime.datetime.now(datetime.timezone.utc)
     candidate = now.replace(hour=3, minute=32, second=0, microsecond=0)
     if candidate > now:
         candidate -= datetime.timedelta(days=1)
-    return candidate.date()
+    return candidate.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def last_sunday():
@@ -1439,7 +1447,7 @@ def admin_fixtures():
     settings = {
         "registrationOpen": True, "familyMaxMembers": 6, "inviteCode": None, "weeklyReportEnabled": True,
         "dueReminderEnabled": True, "automationEnabled": True,
-        "backupLastDailyAt": iso(last_backup_day(), 3, 32),
+        "backupLastDailyAt": last_backup_time(),
         "restoreDrillLast": restore_drill,
     }
     overview = {
@@ -1691,6 +1699,9 @@ def build_routes():
         ("GET", ["budget"], None, 200, "json", budget_overview()),
         ("GET", ["budget", "yearly"], None, 200, "json", budget_yearly()),
         ("GET", ["statements"], None, 200, "json", statement_rows()),
+        # 每期对账单的详情按编号回答（:n 兜底排在后面）
+        *[("GET", ["statements", str(statement_detail(offset)["row"]["id"])], None, 200, "json", statement_detail(offset))
+          for offset in STATEMENT_MONTHS],
         ("GET", ["statements", ":n"], None, 200, "json", statement_detail()),
         *statistics_routes(cur),
         ("GET", ["statistics", "category-trends"], None, 200, "json", category_trends()),
@@ -1730,6 +1741,9 @@ def build_routes():
         ("GET", ["chat", "events"], None, 200, "event-stream", "event: chat.ready\\n\\n"),
         ("GET", ["admin", "settings"], None, 200, "json", settings),
         ("GET", ["admin", "overview"], None, 200, "json", overview),
+        # 自动化任务清单。上一轮改写这个函数时把这一条漏掉了（只剩「立即运行」的 POST 路由），
+        # 系统管理页显示「自动化任务清单加载失败」
+        ("GET", ["admin", "automation"], None, 200, "json", automation),
         *automation_routes(),
         ("GET", ["admin", "usage"], None, 200, "json", usage),
         ("GET", ["invitations", ":s"], None, 200, "json", invitation_preview()),
