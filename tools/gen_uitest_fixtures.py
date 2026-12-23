@@ -325,10 +325,10 @@ ACCOUNTS = [
 # 每个分类自己的备注（以前是所有分类共用一池备注，账单里会出现「娱乐 · 感冒药」「购物 · 话费充值」）。
 # 备注里出现的 #标签 只用 TAGS 里有的那几个。
 NOTE_POOLS = {
-    "餐饮": [None, None, "午饭", "晚饭", "早餐", "和朋友聚餐 #聚会", "咖啡和面包", "外卖"],
+    "餐饮": [None, None, "午饭", "和朋友聚餐 #聚会", "外卖", "面食"],
     "买菜": [None, None, "周末买菜", "水果", "生鲜", "超市采购 #囤货"],
     "交通": [None, None, "地铁通勤 #通勤", "打车", "公交", "共享单车", "停车费"],
-    "购物": [None, None, "衣服", "话费充值", "网购日用品", "给家里添了个小家电",
+    "购物": [None, None, "衣服", "鞋子", "网购日用品", "给家里添了个小家电", "家居收纳",
            "一份比较长的备注，用来检查两行截断是否正常工作，再加几个字 #长文本"],
     "日用": [None, None, "纸巾和洗衣液", "洗漱用品", "日用杂货 #囤货"],
     "娱乐": [None, None, "电影票两张 #约会", "游戏充值", "视频会员", "景点门票"],
@@ -336,6 +336,13 @@ NOTE_POOLS = {
     "医疗": [None, None, "感冒药", "挂号费", "维生素", "创可贴"],
     "其他": [None, None, "快递费", "复印费", "各种杂项"],
     "居住": [None, None, "物业费", "水电燃气费", "宽带费"],
+}
+
+# 餐饮的备注还要和时刻搭：早上才是「早餐」，上午不是「晚饭」。按发生时刻选池子
+MEAL_POOLS = {
+    "morning": [None, None, "早餐", "包子豆浆", "咖啡和面包"],
+    "noon": NOTE_POOLS["餐饮"],
+    "evening": [None, None, "晚饭", "和朋友聚餐 #聚会", "外卖", "火锅"],
 }
 TAGS = ["囤货", "聚会", "约会", "人情", "通勤", "长文本", "退货"]
 
@@ -396,6 +403,17 @@ def now_shanghai():
     return datetime.datetime.now(SHANGHAI)
 
 
+def note_pool(category, hour):
+    """这个分类在这个时刻可能出现的备注。"""
+    if category["name"] == "餐饮":
+        if hour < 10:
+            return MEAL_POOLS["morning"]
+        if hour < 14:
+            return MEAL_POOLS["noon"]
+        return MEAL_POOLS["evening"]
+    return NOTE_POOLS[category["name"]]
+
+
 _next_id = [1000]
 
 
@@ -432,7 +450,7 @@ def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=N
         "accountName": account["name"],
         "occurredOn": dstr(day),
         "occurredTime": f"{hh:02d}:{mm:02d}:00" if occurred_time else None,
-        "note": note if note is not SKIP else rng.choice(NOTE_POOLS[category["name"]]),
+        "note": note if note is not SKIP else rng.choice(note_pool(category, hh)),
         "createdBy": member["id"],
         "createdByNickname": member["nickname"],
         "updatedBy": member["id"],
@@ -860,7 +878,9 @@ def budget_yearly():
 def category_trends():
     """各分类全年 12 个月的净支出，直接取每个月的真实账目。以前是随机数：居住（每月固定 6,900 的房租）
     的走势在 4 千到 1 万之间乱跳，分类走势弹层、结构图上的数字和统计页对不上。"""
-    rows = by_category(this_year_items())[:8]
+    # 全部 10 个支出分类都给：App 的结构图取全年前 5 名、其余并成「其他」。少给一个分类，
+    # 「其他」桶里就少那一块，12 月分类支出的合计和页面上的净支出对不上
+    rows = by_category(this_year_items())
     out = []
     for r in rows:
         monthly = []
@@ -1720,14 +1740,17 @@ def build_routes():
     ]
     # 按月份区分账单列表（账单页按 start / end 查询某一个月）：往前 12 个月
     month_routes = []
-    for offset in range(0, -12, -1):
-        month_routes.append(("GET", ["entries"], {"start": dstr(month_first(offset)), "end": dstr(month_last(offset))},
-                                    200, "json", entries_page(month_entries(offset))))
-    # 按账户筛选的列表（「账户流水」页看的是某一个账户）：必须排在同月的月份路由前面
+    # 按账户筛选的列表（「账户流水」页看的是某一个账户）：查询条件更多，必须排在同月的月份路由前面
+    #（上一版排在后面，先被月份路由命中，「账户流水」里还是全家的账目和合计）
     for account in ACCOUNTS:
         month_routes.append(("GET", ["entries"],
                             {"start": dstr(month_first(0)), "end": dstr(month_last(0)), "accountId": str(account["id"])},
                             200, "json", entries_page([e for e in cur if e["accountId"] == account["id"]])))
+    # 其它月份的按账户查询没有造数据：回「没有账目」，不能回不带账户条件的整月账目
+    month_routes.append(("GET", ["entries"], {"start": "*", "end": "*", "accountId": "*"}, 200, "json", entries_page([])))
+    for offset in range(0, -12, -1):
+        month_routes.append(("GET", ["entries"], {"start": dstr(month_first(offset)), "end": dstr(month_last(offset))},
+                                    200, "json", entries_page(month_entries(offset))))
     everything = [e for k in range(0, -12, -1) for e in month_entries(k)]
     everything.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
     month_routes.append(("GET", ["entries"], {"start": "1900-01-01"}, 200, "json", entries_page(everything[:200])))
