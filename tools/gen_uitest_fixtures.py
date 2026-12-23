@@ -309,13 +309,20 @@ CATEGORY_SEEDS = [
     ("其他", "shapes", "#9aa39d", "EXPENSE", (5, 120)),
     ("工资", "briefcase", "#3ecf9a", "INCOME", (8000, 26000)),
     ("理财", "trending-up", "#4cc3d4", "INCOME", (20, 600)),
+    # 结算类的三个收入分类照后端的全局种子分类（退款 104 / 报销回款 106 / 代垫收回 107）：后端的分类列表
+    # 会把它们一并返回，真实家庭的分类表里一定有。只用在下面写死的几笔流水上，不随机生成，所以没有金额区间
+    ("退款", "rotate-ccw", "#92a87b", "INCOME", (0, 0)),
+    ("报销回款", "receipt", "#8fa3a0", "INCOME", (0, 0)),
+    ("代垫收回", "hand-coins", "#8fa3b0", "INCOME", (0, 0)),
 ]
 CATEGORIES = [
     {"id": i + 1, "type": c[3], "name": c[0], "icon": c[1], "color": c[2], "sortOrder": i + 1, "familyId": None}
     for i, c in enumerate(CATEGORY_SEEDS)
 ]
 CAT_BY_NAME = {c["name"]: c for c in CATEGORIES}
-REFUND_CAT = {"id": 99, "type": "INCOME", "name": "退款", "icon": "rotate-ccw", "color": "#7fb685", "sortOrder": 99, "familyId": None}
+REFUND_CAT = CAT_BY_NAME["退款"]
+REIMBURSE_CAT = CAT_BY_NAME["报销回款"]
+ADVANCE_RETURN_CAT = CAT_BY_NAME["代垫收回"]
 ACCOUNTS = [
     {"id": 1, "name": "招商银行", "icon": "landmark", "color": "#c0392b", "type": "ASSET"},
     {"id": 2, "name": "微信钱包", "icon": "smartphone", "color": "#22c55e", "type": "ASSET"},
@@ -338,13 +345,56 @@ NOTE_POOLS = {
     "居住": [None, None, "物业费", "水电燃气费", "宽带费"],
 }
 
-# 餐饮的备注还要和时刻搭：早上才是「早餐」，上午不是「晚饭」。按发生时刻选池子
+# 餐饮的备注还要和时刻搭：早上才是「早餐」，上午和下午两三点不是「晚饭」「火锅」。按发生时刻选池子
 MEAL_POOLS = {
     "morning": [None, None, "早餐", "包子豆浆", "咖啡和面包"],
     "noon": NOTE_POOLS["餐饮"],
+    "afternoon": [None, None, "外卖", "和朋友聚餐 #聚会", "咖啡和面包"],
     "evening": [None, None, "晚饭", "和朋友聚餐 #聚会", "外卖", "火锅"],
 }
-TAGS = ["囤货", "聚会", "约会", "人情", "通勤", "长文本", "退货"]
+# 「#团购」是周期规则的备注，也是一个标签（规则每周一自动记一笔，标签页的使用次数是按备注实算的）
+TAGS = ["囤货", "聚会", "约会", "人情", "通勤", "长文本", "退货", "团购"]
+
+# 金额跟着备注走。以前金额只按分类的范围抽、和备注无关，账单里出现过「和朋友聚餐 ¥8.01」「创可贴 ¥279.29」
+# 「共享单车 ¥65.84」「包子豆浆 ¥178.75」。写了备注的账目按备注自己的范围重新抽一次（同样偏小：
+# 多数是小额，偶尔大额）；没写备注的照旧用分类的范围。键是备注原文（含 #标签）
+NOTE_AMOUNTS = {
+    "地铁通勤 #通勤": (2, 10), "公交": (1, 6), "共享单车": (1.5, 6), "停车费": (5, 30), "打车": (12, 60),
+    "早餐": (5, 30), "包子豆浆": (4, 16), "咖啡和面包": (12, 42),
+    "午饭": (12, 55), "外卖": (14, 60), "面食": (9, 38), "晚饭": (18, 110), "和朋友聚餐 #聚会": (60, 320),
+    "火锅": (70, 280),
+    "周末买菜": (30, 150), "水果": (8, 60), "生鲜": (15, 90), "超市采购 #囤货": (40, 200),
+    "衣服": (99, 899), "鞋子": (120, 799), "网购日用品": (35, 220), "给家里添了个小家电": (129, 1999),
+    "家居收纳": (25, 200), "一份比较长的备注，用来检查两行截断是否正常工作，再加几个字 #长文本": (39, 500),
+    "纸巾和洗衣液": (18, 110), "洗漱用品": (22, 130), "日用杂货 #囤货": (15, 120),
+    "电影票两张 #约会": (55, 150), "游戏充值": (25, 328), "视频会员": (15, 198), "景点门票": (40, 300),
+    "给爸妈买的东西 #人情": (150, 1200), "朋友的生日礼物 #人情": (80, 450), "份子钱": (200, 1600),
+    "感冒药": (14, 68), "挂号费": (10, 50), "维生素": (45, 260), "创可贴": (6, 25),
+    "快递费": (6, 28), "复印费": (3, 20), "各种杂项": (8, 90),
+    "物业费": (120, 480), "水电燃气费": (60, 380), "宽带费": (50, 160),
+}
+# 一天里不太会来两次的备注（午饭、通勤这种一天几笔是常事，不在此列）：同一天同一个分类里尽量不重复
+OCCASIONAL_NOTES = {
+    "给家里添了个小家电", "份子钱", "朋友的生日礼物 #人情", "给爸妈买的东西 #人情", "景点门票", "电影票两张 #约会",
+}
+_notes_of_day = {}
+
+# 周期规则里「到期自动记」的三条扣款 (备注, 分类, 金额, 付到哪个账户, 时, 分)；房租和两份工资在
+# month_entries 里另外记。已经到期的每一期都要在账单里——以前只登记了规则，账单里却一笔都没有，
+# 周期账单页还写着「到期自动记」
+RECURRING_CHARGES = [
+    ("自动续费", "娱乐", "25.00", ACCOUNTS[2], 9, 5),
+    ("健身卡", "医疗", "2400.00", ACCOUNTS[0], 10, 20),
+    ("#团购", "买菜", "80.00", ACCOUNTS[1], 18, 30),
+]
+# 这些备注的账目是规则 / 固定项生成的：不能被当成退款 / 报销的来源，也不能挪进回收站
+FIXED_NOTES = {"房租", "Hel 的工资", "老婆的工资", "基金收益"} | {row[0] for row in RECURRING_CHARGES}
+# 退款的来源不同，说法也不同：衣服鞋子才谈「尺码」
+REFUND_NOTES = {2: "尺码不合适，退货退款 #退货", 1: "不想要了，退货退款 #退货", 0: "退货退款 #退货"}
+# 「朋友小王」那笔垫付已经收回的部分：账单里要有一笔「代垫收回」，应收详情里的回款记录说的就是它
+ADVANCE_RETURN = {"daysAgo": 1, "amount": "100.00", "note": "先还一部分", "member": MEMBERS[1],
+                  "account": ACCOUNTS[1], "hh": 12, "mm": 30}
+_advance_return = {}
 
 # 每月固定项：房租 1 日（家庭公共支出）、两份工资 10 日。周期规则、账单、订阅页的「周期收入」用的都是这几个数
 RENT = 6900
@@ -411,6 +461,8 @@ def note_pool(category, hour):
             return MEAL_POOLS["morning"]
         if hour < 14:
             return MEAL_POOLS["noon"]
+        if hour < 16:
+            return MEAL_POOLS["afternoon"]
         return MEAL_POOLS["evening"]
     return NOTE_POOLS[category["name"]]
 
@@ -430,12 +482,35 @@ def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=N
     hour_is_random = hh is None
     hh = rng.randint(7, 22) if hour_is_random else hh
     mm = rng.randint(0, 59) if mm is None else mm
-    if hour_is_random and day == TODAY:
-        # 今天的账目不能记在「现在」之后：截图是生成完几十分钟内拍的，截止到北京时间的上一个整点
+    if day == TODAY:
+        # 今天的账目不能记在「现在」之后：截图是生成完几十分钟内拍的，截止到北京时间的上一个整点。
+        # 固定时刻的工资、周期扣款也一样（别赶在今天 10:30，而截图是上午 9 点拍的）
         hh = min(hh, max(0, now_shanghai().hour - 1))
     # 给谁花的：固定项（房租是家庭公共支出）指定了就用指定的，其余随机
     beneficiary = (rng.choices([None, "HOME", "CHILD", "M:2"], weights=[6, 1, 2, 1])[0]
                    if beneficiary is SKIP else beneficiary)
+    note_is_random = note is SKIP
+    if note_is_random:
+        pool = note_pool(category, hh)
+        # 一天里不太会来两次的备注，同一天同一个分类里尽量不重复（别让两笔「给家里添了个小家电」挤在同一晚）
+        used = _notes_of_day.setdefault((day, category["id"]), set())
+        fresh = [n for n in pool if n is None or n not in OCCASIONAL_NOTES or n not in used]
+        note = rng.choice(fresh or pool)
+        used.add(note)
+        # 金额跟着备注走：写了备注的账目按备注自己的范围重新抽（见 NOTE_AMOUNTS）
+        span = NOTE_AMOUNTS.get(note)
+        if span:
+            amount = round(span[0] + (span[1] - span[0]) * (rng.random() ** 2.2), 2)
+        # 电影院上午不开门：电影票不记在 9 点前（今天的账目上面已经按「现在」截过时刻，不再动）
+        if note == "电影票两张 #约会" and hh < 9 and day != TODAY:
+            hh = 21
+    # 优惠券只给随手记的普通支出：固定项（房租 / 工资 / 基金收益）、退款、报销和 20 元以下的小额没有，
+    # 优惠不超过金额的一半（以前工资也带着「优惠券 ¥0.50」，还有优惠比金额大的）。
+    # 随机数照旧每一笔都取一次，取的位置不变
+    coupon = None
+    if rng.random() < 0.25 and note_is_random and category["type"] == "EXPENSE" and kind == "NORMAL" \
+            and float(amount) >= 20:
+        coupon = money(rng.choice([value for value in (0.5, 2, 5, 12.8) if value * 2 <= float(amount)]))
     item = {
         "id": new_id(),
         "type": category["type"],
@@ -451,7 +526,7 @@ def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=N
         "accountName": account["name"],
         "occurredOn": dstr(day),
         "occurredTime": f"{hh:02d}:{mm:02d}:00" if occurred_time else None,
-        "note": note if note is not SKIP else rng.choice(note_pool(category, hh)),
+        "note": note,
         "createdBy": member["id"],
         "createdByNickname": member["nickname"],
         "updatedBy": member["id"],
@@ -461,7 +536,7 @@ def make_entry(day, category, amount, member=None, account=None, note=SKIP, hh=N
         "version": 1,
         "businessKind": kind,
         "sourceEntryId": source_id,
-        "discountAmount": money(rng.choice([0.5, 2, 5, 12.8])) if rng.random() < 0.25 else None,
+        "discountAmount": coupon,
         "budgetNotice": None,
         "anomalyNotice": None,
     }
@@ -472,9 +547,10 @@ _month_cache = {}
 
 
 def month_entries(offset):
-    """某个月（相对当月的偏移）的全部账目，按时间倒序。
-    固定项：房租（1 日，家庭公共支出）、两份工资（10 日）、一笔理财收益、一笔退款、一笔报销到账。
-    本月 / 上月还会并入应收款对应的两笔原账目；本月另外把最近的几笔普通支出挪进回收站。"""
+    """某个月的全部账目，按时间倒序。固定项：房租（1 日，家庭公共支出）、两份工资（10 日）、一笔理财收益、
+    一笔退款、一笔报销到账，以及周期规则里已经到期的扣款（自动续费 / 健身卡 / #团购）。
+    本月 / 上月还会并入应收款对应的两笔原账目；回款那天所在月份有一笔「代垫收回」；
+    本月另外把最近的几笔普通支出挪进回收站。"""
     if offset in _month_cache:
         return _month_cache[offset]
     first, last = month_first(offset), month_last(offset)
@@ -492,7 +568,7 @@ def month_entries(offset):
                 weights=[5, 4, 4, 3, 2, 2, 1, 1, 1, 1])[0]
             seed = next(c for c in CATEGORY_SEEDS if c[0] == name)
             low, high = seed[4]
-            # 金额偏小：多数是小额，偶尔大额
+            # 金额偏小：多数是小额，偶尔大额（写了备注的账目在 make_entry 里按备注的范围重新抽）
             amount = round(low + (high - low) * (rng.random() ** 2.2), 2)
             items.append(make_entry(day, CAT_BY_NAME[name], max(amount, 0.5)))
     # 每月固定项：房租 / 两份工资 / 一笔理财收益
@@ -505,26 +581,53 @@ def month_entries(offset):
     if days >= 15:
         items.append(make_entry(first + datetime.timedelta(days=14), CAT_BY_NAME["理财"], 86.4, MEMBERS[0], ACCOUNTS[2],
                                 "基金收益", 15, 0))
-        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"
-                        and e["note"] != "房租"]
-        if expense_pool:
-            src = rng.choice(expense_pool)
-            refund_day = min(first + datetime.timedelta(days=16), last)
+        normal = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"
+                  and e["note"] not in FIXED_NOTES]
+
+        def spent_before(day):
+            # 退款 / 报销只能针对这一天之前（不含当天）记的账：以前从整月的支出里随机挑，
+            # 有过 17 号退了 25 号买的东西；同一天的也分不清谁先谁后
+            limit = dstr(day - datetime.timedelta(days=1))
+            return [e for e in normal if e["occurredOn"] <= limit]
+
+        # 退款退的是买来的东西：优先挑退款日之前的「衣服 / 鞋子」，没有再放宽到别的购物，最后才到任意普通支出
+        refund_day = min(first + datetime.timedelta(days=16), last)
+        level, pool = 2, [e for e in spent_before(refund_day) if e["note"] in ("衣服", "鞋子")]
+        if not pool:
+            level, pool = 1, [e for e in spent_before(refund_day)
+                              if e["categoryId"] == CAT_BY_NAME["购物"]["id"]]
+        if not pool:
+            level, pool = 0, spent_before(refund_day)
+        if pool:
+            src = rng.choice(pool)
             items.append(make_entry(refund_day, REFUND_CAT, round(float(src["amount"]) * 0.6, 2),
-                                    None, None, "尺码不合适，退货退款 #退货",
-                                    kind="REFUND", source_id=src["id"]))
-        expense_pool = [e for e in items if e["type"] == "EXPENSE" and e["businessKind"] == "NORMAL"
-                        and e["note"] != "房租"]
-        if expense_pool:
-            src = rng.choice(expense_pool)
-            reimburse_day = min(first + datetime.timedelta(days=20), last)
+                                    None, None, REFUND_NOTES[level], kind="REFUND", source_id=src["id"]))
+        # 出差报销的是垫付的交通费（打车、停车这类，不是上下班通勤）：优先挑报销日之前 ¥10 以上的，
+        # 没有再放宽到其它交通支出，最后才到任意普通支出
+        reimburse_day = min(first + datetime.timedelta(days=20), last)
+        transport = CAT_BY_NAME["交通"]["id"]
+        before = spent_before(reimburse_day)
+        commute = ("地铁通勤 #通勤", "公交", "共享单车")
+        pool = [e for e in before if e["categoryId"] == transport and e["note"] not in commute
+                and float(e["amount"]) >= 10]
+        pool = pool or [e for e in before if e["categoryId"] == transport and e["note"] not in commute]
+        pool = pool or [e for e in before if e["categoryId"] == transport]
+        pool = pool or before
+        if pool:
+            src = rng.choice(pool)
             # 报销金额 = 来源账目金额，记在垫付人名下：冲减不会超过来源所在分类 / 成员的毛额，净额恒非负
-            items.append(make_entry(reimburse_day, CAT_BY_NAME["工资"], float(src["amount"]),
+            items.append(make_entry(reimburse_day, REIMBURSE_CAT, float(src["amount"]),
                                     MEMBERS[src["memberId"] - 1], ACCOUNTS[src["accountId"] - 1],
                                     "出差报销到账", kind="REIMBURSEMENT", source_id=src["id"]))
+    # 周期规则里已经到期的扣款（自动续费 / 健身卡 / #团购）：哪个月到期就记在哪个月
+    items.extend(recurring_entries(items[0], first, last))
     # 应收款对应的两笔原账目：落在哪个月就并进那个月的账单（只可能是本月或上月）
     if offset in (0, -1):
         items.extend(extra_entries_for(items[0], first, last))
+    # 「朋友小王」那笔垫付收回的 ¥100：记在回款那天所在的月份
+    return_day = TODAY - datetime.timedelta(days=ADVANCE_RETURN["daysAgo"])
+    if first <= return_day <= last:
+        items.append(advance_return_entry(items[0], return_day))
     if offset == 0:
         take_out_trash(items)
     items.sort(key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
@@ -1146,7 +1249,8 @@ def receivables_list():
 
 
 def receivables_view(row=None):
-    """按传入的列表行生成详情（缺省用列表第 2 行）：:n 路由按被点的 id 回答对应那条。原账目就是账单里的那一笔。"""
+    """按传入的列表行生成详情（缺省用列表第 2 行）：:n 路由按被点的 id 回答对应那条。原账目就是账单里的那一笔，
+    回款记录就是账单里那笔「代垫收回」流水。"""
     row = row or receivables_list()["items"][1]
     sources = {entry["id"]: entry for entry in receivable_sources()}
     source_entry = sources[row["sourceEntryId"]]
@@ -1156,13 +1260,14 @@ def receivables_view(row=None):
         "note": source_entry["note"],
         "memberId": source_entry["memberId"], "memberNickname": source_entry["memberNickname"],
     }
-    received = float(row["receivedAmount"])
     receipts = []
-    if received > 0:
+    if float(row["receivedAmount"]) > 0:
+        entry = _advance_return["entry"]
         receipts.append({
-            "id": 71, "amount": row["receivedAmount"], "occurredOn": dstr(TODAY - datetime.timedelta(days=1)),
-            "occurredTime": "12:30:00", "memberId": 2, "memberNickname": "老婆", "accountId": 2,
-            "accountName": "微信钱包", "note": "先还一部分", "version": 1,
+            "id": entry["id"], "amount": entry["amount"], "occurredOn": entry["occurredOn"],
+            "occurredTime": entry["occurredTime"], "memberId": entry["memberId"],
+            "memberNickname": entry["memberNickname"], "accountId": entry["accountId"],
+            "accountName": entry["accountName"], "note": entry["note"], "version": 1,
         })
     return {
         "id": row["id"], "version": 1, "sourceEntryId": row["sourceEntryId"], "sourceVersion": 1, "kind": row["kind"],
@@ -1183,14 +1288,14 @@ def deleted_time(entry):
 
 def take_out_trash(items):
     """把最近的几笔（最多三笔）普通支出挪进回收站：它们从账单里消失，只出现在回收站里。
-    退款 / 报销引用的来源账目、应收款对应的原账目不能动（别处的数字靠它们算）。"""
+    退款 / 报销引用的来源账目、应收款对应的原账目、房租工资和周期规则的扣款不能动（别处的数字靠它们算）。"""
     protected = {e["sourceEntryId"] for e in items if e["businessKind"] in ("REFUND", "REIMBURSEMENT")}
     protected.update(entry["id"] for entry in _extra_entries.values())
     yesterday = dstr(TODAY - datetime.timedelta(days=1))
 
     def removable(entry):
         return (entry["type"] == "EXPENSE" and entry["businessKind"] == "NORMAL"
-                and entry["id"] not in protected)
+                and entry["id"] not in protected and entry["note"] not in FIXED_NOTES)
 
     ordered = sorted([e for e in items if removable(e)],
                      key=lambda e: (e["occurredOn"], e["occurredTime"] or ""), reverse=True)
@@ -1208,29 +1313,66 @@ def take_out_trash(items):
         _trashed.append(row)
 
 
+def fixed_entry(template, day, category, amount, note, member, account, hh, mm, kind="NORMAL", source_id=None):
+    """一笔不取随机数的账目：照一条现成账目抄出来再改字段（不打乱排在后面的假数据）。"""
+    entry = dict(template)
+    entry.update({
+        "id": new_id(), "type": category["type"], "amount": amount,
+        "categoryId": category["id"], "categoryName": category["name"],
+        "categoryIcon": category["icon"], "categoryColor": category["color"],
+        "memberId": member["id"], "memberNickname": member["nickname"], "beneficiary": None,
+        "accountId": account["id"], "accountName": account["name"],
+        "occurredOn": dstr(day), "occurredTime": f"{hh:02d}:{mm:02d}:00", "note": note,
+        "createdBy": member["id"], "createdByNickname": member["nickname"],
+        "updatedBy": member["id"], "updatedByNickname": member["nickname"],
+        "createdAt": iso(day, hh, mm), "updatedAt": iso(day, hh, mm), "version": 1,
+        "businessKind": kind, "sourceEntryId": source_id, "discountAmount": None,
+        "budgetNotice": None, "anomalyNotice": None,
+    })
+    return entry
+
+
+def recurring_entries(template, first, last):
+    """这个月里已经到期的周期扣款（见 RECURRING_CHARGES）。今天到期的那几笔，时刻不晚于「现在」的上一个整点。"""
+    out = []
+    day = first
+    while day <= last:
+        for note, category, amount, account, hh, mm in RECURRING_CHARGES:
+            due = ((note == "自动续费" and day.day == 15) or (note == "健身卡" and day.month == 3 and day.day == 3)
+                   or (note == "#团购" and day.weekday() == 0))
+            if not due:
+                continue
+            if day == TODAY:
+                hh = min(hh, max(0, now_shanghai().hour - 1))
+            out.append(fixed_entry(template, day, CAT_BY_NAME[category], amount, note, MEMBERS[0], account, hh, mm))
+        day += datetime.timedelta(days=1)
+    return out
+
+
+def advance_return_entry(template, return_day):
+    """「朋友小王」那笔垫付收回的 ¥100：应收详情里那条回款记录对应的账单流水。
+    原账目（聚餐）可能还没生成（本月先于上月生成的时候），编号等它生成出来再补上（见 extra_entries_for）。"""
+    spec = ADVANCE_RETURN
+    dinner = _extra_entries.get("dinner")
+    entry = fixed_entry(template, return_day, ADVANCE_RETURN_CAT, spec["amount"], spec["note"], spec["member"],
+                        spec["account"], spec["hh"], spec["mm"], kind="ADVANCE_RETURN",
+                        source_id=dinner["id"] if dinner else None)
+    _advance_return["entry"] = entry
+    return entry
+
+
 def extra_entries_for(template, first, last):
-    """应收款对应的两笔原账目：照一条现成账目抄出来再改字段，不取随机数（不打乱排在后面的假数据）。"""
+    """应收款对应的两笔原账目：落在哪个月就并进那个月的账单。不取随机数（不打乱排在后面的假数据）。"""
     out = []
     for key, days_ago, category, amount, note, member, account, hh, mm in EXTRA_SPECS:
         day = TODAY - datetime.timedelta(days=days_ago)
         if not first <= day <= last or key in _extra_entries:
             continue
-        category_row = CAT_BY_NAME[category]
-        entry = dict(template)
-        entry.update({
-            "id": new_id(), "type": "EXPENSE", "amount": amount,
-            "categoryId": category_row["id"], "categoryName": category_row["name"],
-            "categoryIcon": category_row["icon"], "categoryColor": category_row["color"],
-            "memberId": member["id"], "memberNickname": member["nickname"], "beneficiary": None,
-            "accountId": account["id"], "accountName": account["name"],
-            "occurredOn": dstr(day), "occurredTime": f"{hh:02d}:{mm:02d}:00", "note": note,
-            "createdBy": member["id"], "createdByNickname": member["nickname"],
-            "updatedBy": member["id"], "updatedByNickname": member["nickname"],
-            "createdAt": iso(day, hh, mm), "updatedAt": iso(day, hh, mm), "version": 1,
-            "businessKind": "NORMAL", "sourceEntryId": None, "discountAmount": None,
-            "budgetNotice": None, "anomalyNotice": None,
-        })
+        entry = fixed_entry(template, day, CAT_BY_NAME[category], amount, note, member, account, hh, mm)
         _extra_entries[key] = entry
+        if key == "dinner" and "entry" in _advance_return:
+            # 「代垫收回」那笔流水先于这笔原账目生成的时候，关联编号在这里补上
+            _advance_return["entry"]["sourceEntryId"] = entry["id"]
         out.append(entry)
     return out
 
@@ -1499,22 +1641,29 @@ def report_data(year=YEAR):
     }
 
 
+def category_by_id(cat_id):
+    return next(c for c in CATEGORIES if c["id"] == cat_id)
+
+
 def review_data():
     cur = month_entries(0)
     prev = month_entries(-1)
     t, tp = totals_of(cur), totals_of(prev)
-    cat_rows, prev_rows = by_category(cur), by_category(prev)
-    prev_map = {r["categoryId"]: float(r["amount"]) for r in prev_rows}
+    # 分类异动卡片上写的是「本月 vs 上月 · 净支出」：两个月的数都按净支出算（以前用毛支出，被报销冲减过的分类
+    # 在这里是涨、在统计页「钱花在哪里」是跌）。按本月净支出从高到低取前三名
+    net_cur, net_prev = category_net(cur), category_net(prev)
     movers = []
-    for r in cat_rows[:3]:
-        current, previous = float(r["amount"]), prev_map.get(r["categoryId"], 0.0)
+    for cat_id, current_text in sorted(net_cur.items(), key=lambda kv: -float(kv[1]))[:3]:
+        category = category_by_id(cat_id)
+        current, previous = float(current_text), float(net_prev.get(cat_id, "0.00"))
         pct = round((current - previous) / previous * 100) if previous > 0 else 100
         # 「异常」标给涨跌超过一半、且上月有支出的分类。以前写死给排第一的分类：
         # 房租每月固定，于是「持平」挂着「异常」
-        movers.append({"categoryId": r["categoryId"], "name": r["name"], "icon": r["icon"], "color": r["color"],
-                       "current": r["amount"], "previous": money(previous), "pct": pct,
-                       "anomaly": previous > 0 and abs(pct) >= 50})
+        movers.append({"categoryId": cat_id, "name": category["name"], "icon": category["icon"],
+                       "color": category["color"], "current": money(current), "previous": money(previous),
+                       "pct": pct, "anomaly": previous > 0 and abs(pct) >= 50})
     # 摘要按真实生成的数字写：环比、涨跌最大的那个分类、花得最多的分类
+    cat_rows = by_category(cur)
     cur_expense, prev_expense = float(t["expense"]), float(tp["expense"])
     if prev_expense > 0:
         pct = round(abs(cur_expense - prev_expense) / prev_expense * 100)
@@ -1522,17 +1671,7 @@ def review_data():
         change_text = f"这个月支出比上月{direction} {pct}%"
     else:
         change_text = "上个月没有支出记录"
-    # 「主要原因是哪个分类」：金额变化最大、而且涨跌方向和总支出一致的那个（只看幅度百分比会说出
-    # 「支出下降，主要是交通多花了 435%」这种自相矛盾的话）
-    sign = -1 if cur_expense < prev_expense else (1 if cur_expense > prev_expense else 0)
-    same_way = [m for m in movers if m["previous"] != "0.00"
-                and (float(m["current"]) - float(m["previous"])) * sign > 0]
-    if same_way:
-        biggest_mover = max(same_way, key=lambda m: abs(float(m["current"]) - float(m["previous"])))
-        verb = "多花了" if biggest_mover["pct"] > 0 else "少花了"
-        reason = f"主要是{biggest_mover['name']}{verb} {abs(biggest_mover['pct'])}%"
-    else:
-        reason = "各分类和上月差不多"
+    reason = review_reason(net_cur, net_prev, cur_expense, prev_expense)
     top = cat_rows[0]["name"] if cat_rows else "餐饮"
     summary = f"{change_text}，{reason}。{top}是本月花得最多的分类。"
     return {
@@ -1549,6 +1688,112 @@ def review_data():
         "summaryCached": True, "summaryGeneratedAt": iso(TODAY - datetime.timedelta(days=1), 23, 30),
         "summaryError": None, "summaryStale": False,
     }
+
+
+def review_reason(net_cur, net_prev, cur_expense, prev_expense):
+    """复盘摘要里「主要原因是哪个分类」那半句，按各分类净支出的变化写。
+    在全部分类里找金额变化最大、而且涨跌方向和总支出一致的那个——以前只在本月支出前三名里找，
+    前三名都涨、其余分类大跌时找不到，就说出「各分类和上月差不多」，和紧挨着的「+765% 异常」矛盾。
+    同向的变化都不算大（不到上月支出的 5%）时：别的分类有大涨大跌就说「有涨有跌」，都很小才说「差不多」。
+    只看幅度百分比会说出「支出下降，主要是交通多花了 435%」这种自相矛盾的话，所以方向必须和总支出一致。"""
+    if prev_expense <= 0:
+        return "上个月各分类都没有支出"
+    sign = -1 if cur_expense < prev_expense else (1 if cur_expense > prev_expense else 0)
+    material = 0.05 * prev_expense
+    changes = [(cat_id, float(net_cur.get(cat_id, "0.00")), float(net_prev.get(cat_id, "0.00")))
+               for cat_id in set(net_cur) | set(net_prev)]
+    same_way = [(cat_id, current, previous) for cat_id, current, previous in changes
+                if previous > 0 and (current - previous) * sign > 0]
+    if same_way:
+        cat_id, current, previous = max(same_way, key=lambda change: abs(change[1] - change[2]))
+        if abs(current - previous) >= material:
+            pct = round(abs(current - previous) / previous * 100)
+            return f"主要是{category_by_id(cat_id)['name']}{'多花了' if sign > 0 else '少花了'} {pct}%"
+    if any(abs(current - previous) >= material for _cat_id, current, previous in changes):
+        return "各分类有涨有跌"
+    return "各分类和上月差不多"
+
+
+def story_problems():
+    """账目之间对应关系的硬性检查：违反任何一条，生成器就以退出码 1 结束（CI 的截图任务会直接报错），
+    不再靠人眼看截图才发现。查的是今年（账单覆盖的月份）和去年已经生成的全部账目。"""
+    for offset in range(-(MONTH - 1), 1):
+        month_entries(offset)
+    for m in range(1, 13):
+        last_year_month(m)
+    months = [month_entries(offset) for offset in range(-(MONTH - 1), 1)]
+    months += [last_year_month(m) for m in range(1, 13)]
+    all_entries = [e for items in months for e in items]
+    by_id = {e["id"]: e for e in all_entries}
+    today = dstr(TODAY)
+    latest_hour = max(0, now_shanghai().hour - 1)
+    transport = CAT_BY_NAME["交通"]["id"]
+    problems = []
+    for e in all_entries:
+        note = e.get("note")
+        where = "账目 #%s（%s %s %s ¥%s）" % (e["id"], e["occurredOn"], e["categoryName"], note, e["amount"])
+        amount = float(e["amount"])
+        hour = int((e["occurredTime"] or "00:00:00")[:2])
+        if e["occurredOn"] == today and hour > latest_hour:
+            problems.append(where + " 记在今天，时刻却晚于现在")
+        if e["businessKind"] == "NORMAL" and note in NOTE_AMOUNTS:
+            low, high = NOTE_AMOUNTS[note]
+            if not low - 0.01 <= amount <= high + 0.01:
+                problems.append(where + "：金额不在备注自己的范围 %s~%s 里" % (low, high))
+        discount = e.get("discountAmount")
+        if discount is not None and (e["businessKind"] != "NORMAL" or e["type"] != "EXPENSE"
+                                     or amount < 20 or float(discount) * 2 > amount):
+            problems.append(where + "：带着不该有的优惠券 ¥%s" % discount)
+        if e["businessKind"] == "NORMAL" and e["type"] == "EXPENSE" and e["occurredOn"] != today:
+            if note in ("早餐", "包子豆浆") and hour >= 10:
+                problems.append(where + "：%d 点才吃早餐" % hour)
+            if note == "午饭" and not 10 <= hour < 14:
+                problems.append(where + "：%d 点吃午饭" % hour)
+            if note in ("晚饭", "火锅") and hour < 16:
+                problems.append(where + "：%d 点吃晚饭" % hour)
+            if note == "电影票两张 #约会" and hour < 9:
+                problems.append(where + "：%d 点看电影" % hour)
+        if e["businessKind"] in ("REFUND", "REIMBURSEMENT", "ADVANCE_RETURN"):
+            src = by_id.get(e["sourceEntryId"])
+            if src is None:
+                problems.append(where + "：关联的支出 #%s 不存在" % e["sourceEntryId"])
+            elif src["type"] != "EXPENSE" or src["businessKind"] != "NORMAL":
+                problems.append(where + "：关联的 #%s 不是一笔普通支出" % src["id"])
+            elif src["occurredOn"] >= e["occurredOn"]:
+                problems.append(where + "：日期不早于它关联的支出 #%s（%s）" % (src["id"], src["occurredOn"]))
+            elif e["businessKind"] == "REFUND" and note.startswith("尺码") and src["note"] not in ("衣服", "鞋子"):
+                problems.append(where + "：退的不是衣服鞋子，是「%s」" % src["note"])
+            elif e["businessKind"] == "REIMBURSEMENT" and src["categoryId"] != transport:
+                problems.append(where + "：报销的不是交通费，是「%s」" % src["categoryName"])
+            elif e["businessKind"] == "REFUND" and abs(amount - round(float(src["amount"]) * 0.6, 2)) > 0.005:
+                problems.append(where + "：不等于来源账目 #%s 的六成" % src["id"])
+    # 周期规则「到期自动记」：账单覆盖的范围里，每个到期日都有且只有那一笔
+    by_day = {}
+    for e in all_entries:
+        by_day.setdefault(e["occurredOn"], []).append(e)
+    day = month_first(-(MONTH - 1))
+    while day <= TODAY:
+        expected = []
+        if day.day == 15:
+            expected.append(("自动续费", "25.00"))
+        if day.month == 3 and day.day == 3:
+            expected.append(("健身卡", "2400.00"))
+        if day.weekday() == 0:
+            expected.append(("#团购", "80.00"))
+        for note, amount in expected:
+            hits = [e for e in by_day.get(dstr(day), []) if e.get("note") == note and e["amount"] == amount]
+            if len(hits) != 1:
+                problems.append("%s 应该有且只有一笔「%s」¥%s，实际 %d 笔" % (dstr(day), note, amount, len(hits)))
+        day += datetime.timedelta(days=1)
+    # 应收款的「已收」= 账单里关联那笔原账目的回款合计
+    for row in receivables_list()["items"]:
+        got = sum(float(e["amount"]) for e in all_entries
+                  if e["sourceEntryId"] == row["sourceEntryId"]
+                  and e["businessKind"] in ("REIMBURSEMENT", "ADVANCE_RETURN"))
+        if abs(got - float(row["receivedAmount"])) > 0.005:
+            problems.append("应收款 #%s 已收 ¥%s，账单里对应的回款合计却是 ¥%.2f"
+                            % (row["id"], row["receivedAmount"], got))
+    return problems
 
 
 def health_report():
@@ -2083,7 +2328,7 @@ def main():
         return 0
     routes = build_routes()
     routes = numericize_routes(routes, types)
-    problems = validate_all(routes, types)
+    problems = validate_all(routes, types) + story_problems()
     if problems:
         sys.stdout.buffer.write(("校验失败：\n" + "\n".join(problems) + "\n").encode("utf-8"))
         return 1
