@@ -132,7 +132,7 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 ## UI 界面测试与假数据模式
 
 CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb144`（2026-12-11）被移除，2026-12-21 起恢复：
-`main` 上每次构建成功，在模拟器里把主要页面、二级页和弹层逐个截图（60 张上下，含深色），孤儿提交到 `ci-screens` 分支，
+`main` 上每次构建成功，在模拟器里把主要页面、二级页和弹层逐个截图（77 张，含深色），孤儿提交到 `ci-screens` 分支，
 每次整体覆盖。这个任务和发布任务并行、互不依赖，失败不影响安装包和 Release；一张都没截到时任务才标红，日志同样发到那个分支。
 
 - 取图不用登录：`https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/SOURCE.txt` 记着这批图对应的提交，
@@ -149,6 +149,8 @@ CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb1
 
 - App 带 `-uitest` 启动参数启动时（仅 DEBUG）不连服务器，全部接口由 `FamilyBills/App/UITestSupport.swift` 用假数据回答；
   假数据由 `python -I tools/gen_uitest_fixtures.py` 按 `Core/Models` 的字段类型生成，生成文件不要手改。
+- 生成器每次运行都会自检：`validate_all` 对照 Swift 模型查字段和枚举值，`story_problems` 查账目之间、账目和其它页面的对应关系（退款 / 报销的来源、周期规则的扣款、信用卡账单的实算等）；不通过就以退出码 1 结束，CI 的截图任务会直接报错。
+  假数据和「此刻」有关（今天的账目截止到上一个整点、餐饮的备注按时刻选），要复现某一 CI 批次截图对应的数据，得把生成器的 `now_shanghai()` 钉在 CI「Regenerate UI-test fixtures」那一步的时间（做法见 `docs/04-WORKER-RULES.md` 规则 40）。
 - `FamilyBillsUITests/` 定义了主要页面与弹层的 XCUITest 场景，可在本地通过 `-only-testing:FamilyBillsUITests` 单独执行。
 
 ## 单元测试
