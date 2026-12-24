@@ -624,7 +624,9 @@ jobs:
     needs: build
     if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: xcode-27
-    timeout-minutes: 45
+    # 2026-12-24 从 45 提到 60：加了超大字号和小屏两组场景后，运行 #86 用了 43 分 40 秒（小屏那一轮还白等了
+    # 196 秒）；再算上失败重试，45 分钟不够。任务一旦超时会被整个取消，一张截图都发不出来
+    timeout-minutes: 60
     permissions:
       contents: write
     # ci-screens 分支每次整体覆盖，只有最新一批有意义：后来的构建取消还在跑的旧截图任务
@@ -670,6 +672,8 @@ jobs:
             && echo "SMALL_UDID=${SMALL_UDID}" >> "${GITHUB_ENV}" \
             || echo "::notice::没有比主机型更窄、能跑 iOS 26 的 iPhone 模拟器，跳过小屏截图"
           echo "小屏模拟器 UDID：${SMALL_UDID:-无}"
+          # 把两台机型的名字打进日志：看截图时要知道是哪两台机器拍的
+          xcrun simctl list devices available | grep -E "(${SIM_UDID}|${SMALL_UDID})" || true
 
       # ---------- 3. 截图 ----------
       # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程。
@@ -703,13 +707,17 @@ jobs:
 
       # 小屏机型：只跑 testSmallScreenScreenshots（带 SCREENSHOT_SMALL=1）。产物在上面那一步已经编译好，
       # 这一步主要是启动另一台模拟器、跑 4 个场景，两三分钟。没有更窄的机型时整步跳过（下面的 if 不成立）。
-      # 不重试：失败只影响 small-* 这几张，任务后面会挂一条警告，不影响发布
+      # 先把第二台模拟器启动到就绪，并且和主批次一样带失败重试：第二台是冷启动、主机型那台还开着，
+      # 第一次启动 App 容易超时（2026-12-24 运行 #86：等了 196 秒后超时；当时这一步没有重试，整轮没有小屏截图）
       - name: Small-screen screenshots
         id: small
         if: env.SMALL_UDID != ''
         continue-on-error: true
         run: |
           set -o pipefail
+          # bootstatus -b：没启动就启动，并等到系统启动完成。这条命令不成功也不挡后面的步骤
+          xcrun simctl bootstatus "${SMALL_UDID}" -b > /dev/null 2>&1 \
+            || echo "::notice::等待小屏模拟器启动的命令没有成功，交给 xcodebuild 自己启动"
           TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
           TEST_RUNNER_SCREENSHOT_SMALL=1 \
           xcodebuild test \
@@ -718,6 +726,8 @@ jobs:
             -destination "platform=iOS Simulator,id=${SMALL_UDID}" \
             -derivedDataPath "${RUNNER_TEMP}/UI" \
             -only-testing:FamilyBillsUITests/ScreenshotTests/testSmallScreenScreenshots \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
             -resultBundlePath "${RUNNER_TEMP}/shots-small.xcresult" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test-small.log"
 
