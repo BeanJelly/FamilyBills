@@ -1,0 +1,7 @@
+run: https://github.com/BeanJelly/FamilyBills/actions/runs/51513659309
+commit: e94c799d10f9ee268691297a050627f1c65a91d5
+date: 2026-12-24T06:25:08Z
+count: 89
+tests: success
+small: success
+devices: iPhone 18 Pro Max / iPhone 18 Pro
