@@ -10,6 +10,9 @@ import XCTest
 /// （2026-12-21：原来所有场景在一个方法里，体重页那一次启动失败，后面的 24 张全没了。）
 ///
 /// 环境变量 SCREENSHOT_ONLY：只跑名字包含该子串的场景（CI 默认全跑）。
+/// 环境变量 SCREENSHOT_SMALL=1：只在这个标记下才跑小屏场景（testSmallScreenScreenshots）——工作流在另一台
+/// 更窄的模拟器上单独调这个方法，主机型的全量轮里它什么都不做。超大字号的场景（ax-*）用 UIKit 的启动参数
+/// `-UIPreferredContentSizeCategoryName` 只作用于自己那一次启动，不影响同一台模拟器上的其它场景。
 final class ScreenshotTests: XCTestCase {
     struct Scene {
         let name: String
@@ -80,11 +83,39 @@ final class ScreenshotTests: XCTestCase {
         Scene(name: "dark-route-" + $0, appearance: "dark", tab: "settings", route: $0)
     }
 
+    /// 超大字号：辅助功能字号里偏大的 AX3。只给需要的场景指定（见 largeTextScenes），同一台模拟器上的
+    /// 其它场景不受影响
+    private static let largeTextArgs = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+
+    /// 超大字号下的三个页面：分类管理页（格子换成流式布局后，要看大字号下排不排得开）、同批改过的预算页和
+    /// 系统管理页。2026-12-24 加：在此之前所有截图都是常规字号，大字号下的排布没人看过
+    private static let largeTextScenes: [Scene] = [
+        Scene(name: "ax-route-categories", tab: "settings", route: "categories", swipes: 2, extraArgs: largeTextArgs),
+        Scene(name: "ax-route-budget", tab: "settings", route: "budget", extraArgs: largeTextArgs),
+        Scene(name: "ax-route-system", tab: "settings", route: "system", extraArgs: largeTextArgs),
+    ]
+
+    /// 小屏机型：同样三个页面，再加「小屏 + 超大字号」叠在一起的分类管理页。工作流在另一台更窄的模拟器上
+    /// 单独跑 testSmallScreenScreenshots（带环境变量 SCREENSHOT_SMALL=1）；主机型的全量轮里那个方法什么都不做
+    private static let smallScenes: [Scene] = [
+        Scene(name: "small-route-categories", tab: "settings", route: "categories", swipes: 1),
+        Scene(name: "small-route-budget", tab: "settings", route: "budget"),
+        Scene(name: "small-route-system", tab: "settings", route: "system"),
+        Scene(name: "small-ax-route-categories", tab: "settings", route: "categories", swipes: 2, extraArgs: largeTextArgs),
+    ]
+
     @MainActor func testTabScreenshots() throws { try shootScenes(Self.tabScenes) }
     @MainActor func testRouteScreenshotsFirstHalf() throws { try shootScenes(Self.routeScenesFirstHalf) }
     @MainActor func testRouteScreenshotsSecondHalf() throws { try shootScenes(Self.routeScenesSecondHalf) }
     @MainActor func testSheetScreenshots() throws { try shootScenes(Self.sheetScenes) }
     @MainActor func testDarkScreenshots() throws { try shootScenes(Self.darkScenes) }
+    @MainActor func testLargeTextScreenshots() throws { try shootScenes(Self.largeTextScenes) }
+
+    @MainActor func testSmallScreenScreenshots() throws {
+        // 只在「小屏」那一轮跑（TEST_RUNNER_SCREENSHOT_SMALL=1）；主机型的全量轮里直接返回
+        guard ProcessInfo.processInfo.environment["SCREENSHOT_SMALL"] == "1" else { return }
+        try shootScenes(Self.smallScenes)
+    }
 
     @MainActor private func shootScenes(_ scenes: [Scene]) throws {
         let environment = ProcessInfo.processInfo.environment

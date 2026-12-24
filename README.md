@@ -132,7 +132,7 @@ https://github.com/BeanJelly/FamilyBills/releases/latest/download/FamilyBills.ip
 ## UI 界面测试与假数据模式
 
 CI 自动截图任务（`screenshots` → `ci-screens` 分支）在提交 `e9cb144`（2026-12-11）被移除，2026-12-21 起恢复：
-`main` 上每次构建成功，在模拟器里把主要页面、二级页和弹层逐个截图（77 张，含深色），孤儿提交到 `ci-screens` 分支，
+`main` 上每次构建成功，在模拟器里把主要页面、二级页和弹层逐个截图（89 张上下，含深色、小屏机型和超大字号），孤儿提交到 `ci-screens` 分支，
 每次整体覆盖。这个任务和发布任务并行、互不依赖，失败不影响安装包和 Release；一张都没截到时任务才标红，日志同样发到那个分支。
 
 - 取图不用登录：`https://raw.githubusercontent.com/BeanJelly/FamilyBills/ci-screens/SOURCE.txt` 记着这批图对应的提交，

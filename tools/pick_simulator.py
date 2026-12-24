@@ -2,10 +2,12 @@
 # -*- coding: utf-8 -*-
 """从 `xcrun simctl list devices available -j` 的输出里挑一个模拟器，打印它的 UDID。
 
-用法：xcrun simctl list devices available -j | python3 tools/pick_simulator.py [设备名 | --any] [--min-ios=N]
+用法：xcrun simctl list devices available -j | python3 tools/pick_simulator.py [设备名 | --any | --small] [--min-ios=N]
 - 指定设备名（默认 iPhone 17）：同名设备有多个系统版本时取版本最高的那个。
 - --any：不认名字，在所有可用的 iPhone 里挑「系统版本最高（iOS 26 及以上优先）、不是 SE / mini、
   型号数字最大」的那台。CI 用这个模式，免得写死一个镜像里可能不存在的机型名。
+- --small：挑「最窄」的那台 iPhone（逻辑宽度最小，同宽取矮的：SE、mini 排最前），截图任务用它跑小屏场景。
+  和 --any 挑中的是同一台时以退出码 3 结束（没有比主机型更窄的机型），调用方据此跳过小屏那一步。
 - --min-ios=N：只要 iOS >= N 的设备（build-ipa.yml 传 --min-ios=26，xcode 27 镜像里配 iOS 26 runtime）；
   没有满足的设备就报错退出，避免挑到旧 runtime 上跑不了部署目标 26 的 App。
 - 状态是 Booted 的设备优先（CI 里可能已经 boot 过一台）；deviceTypeIdentifier 不是 iPhone 机型
@@ -56,6 +58,38 @@ def any_rank(device, version):
             int(number.group(1)) if number else 0, base, name)
 
 
+# 机型 → 逻辑尺寸（宽, 高，单位 pt）。只用来排「谁更窄」，数值差几个点没关系。
+# 后三条是泛化的：以后出「iPhone 20」「iPhone 20 Pro」这样的新型号也能分出宽窄；
+# 别的名字（Duo 之类）按 999×999 算，排在最后
+WIDTH_RULES = [
+    (r"\bSE\b", 375, 667),                      # iPhone SE（能跑 iOS 26 的是第 3 代）
+    (r"\bmini\b", 375, 812),                    # iPhone 12 / 13 mini
+    (r"iPhone 12( Pro)?$", 390, 844),           # iPhone 12 / 12 Pro
+    (r"iPhone 1[3-6]( Pro|e)?$", 393, 852),     # iPhone 13–16 的标准款、Pro 和 16e
+    (r"Air", 420, 912),                         # iPhone Air
+    (r"iPhone \d+ Pro$", 402, 874),             # iPhone 17 / 18 Pro（以后同名的 Pro 也归这里）
+    (r"Pro Max|Plus", 440, 956),                # Pro Max、Plus：最宽的一档
+    (r"iPhone \d+$", 440, 956),                 # iPhone 17 / 18 标准款（6.3 英寸）和以后的数字款
+]
+
+
+def point_size(name: str):
+    for pattern, width, height in WIDTH_RULES:
+        if re.search(pattern, name):
+            return (width, height)
+    return (999, 999)
+
+
+def small_rank(device, version):
+    """越小越靠前：逻辑宽度、高度，然后型号数字大的（更新的机型）、系统版本高的、已 Booted 的、名字"""
+    name = device.get("name", "")
+    width, height = point_size(name)
+    number = re.search(r"iPhone\s+(\d+)", name)
+    booted = 0 if device.get("state") == "Booted" else 1
+    return (width, height, -(int(number.group(1)) if number else 0), tuple(-part for part in version),
+            booted, name)
+
+
 def available_iphones(data, min_ios):
     """[(系统版本, 设备)]：所有可用的 iPhone，按系统版本从高到低；min_ios 非空时只留 >= 它的"""
     found = []
@@ -78,6 +112,8 @@ def parse_args(argv):
         arg = argv[i]
         if arg == "--any":
             mode = "--any"
+        elif arg == "--small":
+            mode = "--small"
         elif arg.startswith("--min-ios="):
             min_ios = int(arg.split("=", 1)[1])
         elif arg == "--min-ios":
@@ -96,6 +132,14 @@ names = sorted({device.get("name", "") for _, device in iphones})
 
 if mode == "--any":
     best = max(iphones, key=lambda item: any_rank(item[1], item[0]), default=None)
+elif mode == "--small":
+    small = min(iphones, key=lambda item: small_rank(item[1], item[0]), default=None)
+    main = max(iphones, key=lambda item: any_rank(item[1], item[0]), default=None)
+    if small is not None and main is not None and small[1]["udid"] == main[1]["udid"]:
+        print(f"没有比主机型（{main[1].get('name', '')}）更窄的 iPhone 模拟器；可用的 iPhone 有：{names}",
+              file=sys.stderr)
+        sys.exit(3)
+    best = small
 else:
     # 同名设备取系统版本最高的；已 Booted 的那台优先（排序列表里同名靠前）
     same_name = [(version, device) for version, device in iphones if device.get("name") == mode]

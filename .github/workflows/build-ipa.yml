@@ -662,6 +662,15 @@ jobs:
           echo "SIM_UDID=${UDID}" >> "${GITHUB_ENV}"
           echo "模拟器 UDID：${UDID}"
 
+      # 小屏场景用另一台更窄的 iPhone（tools/pick_simulator.py --small）：只在 iOS 26 及以上的设备里挑。
+      # 没有比主机型更窄的机型时脚本以退出码 3 结束——记一条提示、不记 SMALL_UDID，后面的「小屏截图」整步跳过
+      - name: Pick a small simulator
+        run: |
+          SMALL_UDID=$(xcrun simctl list devices available -j | python3 tools/pick_simulator.py --small --min-ios=26) \
+            && echo "SMALL_UDID=${SMALL_UDID}" >> "${GITHUB_ENV}" \
+            || echo "::notice::没有比主机型更窄、能跑 iOS 26 的 iPhone 模拟器，跳过小屏截图"
+          echo "小屏模拟器 UDID：${SMALL_UDID:-无}"
+
       # ---------- 3. 截图 ----------
       # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程。
       # 编译和运行放在同一条 xcodebuild test 里：XcodeGen 生成的 scheme 没开「Build For Testing」，
@@ -692,8 +701,32 @@ jobs:
             -resultBundlePath "${RUNNER_TEMP}/shots.xcresult" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test.log"
 
+      # 小屏机型：只跑 testSmallScreenScreenshots（带 SCREENSHOT_SMALL=1）。产物在上面那一步已经编译好，
+      # 这一步主要是启动另一台模拟器、跑 4 个场景，两三分钟。没有更窄的机型时整步跳过（下面的 if 不成立）。
+      # 不重试：失败只影响 small-* 这几张，任务后面会挂一条警告，不影响发布
+      - name: Small-screen screenshots
+        id: small
+        if: env.SMALL_UDID != ''
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
+          TEST_RUNNER_SCREENSHOT_SMALL=1 \
+          xcodebuild test \
+            -project "${PROJECT_NAME}.xcodeproj" \
+            -scheme "${SCHEME_NAME}" \
+            -destination "platform=iOS Simulator,id=${SMALL_UDID}" \
+            -derivedDataPath "${RUNNER_TEMP}/UI" \
+            -only-testing:FamilyBillsUITests/ScreenshotTests/testSmallScreenScreenshots \
+            -resultBundlePath "${RUNNER_TEMP}/shots-small.xcresult" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test-small.log"
+
       - name: Collect screenshots and logs
         if: always()
+        env:
+          # 主机型那一轮的结论；小屏那一轮的结论（被跳过时是 skipped）。走 env，不拼进脚本文本
+          TESTS_OUTCOME_MAIN: ${{ steps.screenshots.outcome }}
+          SMALL_STATUS: ${{ steps.small.outcome }}
         run: |
           mkdir -p "${RUNNER_TEMP}/publish/shots" "${RUNNER_TEMP}/publish/logs"
           if ls "${RUNNER_TEMP}/shots/"*.png > /dev/null 2>&1; then
@@ -711,6 +744,16 @@ jobs:
           if [ -f "${RUNNER_TEMP}/ui-test.log" ]; then
             cp "${RUNNER_TEMP}/ui-test.log" "${RUNNER_TEMP}/publish/logs/ui-test.log"
           fi
+          # 小屏那一轮的日志
+          if [ -f "${RUNNER_TEMP}/ui-test-small.log" ]; then
+            cp "${RUNNER_TEMP}/ui-test-small.log" "${RUNNER_TEMP}/publish/logs/ui-test-small.log"
+          fi
+          # SOURCE.txt 的 tests：主机型和小屏两轮都成功才是 success（没有小屏机型时只看主机型那一轮）
+          TESTS_OUTCOME="${TESTS_OUTCOME_MAIN}"
+          if [ -n "${SMALL_UDID}" ] && [ "${SMALL_STATUS}" != "success" ]; then
+            TESTS_OUTCOME="failure"
+          fi
+          echo "TESTS_OUTCOME=${TESTS_OUTCOME}" >> "${GITHUB_ENV}"
           # App 在截图模式写下的诊断日志：哪个接口解码失败、缺了哪条假数据。
           # Bundle ID 以真实构建设置为准（scheme 编译出的有效值）；showBuildSettings 拿不到再回退
           # Config/Base.xcconfig 的 APP_BUNDLE_IDENTIFIER（可能被本地覆盖），不写死
@@ -737,6 +780,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          SMALL_STATUS: ${{ steps.small.outcome }}
         run: |
           set -eu
           test -n "${GITHUB_WORKSPACE}"
@@ -757,7 +801,8 @@ jobs:
             echo "commit: ${GITHUB_SHA}"
             echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "count: ${SCREENSHOT_COUNT:-0}"
-            echo "tests: ${{ steps.screenshots.outcome }}"
+            echo "tests: ${TESTS_OUTCOME:-failure}"
+            echo "small: ${SMALL_STATUS}"
           } > SOURCE.txt
           git add SOURCE.txt shots logs
           git commit -q -m "界面截图（run ${GITHUB_RUN_NUMBER}，${GITHUB_SHA}）" || echo "::warning::没有可提交的内容"
@@ -770,8 +815,8 @@ jobs:
 
       # 重试后仍有测试方法失败：任务不标红（截图不影响发布），但在运行页挂一条警告，SOURCE.txt 里也记了 tests: failure
       - name: Warn if screenshot tests still failed
-        if: always() && steps.screenshots.outcome != 'success'
-        run: echo "::warning::截图测试重跑后仍有失败，发到 ci-screens 的截图可能不全；日志在 ci-screens 分支的 logs/ui-test.log"
+        if: always() && (steps.screenshots.outcome != 'success' || (env.SMALL_UDID != '' && steps.small.outcome != 'success'))
+        run: echo "::warning::截图测试（主机型或小屏那一轮）重跑后仍有失败，发到 ci-screens 的截图可能不全；日志在 ci-screens 分支的 logs/ui-test.log、logs/ui-test-small.log"
 
       # 一张都没截到（多半是编译失败）才算失败：先让上面的步骤把日志发出去，再在这里标红
       - name: Fail if no screenshots were taken
