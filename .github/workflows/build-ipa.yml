@@ -672,8 +672,19 @@ jobs:
             && echo "SMALL_UDID=${SMALL_UDID}" >> "${GITHUB_ENV}" \
             || echo "::notice::没有比主机型更窄、能跑 iOS 26 的 iPhone 模拟器，跳过小屏截图"
           echo "小屏模拟器 UDID：${SMALL_UDID:-无}"
-          # 把两台机型的名字打进日志：看截图时要知道是哪两台机器拍的
-          xcrun simctl list devices available | grep -E "(${SIM_UDID}|${SMALL_UDID})" || true
+          # 把两台机型的名字记下来（之后写进 SOURCE.txt）：看截图时要知道是哪两台机器拍的。
+          # xcrun simctl list 的每行是「机型名 (UDID) (状态)」，只留机型名；没有小屏机型时只记主机型。
+          # SMALL_UDID 为空时不能把它直接拼进 grep 的「或」里（空分支会匹配所有行），所以按有没有拼条件
+          DEVICE_PATTERN="(${SIM_UDID}"
+          if [ -n "${SMALL_UDID}" ]; then
+            DEVICE_PATTERN="${DEVICE_PATTERN}|${SMALL_UDID}"
+          fi
+          DEVICE_PATTERN="${DEVICE_PATTERN})"
+          DEVICE_NAMES=$(xcrun simctl list devices available | grep -E "${DEVICE_PATTERN}" \
+            | sed -E 's/^[[:space:]]*//; s/[[:space:]]*\([0-9A-Fa-f-]+\).*$/ /; s/[[:space:]]+$//' \
+            | tr '\n' '/' | sed -E 's#/*$##; s#/# / #g') || true
+          echo "DEVICE_NAMES=${DEVICE_NAMES}" >> "${GITHUB_ENV}"
+          echo "截图用的机型：${DEVICE_NAMES}"
 
       # ---------- 3. 截图 ----------
       # TEST_RUNNER_ 开头的环境变量会原样（去掉前缀）传给测试进程。
@@ -692,18 +703,40 @@ jobs:
           set -o pipefail
           # -retry-tests-on-failure + -test-iterations 2：失败的测试方法（场景分组）自动再跑一次，只重跑失败的。
           # 模拟器偶发卡住导致某个场景启动失败时（2026-12-21 运行 #63 的体重页），不至于整批截图缺一组
-          TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
-          TEST_RUNNER_SCREENSHOT_ONLY="${SCREENSHOT_ONLY}" \
-          xcodebuild test \
-            -project "${PROJECT_NAME}.xcodeproj" \
-            -scheme "${SCHEME_NAME}" \
-            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
-            -derivedDataPath "${RUNNER_TEMP}/UI" \
-            -only-testing:FamilyBillsUITests \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
-            -resultBundlePath "${RUNNER_TEMP}/shots.xcresult" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test.log"
+          # 放进函数：下面可能要跑两遍
+          run_screenshots() {
+            TEST_RUNNER_SCREENSHOT_DIR="${RUNNER_TEMP}/shots" \
+            TEST_RUNNER_SCREENSHOT_ONLY="${SCREENSHOT_ONLY}" \
+            xcodebuild test \
+              -project "${PROJECT_NAME}.xcodeproj" \
+              -scheme "${SCHEME_NAME}" \
+              -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+              -derivedDataPath "${RUNNER_TEMP}/UI" \
+              -only-testing:FamilyBillsUITests \
+              -retry-tests-on-failure \
+              -test-iterations 2 \
+              -resultBundlePath "${RUNNER_TEMP}/shots.xcresult" \
+              CODE_SIGNING_ALLOWED=NO 2>&1 | tee "${RUNNER_TEMP}/ui-test.log"
+          }
+          # 先关掉 errexit：失败之后要判断是哪一种失败，再决定要不要重来；最后用退出码把结果交回去
+          set +o errexit
+          run_screenshots
+          status=$?
+          set -o errexit
+          # 一个测试方法都没开始、一张截图都没有：测试进程在准备阶段就崩溃了（2026-12-24 运行 #87：
+          # The test runner crashed while preparing to run tests）。-retry-tests-on-failure 管不了这种
+          # （没有可重跑的测试方法），整个再来一遍；第一遍的日志留一份
+          if [ "${status}" -ne 0 ] && ! grep -q "Test Case '.*' started" "${RUNNER_TEMP}/ui-test.log" \
+            && ! ls "${RUNNER_TEMP}/shots/"*.png > /dev/null 2>&1; then
+            echo "::warning::测试进程在准备阶段就崩溃了（一个测试方法都没开始），整个重来一遍"
+            cp "${RUNNER_TEMP}/ui-test.log" "${RUNNER_TEMP}/ui-test-first-crash.log" || true
+            rm -rf "${RUNNER_TEMP}/shots.xcresult"
+            set +o errexit
+            run_screenshots
+            status=$?
+            set -o errexit
+          fi
+          exit "${status}"
 
       # 小屏机型：只跑 testSmallScreenScreenshots（带 SCREENSHOT_SMALL=1）。产物在上面那一步已经编译好，
       # 这一步主要是启动另一台模拟器、跑 4 个场景，两三分钟。没有更窄的机型时整步跳过（下面的 if 不成立）。
@@ -757,6 +790,10 @@ jobs:
           # 小屏那一轮的日志
           if [ -f "${RUNNER_TEMP}/ui-test-small.log" ]; then
             cp "${RUNNER_TEMP}/ui-test-small.log" "${RUNNER_TEMP}/publish/logs/ui-test-small.log"
+          fi
+          # 主批次第一遍在准备阶段崩溃时的日志（整个重来过才有）
+          if [ -f "${RUNNER_TEMP}/ui-test-first-crash.log" ]; then
+            cp "${RUNNER_TEMP}/ui-test-first-crash.log" "${RUNNER_TEMP}/publish/logs/ui-test-first-crash.log"
           fi
           # SOURCE.txt 的 tests：主机型和小屏两轮都成功才是 success（没有小屏机型时只看主机型那一轮）
           TESTS_OUTCOME="${TESTS_OUTCOME_MAIN}"
@@ -813,6 +850,7 @@ jobs:
             echo "count: ${SCREENSHOT_COUNT:-0}"
             echo "tests: ${TESTS_OUTCOME:-failure}"
             echo "small: ${SMALL_STATUS}"
+            echo "devices: ${DEVICE_NAMES}"
           } > SOURCE.txt
           git add SOURCE.txt shots logs
           git commit -q -m "界面截图（run ${GITHUB_RUN_NUMBER}，${GITHUB_SHA}）" || echo "::warning::没有可提交的内容"

@@ -114,6 +114,15 @@ final class ScreenshotTests: XCTestCase {
     @MainActor func testSmallScreenScreenshots() throws {
         // 只在「小屏」那一轮跑（TEST_RUNNER_SCREENSHOT_SMALL=1）；主机型的全量轮里直接返回
         guard ProcessInfo.processInfo.environment["SCREENSHOT_SMALL"] == "1" else { return }
+        // 先空跑一次（预热）：这一轮跑在刚启动的第二台模拟器上，App 的第一次启动是冷启动，跳到指定页面比平时慢。
+        // 不预热的话第一个场景会拍在账单页的加载占位图上（2026-12-24 运行 #87）。这一轮带失败重试，
+        // 预热这次启动要是失败（超时），重试时模拟器已经是热的
+        let warmUp = XCUIApplication()
+        warmUp.launchArguments = Self.smallScenes[0].arguments
+        warmUp.launch()
+        sleep(5)
+        warmUp.terminate()
+        sleep(1)
         try shootScenes(Self.smallScenes)
     }
 

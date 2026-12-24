@@ -65,7 +65,8 @@ WIDTH_RULES = [
     (r"\bSE\b", 375, 667),                      # iPhone SE（能跑 iOS 26 的是第 3 代）
     (r"\bmini\b", 375, 812),                    # iPhone 12 / 13 mini
     (r"iPhone 12( Pro)?$", 390, 844),           # iPhone 12 / 12 Pro
-    (r"iPhone 1[3-6]( Pro|e)?$", 393, 852),     # iPhone 13–16 的标准款、Pro 和 16e
+    (r"iPhone 16 Pro$", 402, 874),              # iPhone 16 Pro（6.3 英寸）
+    (r"iPhone 1[3-6]( Pro|e)?$", 393, 852),     # iPhone 13–16 的标准款、13–15 的 Pro 和 16e
     (r"Air", 420, 912),                         # iPhone Air
     (r"iPhone \d+ Pro$", 402, 874),             # iPhone 17 / 18 Pro（以后同名的 Pro 也归这里）
     (r"Pro Max|Plus", 440, 956),                # Pro Max、Plus：最宽的一档
