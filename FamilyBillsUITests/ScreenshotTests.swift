@@ -83,8 +83,8 @@ final class ScreenshotTests: XCTestCase {
         Scene(name: "dark-route-" + $0, appearance: "dark", tab: "settings", route: $0)
     }
 
-    /// 超大字号：辅助功能字号里偏大的 AX3。只给需要的场景指定（见 largeTextScenes），同一台模拟器上的
-    /// 其它场景不受影响
+    /// 超大字号：辅助功能字号里最大的一档 AX5（UICTContentSizeCategoryAccessibilityXXXL；AccessibilityM / L / XL /
+    /// XXL / XXXL 对应 AX1–AX5）。只给需要的场景指定（见 largeTextScenes），同一台模拟器上的其它场景不受影响
     private static let largeTextArgs = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
 
     /// 超大字号下的三个页面：分类管理页（格子换成流式布局后，要看大字号下排不排得开）、同批改过的预算页和
